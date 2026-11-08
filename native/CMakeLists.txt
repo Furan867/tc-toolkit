@@ -1,8 +1,9 @@
 # native/ 的构建定义：目前只出两个骨架产物 —— tc_agent.dll（游戏进程内）与 tc_loader.exe（注入方）。
 #
-# 为什么单独一份而不是挂进 simplexc：设计上 `native/CMakeLists.txt` 是 native 侧目标的**唯一**
-# 定义处（docs/specs/2026-11-08-game-hook-control-infrastructure.md §4），simplexc 以后用
-# `add_subdirectory(native)` 复用；那一步还没落地，所以现在自己 `project()` 一份、能单独配置。
+# 为什么单独一份而不是挂进 simplexc：`native/CMakeLists.txt` 是 native 侧目标的**唯一**定义处
+# （docs/specs/2026-11-08-game-hook-control-infrastructure.md §4）；机制库本身的定义又下沉到
+# `forward/CMakeLists.txt` 与 `hook/CMakeLists.txt`（各写一次，simplexc 只引入 forward），
+# 本文件只负责 project() 与壳目标。
 #
 # 用法（在仓库根）：
 #   cmake -S native -B native/build -G Ninja \
@@ -29,10 +30,12 @@ add_compile_options(-Wall -Werror)
 # 显式写出来是因为「产物在 native/build/」是约定的一部分，不该依赖生成器默认值。
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
-# ---------------------------------------------------------------- native_forward（机制）
-# 通用 hook 机制：只有机制，不含 preorder/sim_do 等业务 target 名。
-add_library(native_forward STATIC forward/forward.c forward/hook.c forward/ring.c)
-target_include_directories(native_forward PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/forward")
+# ---------------------------------------------------------------- 机制库（定义在各子目录里）
+# `native_forward` 只有转发机制、`native_hook` 只有 inline hook 与记录环：两个库都只含机制，
+# 不含 preorder/sim_do 等业务 target 名。定义写在子目录里是因为 `simplexc/CMakeLists.txt` 也要
+# 引入 `native/forward/`（编译壳复用转发机制，但不该背 hook/ring）。
+add_subdirectory(forward)
+add_subdirectory(hook)
 
 # ---------------------------------------------------------------- tc_agent.dll
 # 游戏进程内的 agent 壳（spec §5.3/§6）：DllMain 只保存 HINSTANCE / 关线程通知 / 清全局，
@@ -44,8 +47,8 @@ add_library(tc_agent SHARED agent/agent.c agent/ipc.c agent/profile.c agent/hook
 set_target_properties(tc_agent PROPERTIES
   PREFIX ""
   OUTPUT_NAME "tc_agent")
-target_include_directories(tc_agent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent" "${CMAKE_CURRENT_SOURCE_DIR}/forward")
-target_link_libraries(tc_agent PRIVATE native_forward)
+target_include_directories(tc_agent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent")
+target_link_libraries(tc_agent PRIVATE native_forward native_hook)
 
 # ---------------------------------------------------------------- tc_loader.exe
 # 注入方（spec §5.1）：native 侧**唯一**允许写目标进程 / 改线程上下文的地方。
@@ -60,8 +63,8 @@ set_target_properties(tc_test_target PROPERTIES OUTPUT_NAME "tc_test_target")
 
 # ---------------------------------------------------------------- hook 机制离线判据
 add_executable(tc_hook_test EXCLUDE_FROM_ALL tests/hook_test.c)
-target_link_libraries(tc_hook_test PRIVATE native_forward)
+target_link_libraries(tc_hook_test PRIVATE native_hook)
 
 # ---------------------------------------------------------------- ring 机制离线判据
 add_executable(tc_ring_test EXCLUDE_FROM_ALL tests/ring_test.c)
-target_link_libraries(tc_ring_test PRIVATE native_forward)
+target_link_libraries(tc_ring_test PRIVATE native_hook)

@@ -213,8 +213,13 @@ target_link_libraries(llvm_prog PRIVATE simplexc_flags LLVMC::LLVMC)
 # 它不是某个产品的内部件，而是**转发这件事本身**的那一半 —— 将来转发别的 dll 时，那一份壳链接
 # 同一个库，差的是业务（转发了谁、日志里的键各是什么意思），见 docs/specs/2026-11-05-toolkit-architecture.md
 # §5.2。静态库而不是把源文件列进两个 target：一份编译单元只编一次，且两个壳的符号只有一份。
-# 单独一个 target 也意味着 `-Wall -Werror` 要显式继承（`simplexc_flags` 是 INTERFACE 库）。
-add_library(native_forward STATIC "${SIMPLEXC_ROOT}/native/forward/forward.c")
+#
+# 定义不在这里而在 `native/forward/CMakeLists.txt`（唯一一处，native 与 simplexc 共用同一份）：
+# binary dir 必须显式给，否则中间产物会落进源码树。这里只引入 forward：hook/ring 只服务 agent，
+# 编进 compile_hook.dll 会让一个暂停中的产品替它背 Win32 依赖（spec §4）。
+add_subdirectory("${SIMPLEXC_ROOT}/native/forward" "${SIMPLEXC_BUILD}/native-forward")
+# 产线选项（`-O2 -Wall -Werror`）照旧从 `simplexc_flags` 继承：拆库前后 `compile_hook.dll` 必须
+# 逐字节相同，而 forward.c 的编译单元在拆库前正是吃这组选项（少一个 `-O2` 代码就不是原来那份）。
 target_link_libraries(native_forward PRIVATE simplexc_flags)
 
 # ---------------------------------------------------------------- hook（= simplexc/build/compile_hook.dll）

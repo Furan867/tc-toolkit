@@ -4,7 +4,8 @@ C 侧代码。**按子目录分层，依赖方向单向**（`agent/` 与 `loader
 
 | 目录 | 是什么 | 依赖 |
 |---|---|---|
-| `forward/` | 转发**机制**：在自身模块旁找原实现、调用编号、捕获落盘、追加日志、SHA-256、读配置、加载时清理；hook 机制（`hook.[ch]`）与记录环（`ring.[ch]`） | 只有 Windows API |
+| `forward/` | 转发**机制**：在自身模块旁找原实现、调用编号、捕获落盘、追加日志、SHA-256、读配置、加载时清理 | 只有 Windows API |
+| `hook/` | **inline hook 机制**：RVA/trampoline/序言校验（`hook.[ch]`）与记录环（`ring.[ch]`） | 只有 Windows API；只服务 `agent/` |
 | `compile/` | compile **服务**：Result 形状、锚点、manifest、处理器注册表、`DllMain`、导出函数 | `forward` |
 | `backend/` | **实现**：`simplexc.c`（进程内调 C++ 核心）、`ref.c`（转交真实 dll） | `forward` + `backend.h` |
 
@@ -12,8 +13,13 @@ C 侧代码。**按子目录分层，依赖方向单向**（`agent/` 与 `loader
 
 - `forward/` 里不许出现 `compile` / `simplexc` / `opt.ini` / `tmp/` / `data/` —— 路径与配置全由壳经 `forward_init` 注入。
 - `simplexc_core.h` 只许被 `backend/simplexc.c` include。
-- 一个 dll 只有一个 `DllMain`，它在 `compile/`。
-- 构建定义在 `simplexc/CMakeLists.txt`（要链 C++ 核心与 LLVM-C）；`native_forward` 是 `STATIC`，将来每个转发壳各链一份。
+- `hook/` 里不许出现 `compile` / `simplexc` / `preorder` 这类业务名（target 表一律在 `agent/`）。
+- `forward/` 与 `hook/` 互不 include：`forward.c` 被 simplexc 的编译壳复用，`hook.c`/`ring.c` 只给 agent 用。
+- **每个壳各有自己的 `DllMain`**：`compile/` 一个、`agent/` 一个，各自编进不同的 dll。
+- 机制库在各自目录里定义一次：`forward/CMakeLists.txt` → `native_forward`，`hook/CMakeLists.txt` → `native_hook`；
+  `native/CMakeLists.txt` 与 `simplexc/CMakeLists.txt` 都用 `add_subdirectory` 引入，不再各自写 `add_library`。
+  simplexc 只引入 `forward`（编译壳复用转发机制，不背 hook/ring），所以 `compile_hook.dll` 里不会有 `forward_hook_*` / `forward_ring_*`。
+- `native_forward` / `native_hook` 都是 `STATIC`，将来每个转发壳各链一份；`simplexc/CMakeLists.txt` 另外链 C++ 核心与 LLVM-C。
 
 将来要转发别的 dll（例如 `game_engine`）时：**加一个壳目录**（如 `native/game_engine/`），链 `native_forward`，业务差异只写在那个壳里。
 
@@ -34,12 +40,12 @@ C 侧代码。**按子目录分层，依赖方向单向**（`agent/` 与 `loader
 - **`loader/` 是 native 侧唯一允许写别的进程 / 改线程上下文的地方**（spec §5.1）；`libs/winmem.py` 保持只读。
 - `agent/` 的导入表不许有 `SendInput` / `SetForegroundWindow` / `ShowWindow` / `PostMessage`（spec §10）。
 - 画像只经 `agent.profile` 进 agent（方向、名字都由 loader 决定）：agent 不自己找 `tmp/` / `data/`，也不在画像不可用时装任何 hook（spec §9「画像未知：不装 hook」，`status` 回 `unsupported` + `profile_error`）。
-- `agent/` 也是**一个壳**，有它自己的 `DllMain`（与 `compile/` 那个互不相干：一个 dll 一个）。它链 `native_forward`：hook 机制与记录环都从那里来。
-- 构建在 `native/CMakeLists.txt`，C11 + `-Wall -Werror`，产物落 `native/build/`；`cmake --preset mingw` 在 `native/` 里跑。这个文件将来是 native 侧目标的唯一定义处，`simplexc/CMakeLists.txt` 现在仍在自己定义 `native_forward` / `hook`，并过去那次改动不在这条线里。
+- `agent/` 是**一个壳**，有它自己的 `DllMain`（与 `compile/` 那个互不相干：两个 dll，各一个）。它链 `native_forward`（转发机制）与 `native_hook`（hook 机制 + 记录环）。
+- 构建定义在 `native/CMakeLists.txt`，C11 + `-Wall -Werror`，产物落 `native/build/`；`cmake --preset mingw` 在 `native/` 里跑。`native/` 与 `simplexc/` 都从各子目录里引入同一份机制库定义。
 
-`native/forward/hook.[ch]` 只有 inline hook 机制：目标入口 5 字节 rel32 → 近地址 stub → 绝对跳 detour；trampoline 拷贝画像已核实的 prologue，再绝对跳回 `target+prologue_len`。不做运行时反汇编；prologue 含 RIP 相对/分支就必须由画像判 unavailable。导出型 target 的入口不一定是可搬移的：`igEnd` 是 5 字节 `jmp` 跳板，画像判 `hookable=false`；pump 改用 `igInvisibleButton`（prologue 9 字节、无相对分支），画像判 `hookable=true`。`hookable=false` 的 target 永远不硬装。离线判据 `native/build/tc_hook_test.exe`（自建可执行页，不碰游戏）。
+`native/hook/hook.[ch]` 只有 inline hook 机制：目标入口 5 字节 rel32 → 近地址 stub → 绝对跳 detour；trampoline 拷贝画像已核实的 prologue，再绝对跳回 `target+prologue_len`。不做运行时反汇编；prologue 含 RIP 相对/分支就必须由画像判 unavailable。导出型 target 的入口不一定是可搬移的：`igEnd` 是 5 字节 `jmp` 跳板，画像判 `hookable=false`；pump 改用 `igInvisibleButton`（prologue 9 字节、无相对分支），画像判 `hookable=true`。`hookable=false` 的 target 永远不硬装。离线判据 `native/build/tc_hook_test.exe`（自建可执行页，不碰游戏）。
 
-`native/forward/ring.[ch]` 只有**记录环**：容量固定、内存有界、满环丢最旧、seq 由本层发号，载荷是不透明字节（字段含义归 agent，本层不认识）。写方是游戏线程（自旋有上限，抢不到锁就丢这一条并计入 `dropped`，不阻塞回调）；读方是 IPC 线程（可以等），`forward_ring_read` 拷一份不消费的快照。离线判据 `native/build/tc_ring_test.exe`（纯内存，不碰游戏、不装 hook）。
+`native/hook/ring.[ch]` 只有**记录环**：容量固定、内存有界、满环丢最旧、seq 由本层发号，载荷是不透明字节（字段含义归 agent，本层不认识）。写方是游戏线程（自旋有上限，抢不到锁就丢这一条并计入 `dropped`，不阻塞回调）；读方是 IPC 线程（可以等），`forward_ring_read` 拷一份不消费的快照。离线判据 `native/build/tc_ring_test.exe`（纯内存，不碰游戏、不装 hook）。
 
 验收（不需要启动游戏）：
 

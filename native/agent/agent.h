@@ -3,13 +3,16 @@
  * DllMain 不做事（spec §5.3）：初始化与停用一律从这两个导出进 —— loader 在 LoadLibrary
  * 返回之后才调用，所以「agent 没起来」不会连累游戏启动。
  *
- * 只对 agent 自己的 C 壳有用：loader 侧将来是按名字 GetProcAddress（不走导入库），
- * 所以这里没有 `dllimport` 那一半。
+ * 只对 agent 自己的 C 壳有用：loader 侧是按名字 GetProcAddress（不走导入库），
+ * 所以这里没有 `dllimport` 那一半；它只需要常量与签名（见 native/loader/loader.c）。
  */
 #ifndef AGENT_H
 #define AGENT_H
 
 #define AGENT_EXPORT __declspec(dllexport)
+
+/* 导出名：loader 按名字找入口，名字写错只会得到 GetProcAddress 返回 NULL。 */
+#define AGENT_START_NAME "agent_start"
 
 #define AGENT_OK 0
 #define AGENT_ERR_NO_CONFIG 1        /* cfg 是 NULL / 空串 */

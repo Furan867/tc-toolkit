@@ -11,17 +11,17 @@
   `libs/game_ipc` transport；明确 `compile.dll` 转发层独立，不做 `game_engine` 代理。
 - `libs/game_ipc.py`：帧编解码、request id、版本、超时/断线/busy/协议不匹配；真管道与
   socketpair 离线用例 34 条通过（`python -m unittest libs/test_game_ipc.py`）。
-- `native/loader`：`--exe` 启动挂起注入 / `--pid` 暂停全部线程注入，`CreateRemoteThread(LoadLibraryW)`；
-  失败不放行游戏。
+- `native/loader`：`--exe` / `--pid` 注入；注入后按目标模块基址 + 本地导出 RVA 远端调用
+  `agent_start`，`--inject-only` 可只注入；专用空目标 `tc_test_target` 已跑通两条路径。
 - `native/agent`：`DllMain` 只存 `HINSTANCE` / `DisableThreadLibraryCalls` / 清全局；
-  `agent_start` 只写一条面包屑，不装 hook、不建线程/管道。
+  `agent_start` 远端调用后写一条面包屑，不装 hook、不建线程/管道。
 - `native/CMakeLists.txt`：C11 + `-Wall -Werror`，产物 `native/build/`；`tc_loader --help` rc=0，
   `tc_agent.dll` 导出 `agent_start/agent_stop`。
 
 ## 当前
 
 - 分支 `feat/game-hook-control`；设计已在 main。
-- 还没有：`agent_start` 的远端调用、IPC 服务端、hook 安装/转发、pump、capture。
+- 还没有：本地管道端点、hook 安装/转发、pump、capture。
 - 版本画像、`game_profile_id`、target 表尚未实现；`simctl` 仍是默认控制路径。
 - 设计开放问题：Steam 启动下 loader 做父进程、pump 挂点、`preorder`/`parse_state`/`jit` 签名、
   prologue 可搬移性、单 owner 管道。未验证前不承诺真机控制。
@@ -29,7 +29,7 @@
 ## 下一步
 
 - 做 `native/forward` 通用 hook 机制（prologue/trampoline/ring）与离线测试宿主。
-- 再接 agent IPC、远端 `agent_start`、pump；每步先 G0/G1，不启动游戏做判据。
+- 再接本地管道端点（ping/status）、hook、pump；每步先 G0/G1，不启动游戏做判据。
 
 ## 其它线
 

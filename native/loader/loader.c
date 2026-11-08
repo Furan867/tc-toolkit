@@ -1,46 +1,68 @@
-/* tc_loader：把 agent DLL 注入目标游戏的 host exe。
+/* tc_loader：把 agent DLL 注入目标游戏，再调用它的初始化出口 agent_start。
  *
  * 为什么只有这里能写别人的进程：写目标进程内存 / 改线程上下文只允许出现在 `native/loader/`
  * （spec §5.1）；`libs/winmem.py` 保持只读，`native/forward/` 不认识进程外的世界。
  *
  * 两条路（spec §5.1）：
- *   --exe  ：CreateProcess(CREATE_SUSPENDED) → 注入 → ResumeThread（游戏还没跑起来，注入期间
- *            主线程挂着，天然满足「全线程暂停」）。
- *   --pid  ：先暂停目标进程的全部线程 → 注入 → 恢复。v1 只做注入；暂停/恢复的顺序先按 spec 摆好，
- *            将来 agent_start 与首批 hook 就插在「注入」与「恢复」之间。
+ *   --exe  ：CreateProcess(CREATE_SUSPENDED) → 注入 → agent_start → ResumeThread（游戏还没跑起来，
+ *            注入期间主线程挂着，天然满足「全线程暂停」）。
+ *   --pid  ：先暂停目标进程的全部线程 → 注入 → agent_start → 恢复。
  *
  * 注入手段是 CreateRemoteThread(LoadLibraryW)：一段路径写进目标进程，让目标自己的加载器去加载。
+ * 初始化是第二个远程线程，起调地址 = 目标进程里该 dll 的**模块基址** + 本进程量出来的 **RVA**。
+ * 基址从目标进程的模块表里查，不能拿远程线程退出码当基址（那是 LoadLibraryW 返回值截成 32 位，
+ * 64 位进程装不下）；RVA 由「本进程 LoadLibrary + GetProcAddress 后减去本地基址」得到。
+ * 两样都不硬编码偏移 —— 硬编码会在每次重编 / 游戏更新后静默调到别的地方。
  *
- * v1 不调用 agent_start：远端 `agent_start` 要先在目标进程里按 PE 导出表解析出函数地址，
- * 硬编码偏移会在每次游戏更新后静默调错地方。所以本工具只负责把 dll 加载进去 —— 加载成功不等于
- * 启动成功，谁调 agent_start 由后续步骤决定（这一句是为了不让输出把「注入成功」说成「agent 已就绪」）。
+ * 「注入成功」与「agent 起来了」是两件事，退出码分开报（见 TC_EXIT_*）：前者只说 dll 在目标进程里，
+ * 后者才说初始化契约兑现了（spec §9 不静默降级）。
  */
 #include <windows.h>
 #include <tlhelp32.h>
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
+/* 只为常量（导出名、返回码）与签名：loader 不链 agent，函数是按名字 GetProcAddress 找的。
+   相对路径是因为 native/CMakeLists.txt 没给 tc_loader 加 agent/ 的 include 目录。 */
+#include "../agent/agent.h"
+
 #define TC_EXIT_OK 0
 #define TC_EXIT_FAILED 1
 #define TC_EXIT_USAGE 2
-
+/* 注入成功但 agent_start 没起来：与「注入失败」分开，否则调用方会把两者读成同一件事。 */
+#define TC_EXIT_INJECTED_NOT_STARTED 3
 /* 暂停窗口里最多接住这么多线程：Turing Complete 是十几个，256 是给「参数给错、指到别的进程」
    留的余量 —— 接不住就明说失败，不静默只暂停一部分（那等于没暂停）。 */
 #define TC_MAX_TARGET_THREADS 256
 
+/* 一次「注入 + 启动」请求：--exe 与 --pid 只差进程是怎么来的，剩下走同一条。 */
+typedef struct {
+    const char* dll_ansi;    /* 注入用的绝对路径（ANSI：打印与模块表比对用） */
+    const wchar_t* dll_wide; /* 同一个路径的 UTF-16：注入的 LoadLibraryW 与本地量 RVA 都吃它 */
+    const char* cfg_option;  /* --cfg 原始值；NULL = 用 tmp/agent/<pid>_<starttime>/ 缺省 */
+    int inject_only;         /* 非 0 = 只注入，不调 agent_start */
+} agent_deploy;
+
 static void print_usage(FILE* out) {
     fputs("用法：\n"
-          "  tc_loader --exe <游戏 exe> --dll <agent dll>\n"
-          "      以 CREATE_SUSPENDED 启动 exe，注入 dll，再 ResumeThread。\n"
-          "  tc_loader --pid <PID> --dll <agent dll>\n"
-          "      注入已运行的进程：先暂停它的全部线程，注入，再恢复。\n"
+          "  tc_loader --exe <游戏 exe> --dll <agent dll> [--cfg <路径>] [--inject-only]\n"
+          "      以 CREATE_SUSPENDED 启动 exe，注入 dll，调 agent_start，再 ResumeThread。\n"
+          "  tc_loader --pid <PID> --dll <agent dll> [--cfg <路径>] [--inject-only]\n"
+          "      注入已运行的进程：先暂停它的全部线程，注入，调 agent_start，再恢复。\n"
           "  tc_loader --help\n"
           "\n"
-          "退出码：0 成功；1 注入失败（打印 Win32 错误）；2 参数错误。\n"
-          "只做注入，不调用 agent_start：加载成功不等于 agent 已启动。\n",
+          "  --cfg <路径>   agent_start 的面包屑文件（不会自动建文件，只建父目录）。\n"
+          "                 缺省：<当前目录>\\tmp\\agent\\<pid>_<starttime>\\agent_start.txt，\n"
+          "                 starttime 是目标进程的启动时间（与 libs/paths.agent_dir 同一含义）。\n"
+          "                 路径一律转成绝对路径再写进目标进程：它的当前目录与本进程不同。\n"
+          "  --inject-only  只注入 dll，不调 agent_start（排查「加载得进、起不来」时用）。\n"
+          "\n"
+          "退出码：0 成功；1 注入失败（含 cfg 路径建不出来，打印 Win32 错误）；2 参数错误；\n"
+          "        3 已注入但 agent_start 未启动（地址解析失败或 agent 返回非 0）—— 这不等同于没注入。\n",
           out);
 }
 
@@ -115,14 +137,96 @@ static int resolve_dll_path(const char* dll, char* abs_ansi, wchar_t* abs_wide) 
     return 1;
 }
 
+/* 目标进程的启动时间（Unix 秒）。缺省 cfg 目录 `tmp/agent/<pid>_<starttime>/` 里的 starttime 用它，
+   与 Python 侧 libs/paths.agent_dir 是同一个含义：PID 会被复用，只有 (pid, starttime) 才能
+   唯一确定一次加载。 */
+static int query_process_start_time(DWORD pid, long long* out_seconds) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (process == NULL) {
+        print_win32_error("OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)", GetLastError());
+        return 0;
+    }
+    FILETIME creation, exit_time, kernel_time, user_time;
+    BOOL ok = GetProcessTimes(process, &creation, &exit_time, &kernel_time, &user_time);
+    DWORD error = ok ? 0 : GetLastError();
+    CloseHandle(process);
+    if (!ok) {
+        print_win32_error("GetProcessTimes", error);
+        return 0;
+    }
+    /* FILETIME = 1601-01-01 起的 100 ns 计数：换成 Unix 秒要除魔数再减这 11644473600 秒。 */
+    ULARGE_INTEGER value;
+    value.LowPart = creation.dwLowDateTime;
+    value.HighPart = creation.dwHighDateTime;
+    *out_seconds = (long long)(value.QuadPart / 10000000ULL) - 11644473600LL;
+    return 1;
+}
+
+/* 递归建目录（参数是绝对路径，本地盘）。CreateDirectoryA 一次只建一层，所以从盘符后逐层建；
+   「已存在」不算错 —— 重复注入、或用户先手动建过都会走到这里。 */
+static int ensure_directory_tree(char* dir) {
+    size_t len = strlen(dir);
+    /* 从 "X:\" 之后开始：盘符根不可能缺，CreateDirectoryA 也不会接受它。 */
+    for (size_t i = 3; i < len; ++i) {
+        if (dir[i] != '\\') continue;
+        dir[i] = '\0';
+        if (!CreateDirectoryA(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+            print_win32_error("CreateDirectoryA", GetLastError());
+            dir[i] = '\\';
+            return 0;
+        }
+        dir[i] = '\\';
+    }
+    if (!CreateDirectoryA(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        print_win32_error("CreateDirectoryA", GetLastError());
+        return 0;
+    }
+    return 1;
+}
+
+/* 面包屑路径：--cfg 原样取绝对路径，缺省是 <当前目录>\tmp\agent\<pid>_<starttime>\agent_start.txt。
+   父目录在这里建好 —— agent 只管写文件，不自己猜 tmp/（spec §5.3）。 */
+static int prepare_cfg_path(const char* cfg_option, DWORD pid, char* out, size_t cap) {
+    if (cfg_option != NULL) {
+        DWORD n = GetFullPathNameA(cfg_option, (DWORD)cap, out, NULL);
+        if (n == 0 || (size_t)n >= cap) {
+            print_win32_error("GetFullPathNameA(--cfg)", GetLastError());
+            return 0;
+        }
+    } else {
+        long long start_time = 0;
+        if (!query_process_start_time(pid, &start_time)) return 0;
+
+        char cwd[MAX_PATH];
+        DWORD n = GetCurrentDirectoryA((DWORD)sizeof cwd, cwd);
+        if (n == 0 || (size_t)n >= sizeof cwd) {
+            print_win32_error("GetCurrentDirectoryA", GetLastError());
+            return 0;
+        }
+        int written = snprintf(out, cap, "%s\\tmp\\agent\\%lu_%lld\\agent_start.txt", cwd,
+                               (unsigned long)pid, start_time);
+        if (written < 0 || (size_t)written >= cap) {
+            fprintf(stderr, "cfg 路径超过 %zu 字节，装不下（用 --cfg 给一条短的）\n", cap);
+            return 0;
+        }
+    }
+
+    /* 切出父目录交给 ensure_directory_tree；切完必须放回去，后面还要拿整条路径写进目标进程。 */
+    char* last_sep = strrchr(out, '\\');
+    if (last_sep == NULL || last_sep == out) {
+        fprintf(stderr, "cfg 路径没有父目录：%s\n", out);
+        return 0;
+    }
+    *last_sep = '\0';
+    int ok = ensure_directory_tree(out);
+    *last_sep = '\\';
+    return ok;
+}
+
 /* 注入 = 在目标进程里分配一段内存放 dll 路径，再开一个远程线程执行 LoadLibraryW(那段路径)。
    调用方负责「目标进程此刻没有别的线程正在跑业务代码」（启动路径靠 CREATE_SUSPENDED，
    attach 路径靠暂停全部线程）。成功返回 TC_EXIT_OK。 */
-static int inject_dll(DWORD pid, const char* dll_path) {
-    char abs_ansi[MAX_PATH];
-    wchar_t abs_wide[MAX_PATH];
-    if (!resolve_dll_path(dll_path, abs_ansi, abs_wide)) return TC_EXIT_FAILED;
-
+static int inject_dll(DWORD pid, const agent_deploy* req) {
     HANDLE process = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION |
                                      PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ,
                                  FALSE, pid);
@@ -132,7 +236,7 @@ static int inject_dll(DWORD pid, const char* dll_path) {
     }
 
     int rc = TC_EXIT_FAILED;
-    SIZE_T size = (wcslen(abs_wide) + 1) * sizeof(wchar_t);
+    SIZE_T size = (wcslen(req->dll_wide) + 1) * sizeof(wchar_t);
     LPVOID remote_path = VirtualAllocEx(process, NULL, size, MEM_COMMIT | MEM_RESERVE,
                                        PAGE_READWRITE);
     if (remote_path == NULL) {
@@ -140,7 +244,7 @@ static int inject_dll(DWORD pid, const char* dll_path) {
         goto done;
     }
 
-    if (!WriteProcessMemory(process, remote_path, abs_wide, size, NULL)) {
+    if (!WriteProcessMemory(process, remote_path, req->dll_wide, size, NULL)) {
         print_win32_error("WriteProcessMemory", GetLastError());
         goto done;
     }
@@ -182,11 +286,11 @@ static int inject_dll(DWORD pid, const char* dll_path) {
         fprintf(stderr,
                 "注入失败：目标进程里的 LoadLibraryW 返回 NULL（pid=%lu dll=%s）\n"
                 "  常见原因：dll 依赖的库找不到（错误 126）、位数不匹配（193）、被安全软件拦。\n",
-                (unsigned long)pid, abs_ansi);
+                (unsigned long)pid, req->dll_ansi);
         goto done;
     }
 
-    printf("已注入 pid=%lu dll=%s\n", (unsigned long)pid, abs_ansi);
+    printf("已注入 pid=%lu dll=%s\n", (unsigned long)pid, req->dll_ansi);
     rc = TC_EXIT_OK;
 
 done:
@@ -195,8 +299,175 @@ done:
     return rc;
 }
 
-/* 启动路径：CREATE_SUSPENDED 保证注入时主线程还没跑第一行，注入完成后才放行。 */
-static int launch_and_inject(const char* exe_path, const char* dll_path) {
+/* 返回码定义在 agent.h（单一来源）；这里只把数值翻成一句人话，不另立一套码。 */
+static const char* agent_result_text(DWORD code) {
+    switch (code) {
+    case AGENT_OK: return "成功";
+    case AGENT_ERR_NO_CONFIG: return "cfg 是 NULL 或空串";
+    case AGENT_ERR_NOT_LOADED: return "DllMain 没跑过（不是 loader 加载进来的）";
+    case AGENT_ERR_ALREADY_STARTED: return "这次加载里已经启动过";
+    case AGENT_ERR_BREADCRUMB: return "面包屑写不出来（看目标进程的权限）";
+    default: return "未知返回码";
+    }
+}
+
+/* 目标进程模块表的快照。ERROR_BAD_LENGTH 是文档里写明的竞态（快照期间模块表在变）：
+   重试几次，别把竞态报成「注入失败」。 */
+static HANDLE open_module_snapshot(DWORD pid) {
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+        if (snapshot != INVALID_HANDLE_VALUE) return snapshot;
+        if (GetLastError() != ERROR_BAD_LENGTH) break;
+        Sleep(10);
+    }
+    print_win32_error("CreateToolhelp32Snapshot(模块)", GetLastError());
+    return INVALID_HANDLE_VALUE;
+}
+
+/* 注入后去目标进程的模块表里找这个 dll 的基址：远程线程的退出码是 LoadLibraryW 返回值截成 32 位，
+   64 位进程里装不下基址，所以基址不能从那里拿。按**完整路径**比 —— 同名 dll 从别的目录
+   也被加载过时，比文件名会认错模块。 */
+static int find_module_base(DWORD pid, const char* dll_ansi, uintptr_t* out_base) {
+    HANDLE snapshot = open_module_snapshot(pid);
+    if (snapshot == INVALID_HANDLE_VALUE) return 0;
+
+    int found = 0;
+    MODULEENTRY32 entry;
+    ZeroMemory(&entry, sizeof entry);
+    entry.dwSize = sizeof entry;
+    if (Module32First(snapshot, &entry)) {
+        do {
+            if (lstrcmpiA(entry.szExePath, dll_ansi) != 0) continue;
+            *out_base = (uintptr_t)entry.modBaseAddr;
+            found = 1;
+            break;
+        } while (Module32Next(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+
+    if (!found) {
+        fprintf(stderr, "注入后没在目标进程的模块表里找到 %s（pid=%lu）\n", dll_ansi,
+                (unsigned long)pid);
+    }
+    return found;
+}
+
+/* agent_start 的 RVA 只能在本进程里量：把同一个 dll 加载进来，按导出名取地址，再减去本地模块基址。
+   远端地址 = 远端模块基址 + 这个 RVA，不硬编码偏移 —— 硬编码会在每次重编 / 游戏更新后静默
+   调到别的地方（spec §5.1 「不猜地址」）。 */
+static int resolve_agent_start_offset(const wchar_t* dll_wide, uintptr_t* out_offset) {
+    HMODULE module = LoadLibraryW(dll_wide);
+    if (module == NULL) {
+        print_win32_error("LoadLibraryW（本进程量 RVA）", GetLastError());
+        return 0;
+    }
+
+    int ok = 0;
+    FARPROC start = GetProcAddress(module, AGENT_START_NAME);
+    if (start == NULL) {
+        print_win32_error("GetProcAddress(" AGENT_START_NAME ")", GetLastError());
+    } else {
+        /* 指针减指针跨了两个对象，严格说是 UB；转成 uintptr_t 再减就只剩数值差。 */
+        *out_offset = (uintptr_t)start - (uintptr_t)module;
+        ok = 1;
+    }
+
+    /* 量完就卸：本进程不需要它，留着只会多一个同名 dll 的句柄。 */
+    FreeLibrary(module);
+    return ok;
+}
+
+/* 在目标进程里开一个线程调 agent_start(remote_cfg)：远程线程的退出码就是它返回的 int 截成 32 位。
+   远端 cfg 内存在线程结束后释放 —— 调用期间它必须有效，之后 agent 不再持有它。 */
+static int start_agent(DWORD pid, uintptr_t remote_start, uintptr_t module_base,
+                       const char* cfg_path) {
+    HANDLE process = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_VM_OPERATION | PROCESS_VM_WRITE,
+                                FALSE, pid);
+    if (process == NULL) {
+        print_win32_error("OpenProcess(agent_start)", GetLastError());
+        return 0;
+    }
+
+    int started = 0;
+    SIZE_T size = strlen(cfg_path) + 1;
+    LPVOID remote_cfg = VirtualAllocEx(process, NULL, size, MEM_COMMIT | MEM_RESERVE,
+                                       PAGE_READWRITE);
+    if (remote_cfg == NULL) {
+        print_win32_error("VirtualAllocEx(cfg)", GetLastError());
+        goto done;
+    }
+    if (!WriteProcessMemory(process, remote_cfg, cfg_path, size, NULL)) {
+        print_win32_error("WriteProcessMemory(cfg)", GetLastError());
+        goto done;
+    }
+
+    printf("agent_start 远端地址 0x%llx（模块基址 0x%llx + RVA 0x%llx）\n",
+           (unsigned long long)remote_start, (unsigned long long)module_base,
+           (unsigned long long)(remote_start - module_base));
+
+    HANDLE thread = CreateRemoteThread(process, NULL, 0, (LPTHREAD_START_ROUTINE)remote_start,
+                                       remote_cfg, 0, NULL);
+    if (thread == NULL) {
+        print_win32_error("CreateRemoteThread(agent_start)", GetLastError());
+        goto done;
+    }
+    if (WaitForSingleObject(thread, INFINITE) != WAIT_OBJECT_0) {
+        print_win32_error("WaitForSingleObject(agent_start)", GetLastError());
+        CloseHandle(thread);
+        goto done;
+    }
+    DWORD exit_code = 0;
+    if (!GetExitCodeThread(thread, &exit_code)) {
+        print_win32_error("GetExitCodeThread(agent_start)", GetLastError());
+        CloseHandle(thread);
+        goto done;
+    }
+    CloseHandle(thread);
+
+    if (exit_code != AGENT_OK) {
+        fprintf(stderr, "agent_start 返回 %lu（%s）：pid=%lu cfg=%s\n", (unsigned long)exit_code,
+                agent_result_text(exit_code), (unsigned long)pid, cfg_path);
+        goto done;
+    }
+
+    printf("已启动 agent pid=%lu cfg=%s\n", (unsigned long)pid, cfg_path);
+    started = 1;
+
+done:
+    if (remote_cfg != NULL) VirtualFreeEx(process, remote_cfg, 0, MEM_RELEASE);
+    CloseHandle(process);
+    return started;
+}
+
+/* 注入 + 启动。两者成败必须分开报：注入成功只是 dll 躺在目标进程里，agent_start 返回 0 才叫就绪。 */
+static int deploy_agent(DWORD pid, const agent_deploy* req) {
+    char cfg_path[MAX_PATH];
+    cfg_path[0] = '\0';
+
+    /* 先备好面包屑路径再碰目标进程：参数不对就失败在注入之前，别留下「注入了、起不来」。 */
+    if (!req->inject_only && !prepare_cfg_path(req->cfg_option, pid, cfg_path, sizeof cfg_path))
+        return TC_EXIT_FAILED;
+
+    int rc = inject_dll(pid, req);
+    if (rc != TC_EXIT_OK) return rc;
+    if (req->inject_only) return TC_EXIT_OK;
+
+    /* 到这里 dll 已经在目标进程里：下面任何一种失败都是「已注入但未启动」，单独一个退出码，
+       免得调用方把「注入了」读成「agent 就绪」。 */
+    uintptr_t module_base = 0;
+    uintptr_t offset = 0;
+    if (!find_module_base(pid, req->dll_ansi, &module_base) ||
+        !resolve_agent_start_offset(req->dll_wide, &offset) ||
+        !start_agent(pid, module_base + offset, module_base, cfg_path)) {
+        fprintf(stderr, "已注入但未启动 pid=%lu dll=%s cfg=%s\n", (unsigned long)pid,
+                req->dll_ansi, cfg_path);
+        return TC_EXIT_INJECTED_NOT_STARTED;
+    }
+    return TC_EXIT_OK;
+}
+
+/* 启动路径：CREATE_SUSPENDED 保证注入与 agent_start 期间主线程还没跑第一行，成功了才放行。 */
+static int launch_and_inject(const char* exe_path, const agent_deploy* req) {
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
     ZeroMemory(&si, sizeof si);
@@ -209,15 +480,14 @@ static int launch_and_inject(const char* exe_path, const char* dll_path) {
         return TC_EXIT_FAILED;
     }
 
-    int rc = inject_dll(pi.dwProcessId, dll_path);
-    if (rc == TC_EXIT_OK) {
-        if (ResumeThread(pi.hThread) == (DWORD)-1) {
-            print_win32_error("ResumeThread", GetLastError());
-            rc = TC_EXIT_FAILED;
-        }
-    } else {
-        /* 注入失败就不能把它 ResumeThread 放出去：那是「游戏启动了但没有 agent」，比明确失败更难查。
-           主线程还挂着，TerminateProcess 收得干净。 */
+    int rc = deploy_agent(pi.dwProcessId, req);
+    if (rc == TC_EXIT_OK && ResumeThread(pi.hThread) == (DWORD)-1) {
+        print_win32_error("ResumeThread", GetLastError());
+        rc = TC_EXIT_FAILED;
+    }
+    if (rc != TC_EXIT_OK) {
+        /* 没起来就不能放行：注入失败、agent_start 失败、ResumeThread 失败都属于「游戏启动着但
+           没有 agent」，比明确失败更难查。主线程还挂着，TerminateProcess 收得干净。 */
         TerminateProcess(pi.hProcess, 1);
     }
 
@@ -226,9 +496,9 @@ static int launch_and_inject(const char* exe_path, const char* dll_path) {
     return rc;
 }
 
-/* attach 路径。spec §5.1 要求 attach 时全线程暂停再注入 —— 这里先按这个顺序摆好，
-   注入失败也**一定**恢复（否则游戏被我们冻在那儿，是最糟的失败形态）。 */
-static int attach_and_inject(DWORD pid, const char* dll_path) {
+/* attach 路径。spec §5.1 要求 attach 时全线程暂停再注入与 agent_start —— 任一步失败也**一定**
+   恢复（否则游戏被我们冻在那儿，是最糟的失败形态）。 */
+static int attach_and_inject(DWORD pid, const agent_deploy* req) {
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snapshot == INVALID_HANDLE_VALUE) {
         print_win32_error("CreateToolhelp32Snapshot", GetLastError());
@@ -273,7 +543,7 @@ static int attach_and_inject(DWORD pid, const char* dll_path) {
         return TC_EXIT_FAILED;
     }
 
-    int rc = inject_dll(pid, dll_path);
+    int rc = deploy_agent(pid, req);
 
     for (size_t i = 0; i < suspended_count; ++i) {
         ResumeThread(suspended[i]);
@@ -286,6 +556,8 @@ int main(int argc, char** argv) {
     const char* exe_path = NULL;
     const char* pid_text = NULL;
     const char* dll_path = NULL;
+    const char* cfg_option = NULL;
+    int inject_only = 0;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
@@ -297,6 +569,10 @@ int main(int argc, char** argv) {
             if (!take_option(argc, argv, &i, &pid_text)) return TC_EXIT_USAGE;
         } else if (strcmp(argv[i], "--dll") == 0) {
             if (!take_option(argc, argv, &i, &dll_path)) return TC_EXIT_USAGE;
+        } else if (strcmp(argv[i], "--cfg") == 0) {
+            if (!take_option(argc, argv, &i, &cfg_option)) return TC_EXIT_USAGE;
+        } else if (strcmp(argv[i], "--inject-only") == 0) {
+            inject_only = 1;
         } else {
             fprintf(stderr, "未知参数：%s\n", argv[i]);
             print_usage(stderr);
@@ -307,13 +583,22 @@ int main(int argc, char** argv) {
     if (dll_path == NULL) return usage_error("必须给 --dll <agent dll>");
     if ((exe_path == NULL) == (pid_text == NULL))
         return usage_error("--exe 与 --pid 必须且只能给一个");
+    /* 不过「给了但不用」：--cfg 只在调 agent_start 时有意义。 */
+    if (inject_only && cfg_option != NULL)
+        return usage_error("--inject-only 不调 agent_start，不能同时给 --cfg");
 
-    if (exe_path != NULL) return launch_and_inject(exe_path, dll_path);
+    /* dll 路径先解析：路径不对就在动目标进程之前失败，别先把游戏启动起来。 */
+    char dll_ansi[MAX_PATH];
+    wchar_t dll_wide[MAX_PATH];
+    if (!resolve_dll_path(dll_path, dll_ansi, dll_wide)) return TC_EXIT_FAILED;
+    agent_deploy req = {dll_ansi, dll_wide, cfg_option, inject_only};
+
+    if (exe_path != NULL) return launch_and_inject(exe_path, &req);
 
     DWORD pid = 0;
     if (!parse_pid(pid_text, &pid)) {
         fprintf(stderr, "--pid 要给正整数，收到的是「%s」\n", pid_text);
         return TC_EXIT_USAGE;
     }
-    return attach_and_inject(pid, dll_path);
+    return attach_and_inject(pid, &req);
 }

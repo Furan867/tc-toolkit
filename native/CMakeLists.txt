@@ -43,3 +43,9 @@ target_include_directories(tc_agent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent")
 # 注入方（spec §5.1）：native 侧**唯一**允许写目标进程 / 改线程上下文的地方。
 add_executable(tc_loader loader/loader.c)
 set_target_properties(tc_loader PROPERTIES OUTPUT_NAME "tc_loader")
+
+# ---------------------------------------------------------------- 测试目标（不装/不发布）
+# 只用于 loader 的端到端冒烟：一个空进程，活 5 秒退出。EXCLUDE_FROM_ALL：
+# 默认构建不产出；测 loader 时显式 `--target tc_test_target`。
+add_executable(tc_test_target WIN32 EXCLUDE_FROM_ALL tests/test_target.c)
+set_target_properties(tc_test_target PROPERTIES OUTPUT_NAME "tc_test_target")

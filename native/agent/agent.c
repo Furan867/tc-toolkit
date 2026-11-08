@@ -50,24 +50,24 @@ static int profile_marker_path(const char* cfg, char* out, size_t cap) {
 
 /* 面包屑：崩溃后靠这一行归因「agent 起来了没有、画像是什么、装了几个 hook」（spec §10）。
    「画像坏了」与「画像没给」都要能看出来 —— 处置相同（一个 hook 都不装），现场完全不同。
+   「画像对但一个 hook 都没装上」是第三种现场，用 `reason=no_hooks` 分开（§9 不静默降级）。
+   `hooks=` 必须是**真实装上的数量**，所以调用点只能在 agent_hooks_install 之后：装在前面写，
+   这一列永远只能是 0。
    目录**不在这里建** —— 捕获根 `tmp/agent/<pid>_<starttime>/` 归 libs/paths.py 唯一解析、loader 侧
    建好后再经 cfg 传进来；agent 自己去猜 tmp/ 就破了 §5.3 的注入约定。 */
-static int write_breadcrumb(const char* path, int profile_state) {
+static int write_breadcrumb(const char* path, int profile_state, int hooks) {
     const agent_profile* profile = agent_profile_current();
-    char line[192];
-    int n;
-    if (profile != NULL) {
-        n = snprintf(line, sizeof line,
-                     "agent_start pid=%lu tid=%lu profile=%s targets=%lu hooks=0\n",
+    const char* reason = profile != NULL
+                             ? (hooks > 0 ? "ok" : "no_hooks")
+                             : agent_profile_reason(profile_state);
+    char line[224];
+    int n = snprintf(line, sizeof line,
+                     "agent_start pid=%lu tid=%lu profile=%s targets=%lu reason=%s hooks=%d\n",
                      (unsigned long)GetCurrentProcessId(),
-                     (unsigned long)GetCurrentThreadId(), profile->profile_id,
-                     (unsigned long)profile->target_count);
-    } else {
-        n = snprintf(line, sizeof line,
-                     "agent_start pid=%lu tid=%lu profile=none reason=%s hooks=0\n",
-                     (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId(),
-                     agent_profile_reason(profile_state));
-    }
+                     (unsigned long)GetCurrentThreadId(),
+                     profile != NULL ? profile->profile_id : "none",
+                     (unsigned long)(profile != NULL ? profile->target_count : 0), reason,
+                     hooks);
     if (n <= 0 || (size_t)n >= sizeof line) return AGENT_ERR_BREADCRUMB;
 
     HANDLE file = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,
@@ -97,17 +97,20 @@ int agent_start(const char* cfg) {
     int profile_state = AGENT_PROFILE_ERR_PATH;
     if (profile_marker_path(cfg, marker, sizeof marker)) profile_state = agent_profile_load(marker);
 
-    int rc = write_breadcrumb(cfg, profile_state);
+    (void)agent_capture_init(cfg);
+    (void)agent_pump_init();
+    /* 先装 hook 再写面包屑：面包屑的 `hooks=` 报的是真实装上的数量（见 write_breadcrumb）。 */
+    int hooks = 0;
+    if (agent_profile_current() != NULL) {
+        hooks = agent_hooks_install(agent_profile_current());
+    }
+
+    int rc = write_breadcrumb(cfg, profile_state, hooks);
     if (rc != AGENT_OK) {
         /* 写不出面包屑也算启动失败：没痕迹的 agent 比没装更糟，调用方至少要能看见这件事
            （spec §9「不静默降级」）。 */
         InterlockedExchange(&g_running, 0);
         return rc;
-    }
-    (void)agent_capture_init(cfg);
-    (void)agent_pump_init();
-    if (agent_profile_current() != NULL) {
-        (void)agent_hooks_install(agent_profile_current());
     }
     if (ipc_start() != 0) {
         InterlockedExchange(&g_running, 0);

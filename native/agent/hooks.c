@@ -41,18 +41,22 @@ static void detour_parse_state(const void* src, int a, int b, void* out) {
 }
 
 /* preorder 是 8 个机器参数（rcx/rdx/r8/r9 + 4 个栈参）；全部按 void* 原样转发。
-   具体结构体由调用方解释，本层不认识。 */
+   具体结构体由调用方解释，本层不认识。
+
+   整条调用被在途闸门包住（§6.3）：从进来到原函数返回，pump 都不消费队列。闸门放在 disarm
+   分支之外 —— 在途危险来自「preorder 还没返回」，与观察开关无关；也只有一个出口，早退多了
+   也不会漏 leave（漏一次就永久停摆，见 pump.c 里的判据注释）。 */
 typedef void (*preorder_fn)(void*, void*, void*, void*, void*, void*, void*, void*);
 static preorder_fn g_preorder_original;
 static void detour_preorder(void* a1, void* a2, void* a3, void* a4,
                             void* a5, void* a6, void* a7, void* a8) {
-    if (g_enabled[1] == 0) {
-        g_preorder_original(a1, a2, a3, a4, a5, a6, a7, a8);
-        return;
+    agent_pump_gate_enter();
+    if (g_enabled[1] != 0) {
+        atomic_fetch_add_explicit(&g_counts[1], 1, memory_order_relaxed);
+        agent_capture_record(1);
     }
-    atomic_fetch_add_explicit(&g_counts[1], 1, memory_order_relaxed);
-    agent_capture_record(1);
     g_preorder_original(a1, a2, a3, a4, a5, a6, a7, a8);
+    agent_pump_gate_leave();
 }
 
 /* jit(out, entry_off)：函数尾跳进产物，永不返回。 */

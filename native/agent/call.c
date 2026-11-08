@@ -49,6 +49,7 @@ static void invoke_sim_do(void* arg) {
 
 int agent_call_sim_do(unsigned char command, long long target) {
     if (!agent_hooks_installed("pump")) return AGENT_CALL_NO_PUMP;
+    if (agent_pump_stalled()) return AGENT_CALL_PUMP_STALLED;
     sim_do_fn fn = resolve_sim_do();
     if (fn == NULL) return AGENT_CALL_NO_PUMP;
 
@@ -71,7 +72,14 @@ int agent_call_sim_do(unsigned char command, long long target) {
 
     /* 任务一旦入队就由 pump 拥有；超时时不能释放 task/event（detour 仍可能用它），
        宁可泄漏这一条，也不造 use-after-free。 */
-    DWORD wait = WaitForSingleObject(task->done, 10000);
+    /* 分片等待：pump 若在等待中途停摆（场景重建、帧不再来），报 pump_stalled 而不是让
+       调用方吃满 10 s 再拿到泛化的 timeout（§6.3）。 */
+    DWORD wait = WAIT_TIMEOUT;
+    for (int waited = 0; waited < 10000; waited += AGENT_PUMP_STALL_MS) {
+        wait = WaitForSingleObject(task->done, AGENT_PUMP_STALL_MS);
+        if (wait == WAIT_OBJECT_0) break;
+        if (agent_pump_stalled()) return AGENT_CALL_PUMP_STALLED;
+    }
     if (wait != WAIT_OBJECT_0) return AGENT_CALL_TIMEOUT;
     CloseHandle(task->done);
     HeapFree(GetProcessHeap(), 0, task);
@@ -111,6 +119,7 @@ static void invoke_async(void* arg) {
 
 int agent_call_submit(unsigned char command, long long cycle, uint32_t id) {
     if (!agent_hooks_installed("pump")) return AGENT_CALL_NO_PUMP;
+    if (agent_pump_stalled()) return AGENT_CALL_PUMP_STALLED;
     sim_do_fn fn = resolve_sim_do();
     if (fn == NULL) return AGENT_CALL_NO_PUMP;
 

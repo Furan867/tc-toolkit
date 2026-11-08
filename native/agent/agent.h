@@ -16,6 +16,11 @@
 /* 本地管道名：本机 `\.\pipe\` 下，不是网络端口；loader 按同一个模板写发现文件。 */
 #define AGENT_PIPE_NAME_FMT "\\\\.\\pipe\\tc_agent_%lu"
 
+/* cfg 同目录的画像文件名：loader 往里面写画像 JSON 的**绝对路径**，`agent_start` 读它（spec §9：
+   画像经 AgentConfig 传进来，agent 不自己找）。名字只在这里定义一处 —— 写方与读方各写一份
+   字面量，迟早会错开，而错开的表现是「画像一直读不到」。 */
+#define AGENT_PROFILE_MARKER_NAME "agent.profile"
+
 #define AGENT_OK 0
 #define AGENT_ERR_NO_CONFIG 1        /* cfg 是 NULL / 空串 */
 #define AGENT_ERR_NOT_LOADED 2       /* DllMain 还没跑过（不是 loader 加载进来的） */

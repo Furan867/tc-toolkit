@@ -44,14 +44,17 @@ typedef struct {
     const char* dll_ansi;    /* 注入用的绝对路径（ANSI：打印与模块表比对用） */
     const wchar_t* dll_wide; /* 同一个路径的 UTF-16：注入的 LoadLibraryW 与本地量 RVA 都吃它 */
     const char* cfg_option;  /* --cfg 原始值；NULL = 用 tmp/agent/<pid>_<starttime>/ 缺省 */
+    const char* profile_option; /* --profile 原始值；NULL = 不给画像，agent 自己报 profile_error */
     int inject_only;         /* 非 0 = 只注入，不调 agent_start */
 } agent_deploy;
 
 static void print_usage(FILE* out) {
     fputs("用法：\n"
-          "  tc_loader --exe <游戏 exe> --dll <agent dll> [--cfg <路径>] [--inject-only]\n"
+          "  tc_loader --exe <游戏 exe> --dll <agent dll> [--cfg <路径>] [--profile <画像 JSON>]\n"
+          "            [--inject-only]\n"
           "      以 CREATE_SUSPENDED 启动 exe，注入 dll，调 agent_start，再 ResumeThread。\n"
-          "  tc_loader --pid <PID> --dll <agent dll> [--cfg <路径>] [--inject-only]\n"
+          "  tc_loader --pid <PID> --dll <agent dll> [--cfg <路径>] [--profile <画像 JSON>]\n"
+          "            [--inject-only]\n"
           "      注入已运行的进程：先暂停它的全部线程，注入，调 agent_start，再恢复。\n"
           "  tc_loader --help\n"
           "\n"
@@ -59,9 +62,14 @@ static void print_usage(FILE* out) {
           "                 缺省：<当前目录>\\tmp\\agent\\<pid>_<starttime>\\agent_start.txt，\n"
           "                 starttime 是目标进程的启动时间（与 libs/paths.agent_dir 同一含义）。\n"
           "                 路径一律转成绝对路径再写进目标进程：它的当前目录与本进程不同。\n"
+          "  --profile <画像 JSON>\n"
+          "                 目标函数表（tools/agent_profile.py 生成的 compat/agent_profiles/<id>.json）。\n"
+          "                 转成绝对路径后写进 <cfg 目录>\\" AGENT_PROFILE_MARKER_NAME "，agent_start 只从那里读；\n"
+          "                 读不到或解析不了就一个 hook 都不装（status 报 profile_error）。\n"
+          "                 不给 = 不写，agent 自己报 profile_error。\n"
           "  --inject-only  只注入 dll，不调 agent_start（排查「加载得进、起不来」时用）。\n"
           "\n"
-          "退出码：0 成功；1 注入失败（含 cfg 路径建不出来，打印 Win32 错误）；2 参数错误；\n"
+          "退出码：0 成功；1 注入失败（含 cfg / 画像路径建不出来，打印 Win32 错误）；2 参数错误；\n"
           "        3 已注入但 agent_start 未启动（地址解析失败或 agent 返回非 0）—— 这不等同于没注入。\n",
           out);
 }
@@ -378,35 +386,74 @@ static int resolve_agent_start_offset(const wchar_t* dll_wide, uintptr_t* out_of
     return ok;
 }
 
-/* 在 cfg 同目录写 `agent.pipe`：外部连接端只从这里发现管道名。
-   内容与 agent 用的模板一致；不写换行，Python 侧会 strip。 */
-static int write_pipe_discovery(const char* cfg_path, DWORD pid) {
+/* 在 cfg 同目录写一个小文件（`agent.pipe` / `agent.profile`）：两者的位置约定相同 —— 目录由
+   loader 决定并写进 cfg，agent 只按 cfg 的目录去找，不去猜 tmp/（spec §5.3）。
+   不写换行：Python 侧会 strip，agent 自己会去首尾空白。 */
+static int write_file_beside_cfg(const char* cfg_path, const char* name, const char* data) {
+    const char* slash = strrchr(cfg_path, '\\');
+    if (slash == NULL) {
+        fprintf(stderr, "cfg 路径没有父目录，写不了 %s：%s\n", name, cfg_path);
+        return 0;
+    }
     char path[MAX_PATH];
-    int n = snprintf(path, sizeof path, "%s", cfg_path);
-    if (n <= 0 || (size_t)n >= sizeof path) return 0;
-    char* slash = strrchr(path, '\\');
-    if (slash == NULL) return 0;
-    strcpy(slash + 1, "agent.pipe");
+    size_t dir_len = (size_t)(slash - cfg_path) + 1;
+    size_t name_len = strlen(name);
+    if (dir_len + name_len + 1 > sizeof path) {
+        fprintf(stderr, "cfg 目录太长，放不下 %s：%s\n", name, cfg_path);
+        return 0;
+    }
+    memcpy(path, cfg_path, dir_len);
+    memcpy(path + dir_len, name, name_len + 1);
 
-    char pipe_name[128];
-    n = snprintf(pipe_name, sizeof pipe_name, AGENT_PIPE_NAME_FMT, (unsigned long)pid);
-    if (n <= 0 || (size_t)n >= sizeof pipe_name) return 0;
-
+    size_t len = strlen(data);
     HANDLE file = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE) {
-        print_win32_error("CreateFileA(agent.pipe)", GetLastError());
+        char what[64];
+        snprintf(what, sizeof what, "CreateFileA(%s)", name);
+        print_win32_error(what, GetLastError());
         return 0;
     }
+
     DWORD written = 0;
-    BOOL ok = WriteFile(file, pipe_name, (DWORD)strlen(pipe_name), &written, NULL);
+    BOOL ok = WriteFile(file, data, (DWORD)len, &written, NULL);
+    /* CloseHandle 成功时不动 GetLastError，但失败时会盖掉 —— 先把要报的那个接住。 */
     DWORD error = ok ? 0 : GetLastError();
     CloseHandle(file);
-    if (!ok || written != (DWORD)strlen(pipe_name)) {
+    if (!ok || written != (DWORD)len) {
+        char what[64];
+        snprintf(what, sizeof what, "WriteFile(%s)", name);
         SetLastError(error);
-        print_win32_error("WriteFile(agent.pipe)", error);
+        print_win32_error(what, error);
         return 0;
     }
+    return 1;
+}
+
+/* 在 cfg 同目录写 `agent.pipe`：外部连接端只从这里发现管道名。 */
+static int write_pipe_discovery(const char* cfg_path, DWORD pid) {
+    char pipe_name[128];
+    int n = snprintf(pipe_name, sizeof pipe_name, AGENT_PIPE_NAME_FMT, (unsigned long)pid);
+    if (n <= 0 || (size_t)n >= sizeof pipe_name) return 0;
+    return write_file_beside_cfg(cfg_path, "agent.pipe", pipe_name);
+}
+
+/* 画像的**绝对路径**写进 cfg 同目录的 `agent.profile`；agent_start 只从这里读画像（spec §9：
+   画像经 AgentConfig 传进去，不由 agent 自己找）。相对路径必须在写之前定死 —— 目标进程的
+   当前目录与本进程不同，写到文件里一个相对路径，agent 会去它那边解析成别的东西。 */
+static int write_profile_marker(const char* cfg_path, const char* profile_option) {
+    char absolute[MAX_PATH];
+    DWORD n = GetFullPathNameA(profile_option, MAX_PATH, absolute, NULL);
+    if (n == 0 || n >= MAX_PATH) {
+        print_win32_error("GetFullPathNameA(--profile)", GetLastError());
+        return 0;
+    }
+    if (GetFileAttributesA(absolute) == INVALID_FILE_ATTRIBUTES) {
+        print_win32_error("GetFileAttributesA(--profile)", GetLastError());
+        return 0;
+    }
+    if (!write_file_beside_cfg(cfg_path, AGENT_PROFILE_MARKER_NAME, absolute)) return 0;
+    printf("画像已写 %s -> %s\n", AGENT_PROFILE_MARKER_NAME, absolute);
     return 1;
 }
 
@@ -478,9 +525,16 @@ static int deploy_agent(DWORD pid, const agent_deploy* req) {
     char cfg_path[MAX_PATH];
     cfg_path[0] = '\0';
 
-    /* 先备好面包屑路径再碰目标进程：参数不对就失败在注入之前，别留下「注入了、起不来」。 */
-    if (!req->inject_only && !prepare_cfg_path(req->cfg_option, pid, cfg_path, sizeof cfg_path))
-        return TC_EXIT_FAILED;
+    if (!req->inject_only) {
+        /* 先备好面包屑路径再碰目标进程：参数不对就失败在注入之前，别留下「注入了、起不来」。 */
+        if (!prepare_cfg_path(req->cfg_option, pid, cfg_path, sizeof cfg_path))
+            return TC_EXIT_FAILED;
+        /* 画像得在 agent_start 之前落盘（agent 在初始化里读它）。写不出来就失败在注入前：
+           给了画像就是要它生效，注入一个「看上去带了画像」的 agent 比明确失败难查得多。 */
+        if (req->profile_option != NULL &&
+            !write_profile_marker(cfg_path, req->profile_option))
+            return TC_EXIT_FAILED;
+    }
 
     int rc = inject_dll(pid, req);
     if (rc != TC_EXIT_OK) return rc;
@@ -591,6 +645,7 @@ int main(int argc, char** argv) {
     const char* pid_text = NULL;
     const char* dll_path = NULL;
     const char* cfg_option = NULL;
+    const char* profile_option = NULL;
     int inject_only = 0;
 
     for (int i = 1; i < argc; ++i) {
@@ -605,6 +660,8 @@ int main(int argc, char** argv) {
             if (!take_option(argc, argv, &i, &dll_path)) return TC_EXIT_USAGE;
         } else if (strcmp(argv[i], "--cfg") == 0) {
             if (!take_option(argc, argv, &i, &cfg_option)) return TC_EXIT_USAGE;
+        } else if (strcmp(argv[i], "--profile") == 0) {
+            if (!take_option(argc, argv, &i, &profile_option)) return TC_EXIT_USAGE;
         } else if (strcmp(argv[i], "--inject-only") == 0) {
             inject_only = 1;
         } else {
@@ -617,15 +674,17 @@ int main(int argc, char** argv) {
     if (dll_path == NULL) return usage_error("必须给 --dll <agent dll>");
     if ((exe_path == NULL) == (pid_text == NULL))
         return usage_error("--exe 与 --pid 必须且只能给一个");
-    /* 不过「给了但不用」：--cfg 只在调 agent_start 时有意义。 */
+    /* 不过「给了但不用」：--cfg / --profile 只在调 agent_start 时有意义。 */
     if (inject_only && cfg_option != NULL)
         return usage_error("--inject-only 不调 agent_start，不能同时给 --cfg");
+    if (inject_only && profile_option != NULL)
+        return usage_error("--inject-only 不调 agent_start，不能同时给 --profile");
 
     /* dll 路径先解析：路径不对就在动目标进程之前失败，别先把游戏启动起来。 */
     char dll_ansi[MAX_PATH];
     wchar_t dll_wide[MAX_PATH];
     if (!resolve_dll_path(dll_path, dll_ansi, dll_wide)) return TC_EXIT_FAILED;
-    agent_deploy req = {dll_ansi, dll_wide, cfg_option, inject_only};
+    agent_deploy req = {dll_ansi, dll_wide, cfg_option, profile_option, inject_only};
 
     if (exe_path != NULL) return launch_and_inject(exe_path, &req);
 

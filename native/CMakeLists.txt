@@ -37,7 +37,9 @@ target_include_directories(native_forward PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/fo
 # ---------------------------------------------------------------- tc_agent.dll
 # 游戏进程内的 agent 壳（spec §5.3/§6）：DllMain 只保存 HINSTANCE / 关线程通知 / 清全局，
 # 真正的初始化由导出的 `agent_start` 触发。
-add_library(tc_agent SHARED agent/agent.c agent/ipc.c)
+# `profile.c` 是「读画像 + 解析 target 表」，跟 agent 壳放一起、不单独出静态库：现在只有它一个
+# 消费者，将来要离线测解析就得拆成 target，那时再拆。
+add_library(tc_agent SHARED agent/agent.c agent/ipc.c agent/profile.c)
 # 产物名是 tc_agent.dll（不是 libtc_agent.dll）：loader 与部署脚本按这个名字找它。
 set_target_properties(tc_agent PROPERTIES
   PREFIX ""

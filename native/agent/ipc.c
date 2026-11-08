@@ -5,12 +5,14 @@
  *
  *   [4B total_len][1B version][1B op][2B flags][4B request_id][payload]
  *
- * payload 是 UTF-8 JSON；第一版忽略请求 payload，只回固定 JSON。所有字节读写都做
- * 短读/短写循环，不能用一次 ReadFile/WriteFile 的返回值当完整帧。
+ * payload 是 UTF-8 JSON；第一版忽略请求 payload。`status` 回画像的 profile_id 与 target 表
+ * （spec §9），不装、也不报 hook 明细 —— 这一版根本没有任何 hook（`hooks` 恒为空）。
+ * 所有字节读写都做短读/短写循环，不能用一次 ReadFile/WriteFile 的返回值当完整帧。
  */
 #include "ipc.h"
 
 #include "agent.h"
+#include "profile.h"
 
 #include <windows.h>
 
@@ -25,6 +27,9 @@
 #define IPC_OP_PING 2u
 #define IPC_OP_STATUS 3u
 #define IPC_PIPE_BUFFER (64u * 1024u)
+/* status 的 body 上限：profile_id + 每条 target 的六个字段，16 条加起来约 5 KiB。
+   装不下时不发半截 JSON（客户端连「哪段坏了」都看不出来），改发一条明确的错误。 */
+#define IPC_STATUS_BODY (8u * 1024u)
 
 static HANDLE g_thread = NULL;
 static HANDLE g_pipe = NULL;
@@ -91,8 +96,148 @@ static int send_body(HANDLE pipe, unsigned char op, unsigned char flags, uint32_
     return 1;
 }
 
+/* ---------------------------------------------------------------- status 的 JSON
+
+用定长缓冲逐段追加，而不是一个 snprintf 写完：target 是运行时数量，写死了格式串就得先知
+道总长；而缓冲不够时必须能被发现（半截 JSON 比错误码更难查）。保留字节按构造算：见下面
+每个格式化函数自己的上限。 */
+typedef struct {
+    char* buf;
+    size_t cap;
+    size_t len;
+    int overflow;
+} json_buf;
+
+static void json_raw(json_buf* out, const char* text) {
+    size_t len = strlen(text);
+    if (out->overflow) return;
+    if (out->len + len + 1 > out->cap) {
+        out->overflow = 1;
+        return;
+    }
+    memcpy(out->buf + out->len, text, len);
+    out->len += len;
+    out->buf[out->len] = '\0';
+}
+
+/* 字符串按 JSON 规则转义：名字来自画像文件，agent 不假定它们是 ASCII —— 一个没转义的引号
+就足以把整帧 status 拆坏。 */
+static void json_string(json_buf* out, const char* text) {
+    json_raw(out, "\"");
+    for (const unsigned char* p = (const unsigned char*)text; *p != '\0'; ++p) {
+        if (*p == '"' || *p == '\\') {
+            char escaped[3] = {'\\', (char)*p, '\0'};
+            json_raw(out, escaped);
+        } else if (*p < 0x20) {
+            char escaped[8];
+            snprintf(escaped, sizeof escaped, "\\u%04x", (unsigned)*p);
+            json_raw(out, escaped);
+        } else {
+            char one[2] = {(char)*p, '\0'};
+            json_raw(out, one);
+        }
+    }
+    json_raw(out, "\"");
+}
+
+static void json_uint(json_buf* out, unsigned long long value) {
+    char text[24]; /* 20 位是 uint64 的十进制上限 */
+    size_t used = sizeof text - 1;
+    text[used] = '\0';
+    do {
+        text[--used] = (char)('0' + (int)(value % 10));
+        value /= 10;
+    } while (value != 0);
+    json_raw(out, text + used);
+}
+
+/* `rva` 按画像文件里的拼写发（"0x" + 小写十六进制、不留前导零）：Python 侧能直接拿字符串
+和文件里的字段比，不必知道 agent 内部存的是什么类型。 */
+static void json_hex_string(json_buf* out, uint64_t value) {
+    static const char kDigits[] = "0123456789abcdef";
+    char text[19]; /* "0x" + 16 位 + NUL */
+    size_t used = sizeof text - 1;
+    text[used] = '\0';
+    do {
+        text[--used] = kDigits[value & 0xfu];
+        value >>= 4;
+    } while (value != 0);
+    text[--used] = 'x';
+    text[--used] = '0';
+    json_raw(out, "\"");
+    json_raw(out, text + used);
+    json_raw(out, "\"");
+}
+
+/* `prologue_hex` 同 `json_hex_string`，只是源是字节。目标里存的长度已由 profile 校验过 ≤
+AGENT_PROFILE_PROLOGUE_MAX，这里再夹一道，免得定长缓冲被上游改动打穿。 */
+static void json_hex_bytes(json_buf* out, const unsigned char* bytes, size_t count) {
+    static const char kDigits[] = "0123456789abcdef";
+    char text[2 * AGENT_PROFILE_PROLOGUE_MAX + 1];
+    size_t used = 0;
+    for (size_t i = 0; i < count && used + 2 < sizeof text; ++i) {
+        text[used++] = kDigits[bytes[i] >> 4];
+        text[used++] = kDigits[bytes[i] & 0x0fu];
+    }
+    text[used] = '\0';
+    json_raw(out, "\"");
+    json_raw(out, text);
+    json_raw(out, "\"");
+}
+
+/* status：进程 state + 画像 id + target 表（spec §9）。三层状态不混用 —— `state` 只说
+agent 起没起、画像能不能用；逐 target 的 ok/unavailable 要等真装了 hook 才有意义，现在没有。 */
+static void build_status_body(char* out, size_t cap) {
+    if (cap == 0) return;
+    out[0] = '\0';
+
+    json_buf body = {out, cap, 0, 0};
+    const agent_profile* profile = agent_profile_current();
+
+    json_raw(&body, "{\"ok\":true,\"pid\":");
+    json_uint(&body, (unsigned long long)GetCurrentProcessId());
+    if (profile == NULL) {
+        json_raw(&body,
+                 ",\"state\":\"unsupported\",\"profile_id\":null,\"targets\":[],"
+                 "\"hooks\":[],\"profile_error\":");
+        json_string(&body, agent_profile_reason(agent_profile_state()));
+        json_raw(&body, "}");
+    } else {
+        json_raw(&body, ",\"state\":\"loaded\",\"profile_id\":");
+        json_string(&body, profile->profile_id);
+        json_raw(&body, ",\"targets\":[");
+        for (size_t i = 0; i < profile->target_count; ++i) {
+            const agent_target* target = &profile->targets[i];
+            if (i != 0) json_raw(&body, ",");
+            json_raw(&body, "{\"name\":");
+            json_string(&body, target->name);
+            json_raw(&body, ",\"coff_name\":");
+            json_string(&body, target->coff_name);
+            json_raw(&body, ",\"rva\":");
+            json_hex_string(&body, target->rva);
+            json_raw(&body, ",\"prologue_len\":");
+            json_uint(&body, (unsigned long long)target->prologue_len);
+            json_raw(&body, ",\"prologue_hex\":");
+            json_hex_bytes(&body, target->prologue, target->prologue_len);
+            json_raw(&body, ",\"hookable\":");
+            json_raw(&body, target->hookable ? "true" : "false");
+            json_raw(&body, "}");
+        }
+        json_raw(&body, "],\"hooks\":[]}");
+    }
+
+    if (body.overflow) {
+        static const char kFallback[] = "{\"ok\":false,\"error\":\"status_overflow\"}";
+        if (sizeof kFallback <= cap) memcpy(out, kFallback, sizeof kFallback);
+        else out[0] = '\0';
+    }
+}
+
 /* 一次连接内的请求循环。请求体不解析；未知 op 回错误 JSON，不崩。 */
 static int serve_one(HANDLE pipe) {
+    /* status 的 body 只在这条线程上用（8 KiB），不占全局也不每次堆分配。 */
+    char status[IPC_STATUS_BODY];
+
     for (;;) {
         unsigned char header[IPC_HEADER_SIZE];
         if (!read_exact(pipe, header, (DWORD)sizeof header)) return 0;
@@ -111,15 +256,16 @@ static int serve_one(HANDLE pipe) {
             payload_len -= chunk;
         }
 
-        char body[128];
+        char small[128];
+        const char* body = small;
         if (op == IPC_OP_PING || op == IPC_OP_HELLO) {
-            snprintf(body, sizeof body, "{\"ok\":true,\"pid\":%lu}", (unsigned long)GetCurrentProcessId());
-        } else if (op == IPC_OP_STATUS) {
-            snprintf(body, sizeof body,
-                     "{\"ok\":true,\"pid\":%lu,\"hooks\":[],\"phase\":\"v1-skeleton\"}",
+            snprintf(small, sizeof small, "{\"ok\":true,\"pid\":%lu}",
                      (unsigned long)GetCurrentProcessId());
+        } else if (op == IPC_OP_STATUS) {
+            build_status_body(status, sizeof status);
+            body = status;
         } else {
-            snprintf(body, sizeof body, "{\"ok\":false,\"error\":\"unknown_op\"}");
+            snprintf(small, sizeof small, "{\"ok\":false,\"error\":\"unknown_op\"}");
         }
         if (!send_body(pipe, op, flags, request_id, body)) return 0;
     }

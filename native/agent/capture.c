@@ -7,7 +7,7 @@
 #include <string.h>
 
 #define CAPTURE_CAPACITY 4096
-#define CAPTURE_SLOT sizeof(agent_capture_record)
+#define CAPTURE_SLOT sizeof(agent_capture_entry)
 
 static forward_ring* g_ring;
 

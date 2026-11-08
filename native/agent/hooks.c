@@ -10,6 +10,7 @@
 #include <windows.h>
 
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -120,9 +121,14 @@ int agent_hooks_install(const agent_profile* profile) {
         if (!target->hookable || target->prologue_len < 5) continue;
         const target_hook* spec = find_target(target->name);
         if (spec == NULL) continue;
-        /* pump 的 G0（每帧必调/最小化仍调/挂点安全）还没跑过：画像说 hookable 只代表
-           指令可搬移，不代表这个挂点已被验证。真机验证前不自动装，避免拿游戏当试验。 */
-        if (strcmp(target->name, "pump") == 0) continue;
+        /* 未指定 TC_AGENT_HOOKS 时，pump 的 G0 未过不自动装；指定了就只装列出的 name
+           （G0 用 TC_AGENT_HOOKS=pump 单装一个挂点）。 */
+        const char* filter = getenv("TC_AGENT_HOOKS");
+        if (filter == NULL || filter[0] == 0) {
+            if (strcmp(target->name, "pump") == 0) continue;
+        } else if (strstr(filter, target->name) == NULL) {
+            continue;
+        }
         HMODULE module = target_module(target->module);
         if (module == NULL) continue;
 

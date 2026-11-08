@@ -117,7 +117,7 @@ int agent_call_submit(unsigned char command, long long cycle, uint32_t id) {
     async_call* slot = NULL;
     AcquireSRWLockExclusive(&g_async_lock);
     for (size_t i = 0; i < ASYNC_SLOTS; ++i) {
-        if (g_async[i].state == CALL_FREE) {
+        if (g_async[i].state == CALL_FREE || g_async[i].state == CALL_DONE) {
             slot = &g_async[i];
             break;
         }

@@ -37,7 +37,8 @@
 
 ```text
 native/
-  forward/     机制：原实现查找、日志、路径、SHA；新增通用 hook 机制（RVA/trampoline/ring）
+  forward/     转发机制：原实现查找、日志、路径、SHA（跨产品；simplexc 的编译壳也用它）
+  hook/        inline hook 机制：RVA/trampoline/序言校验/capture ring（只服务 agent）
   compile/     现有 compile.dll 转发壳；不加载 agent，不改成 bootstrap
   loader/      新增：启动/attach 注入 host exe；唯一允许 WriteProcessMemory / CreateRemoteThread 的地方
   agent/       新增：游戏业务壳；target 表、pump 挂点、capture 策略、IPC
@@ -52,14 +53,32 @@ libs/
 
 ```text
 native/loader -> 只有 Win32
-native/agent  -> native/forward（hook 机制/日志/路径注入） + Win32
+native/agent  -> native/forward + native/hook + Win32
 native/compile-> native/forward（保持现状）
 libs/game_ipc -> 标准库
 ```
 
-`native/forward/` 仍不放 `compile`、`simplexc`、`preorder`、`tmp/` / `data/` 的业务名字；hook 的 **机制**（trampoline、近地址分配、序言校验、ring buffer）放这里，**target 表**放 agent。
+`native/forward/` 与 `native/hook/` 都不放 `compile`、`simplexc`、`preorder`、`tmp/` / `data/` 的业务名字，
+**target 表**一律放 agent。`forward.c` 与 `hook.c`/`ring.c` 代码零交集（互不 include），所以是两个库
+而不是一个：`forward.c` 被 simplexc 的编译壳复用，`hook.c`/`ring.c` 只给 agent 用。
 
-构建归属：**`native/CMakeLists.txt` 唯一定义 `native_forward`、`loader`、`agent`**；`simplexc/CMakeLists.txt` 用 `add_subdirectory(native)` 复用并删掉自己那份 `add_library(native_forward ...)`。`simplexc` 的 `compile` 壳仍链 `native_forward`，但 agent/loader 不依赖 LLVM。`simplexc/tools/check.py` 的构建步骤要覆盖新 target。`native/README.md` 同步改成“每个 shell 各有一个 `DllMain`”。
+构建归属：**每个机制库在自己目录里定义一次**——`native/forward/CMakeLists.txt` 定义
+`native_forward`（只有 `forward.c`），`native/hook/CMakeLists.txt` 定义 `native_hook`
+（`hook.c` + `ring.c`）。两份都只设 target 属性，不写 `project()`、不写目录级 `set()`，
+因为它们各自被两个 configure 引入：
+
+- `native/CMakeLists.txt`：`add_subdirectory(forward)` + `add_subdirectory(hook)`，再定义
+  `tc_agent`（链两者）、`tc_loader`、离线测试目标（链 `native_hook`）。
+- `simplexc/CMakeLists.txt`：
+  `add_subdirectory("${SIMPLEXC_ROOT}/native/forward" "${SIMPLEXC_BUILD}/native-forward")`
+  （binary dir 必须显式给，否则生成物落进源码树），自己的 compile 壳只链 `native_forward`。
+
+**不给 simplexc 引入 `native_hook`**：hook/ring 只服务 agent，编进 `compile_hook.dll` 会让一个
+暂停中的产品替它背 Win32 依赖。判据：`compile_hook.dll` 里不得出现 `forward_hook_*` /
+`forward_ring_*` 符号；拆库前后该 dll 的 sha 必须相同（证明只是定义搬家）。
+
+`simplexc/tools/check.py` 的构建步骤要覆盖 native 侧的 target。`native/README.md` 同步改成
+“每个 shell 各有一个 `DllMain`”（前半段那句旧说法一起删）。
 
 ## 5. 加载
 
@@ -138,8 +157,9 @@ RVA 表按画像分文件：`compat/agent_profiles/<profile_id>.json`；画像�
 - 控制类调用必须在游戏主线程执行；pump 挂点必须 G0 实测：每帧必调、频率足够、最小化/失焦仍调用、无其它分支跳进被改写区。
 - 找不到 pump → 控制类返回 `pump_missing`，不退回抢前台/发键。
 - pump 单飞：同一时刻最多一条桥调用；桥调用期间新请求排队，不嵌套。
-- 场景重建、`preorder` 在途时，pump 只排队不执行。
-- pump 停摆超过阈值 → `pump_stalled`，不让调用方吃泛化超时。
+- 场景重建、`preorder` 在途时，pump 只排队不执行：`preorder` 的 detour 进入时置在途标志、
+  返回时清，pump tick 见到在途标志就不消费队列（只保持队列，不动它）。
+- pump 停摆判据：连续 **500 ms** 没有 tick → `pump_stalled`，不让调用方吃泛化超时。
 
 ### 6.4 原始 capture
 
@@ -172,7 +192,17 @@ RVA 表按画像分文件：`compat/agent_profiles/<profile_id>.json`；画像�
 - 显式 DACL；
 - 服务端校验客户端 PID/SID/session；
 - 客户端用 `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` 校验服务端；
-- `hello` 帧带 `protocol_version`、`max_frame`、agent 文件 sha、game_pid、game_start_time；版本不兼容返回专门错误码，不当作“连不上”。
+- `hello` 帧 body（字段名即协议，改任一字段都要升 `protocol_version`）：
+
+  ```json
+  {"ok": true, "protocol_version": 1, "max_frame": 65536,
+   "agent_sha": "<64 hex>", "agent_build_time": 1794139458,
+   "game_pid": 1234, "game_start_time": 1794139458,
+   "profile_id": "<64 hex>", "state": "loaded|partial|unsupported"}
+  ```
+
+- 版本不兼容**不是断连**：回 `{"status":"error","error":"protocol_mismatch","payload":{"expected":1,"got":N}}`
+  之后再关闭连接，客户端据此区分“版本不对”与“连不上”。
 
 帧：
 
@@ -232,6 +262,12 @@ error:      agent_init_failed | agent_unresponsive | stale_agent | pump_missing 
 
 `loaded` 只表示 agent 启动成功；是否全 ok 看逐 target。`status` 回带 agent 自身文件 sha 和构建时间，供 stale 判定。
 
+三层各自由谁产出，别混：
+
+- `absent`：**客户端**产出——目标进程不在、或装载器没留下 `agent.pipe`、或那个 pipe 指向已退出的进程。
+- `loaded` / `partial` / `unsupported`：agent 的 `status` 产出；`unsupported` 只表示“画像未知，一个 hook 都没装”。
+- 逐 target 的 `unsupported`：画像匹配但**表里没有**这个 target，与 `unavailable`（表里有、这次装不上）不是一回事。
+
 - 画像未知：不装 hook，返回 `unsupported`。
 - 半部署：`partial`，逐 target 报缺失。
 - 连不上：客户端区分“未开始 / 初始化失败 / 卡死 / 管道忙”，不统一叫 `absent`。
@@ -241,7 +277,9 @@ error:      agent_init_failed | agent_unresponsive | stale_agent | pump_missing 
 
 - init 失败只保证“不返回 FALSE、不装 hook”；不承诺绝对不影响游戏启动。
 - 每个 hook/桥调用只包自己的 VEH；作用域外 `CONTINUE_SEARCH`，不与 compile 壳的 VEH 抢。
-- 面包屑：装 hook 前写一行 `agent_start / profile / hooks`，崩溃后可归因。
+- 面包屑：装 hook **之后**写一行 `agent_start pid= tid= profile= targets= reason= hooks=`，`hooks` 是
+  真实装上的数量（装之前只能算画像，写不出这个数）；装之前的失败用 `reason=` 记，两种情形都要能归因。
+  面包屑写失败时要 disarm 已装的 hook 再返回错误 —— 否则「加载失败不装任何 hook」（§5.3）就成了空话。
 - 任何 hook 启用时，freq/hotspot 的跨会话性能结论不作比较；`status.hooks_active` 必须可见。
 - agent DLL 导入表不得含 `SendInput`、`SetForegroundWindow`、`ShowWindow`、`PostMessage`。
 

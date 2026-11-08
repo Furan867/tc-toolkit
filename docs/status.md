@@ -3,53 +3,51 @@
 # 状态
 
 在追：**游戏内 hook / 控制基础设施**（不抢前台、不猜地址、可停用）。
-设计 `docs/specs/2026-11-08-game-hook-control-infrastructure.md`（v2，`8a9680f`）。
+设计 `docs/specs/2026-11-08-game-hook-control-infrastructure.md`（v3：§4 分层、§6.3 停摆、
+§7 协议字段、§9 状态口径都已冻结到字段级）。
 
 ## 已落地
 
-- 分层：`native/loader` 唯一写目标进程；`native/agent` 业务壳；`native/forward` 通用
-  inline hook + ring；`libs/game_ipc.py` 帧协议/请求 id/超时；`compile.dll` 转发层独立。
-- `native/loader`：`--exe` 挂起注入 / `--pid` 暂停线程注入；注入后按目标模块基址 + 本地导出
-  RVA 远端调 `agent_start`；成功后同目录写 `agent.pipe` / `agent.profile`。
-- `native/agent`：`DllMain` 只存 `HINSTANCE` / `DisableThreadLibraryCalls` / 清全局；
-  `agent_start` 读画像、校验 EXE 身份、安装可 hook target、起 ping/status/capture IPC。
-- hook target 表在画像里，只接受名字：`parse_state`、`preorder`、`jit`、`pump`；
-  `sim_do` 是 call 目标，不安装 hook。prologue 由画像提供，不在运行时反汇编。
-- `native/forward`：5 字节 rel32 → 近地址 stub → `jmp [rip+0]`；`tc_hook_test` /
-  `tc_ring_test` 离线通过。
-- `hook.disable` / `hook.install`：只 disarm/re-arm detour，不恢复入口字节；`status` 回
-  `hooks_enabled`。
-- `pump`：`game_engine!igInvisibleButton`；默认安装；每帧 `agent_pump_tick` 取一条任务；
-  pump 本身不写 capture（避免 2000/s 刷满 ring）。
-- `call`：IPC 线程 post 到 pump 队列，主线程执行；当前只开放 `sim_do(command, cycle)`；
-  `async:true` 走 `call_id` + `call.poll`/`call.cancel`，同步路径保留。
-- `capture`：4096 条固定 ring，`capture.read` 返回快照，并截断重写到
-  `tmp/agent/<pid>_<starttime>/capture.jsonl`；每行含 `seq/tid/qpc/target/phase/args/result/truncated`。
-- `compat/agent_profiles/91b60117….json`：当前构建的 target RVA/prologue；`--check` 通过。
+- 分层：`native/loader` 唯一写目标进程；`native/agent` 业务壳；`native/forward` 转发机制；
+  `native/hook` inline hook + capture ring；`libs/game_ipc.py` 帧协议；`compile.dll` 转发层独立。
+- 构建：机制库各在自己目录定义一次（`forward/CMakeLists.txt`、`hook/CMakeLists.txt`）；
+  simplexc 用 `add_subdirectory(native/forward)` 只引转发机制，**不引** hook/ring。
+- `native/loader`：`--exe` 挂起注入 / `--pid` 暂停线程注入；注入后按画像远端调 `agent_start`；
+  写 `agent.pipe` / `agent.profile` / 面包屑。
+- `native/agent`：`DllMain` 只存 HINSTANCE/关线程通知/清全局；`agent_start` 读画像 → 校验 →
+  capture/pump 初始化 → 装 4 个 hook → 写面包屑（真实 `hooks=` 与 `reason=`）→ 起 IPC。
+- hook target 表在画像里，只接受名字；prologue 由画像提供，不运行时反汇编。
+- `native/hook`：5 字节 rel32 → 近地址 stub → 绝对间接跳；trampoline 原样拷 prologue。
+- pump：`game_engine!igInvisibleButton`；单飞 + 在途闸门（preorder 在途时不消费队列）+
+  500 ms 停摆（`AGENT_PUMP_STALL_MS` 只定义一处，status 与 call 都问它）；pump 不写 capture。
+- `call` 分片等待：等待中途停摆回 `pump_stalled`，不吃满 10 s 的泛化 timeout。
+- IPC：10 个 op；管道带 `PIPE_REJECT_REMOTE_CLIENTS` + 仅当前用户 DACL + 客户端 PID/session
+  校验；hello 带 `protocol_version`/`max_frame`/`agent_sha`/`agent_build_time`/`game_pid`/
+  `game_start_time`/`profile_id`/`state`；版本不符回 `protocol_mismatch` 而不是静默断连。
+- 状态三层：进程 `absent|loaded|partial|unsupported`（absent 归客户端，三因可区分）；逐 target
+  `ok|unavailable|unsupported`；`call` 侧 `unsupported_target`/`bad_args`/`pump_missing`/
+  `pump_stalled`/`busy`/`timeout`。
+- `tools/agent_cli.py`：`ping`/`status`/`call`/`capture-read`；自动发现最新实例或 `--pid`。
 
-## 真机证据
+## 真机证据（game_build_id 25294874，2026-11-08）
 
-- 默认四 hook（parse/preorder/jit/pump）稳定；`status` 计数验证 `jit` 真机命中 1 次（parse 445、preorder 2、pump 11）；
-  target 逐项 `state=ok/unavailable`，缺 hook 时顶层 `state=partial`；
-  status 也带 capture 的 first/last/dropped/truncated。
-- pump 单装 3 s 319 次命中、同一线程、`dropped=0/truncated=0`；最小化 2 s 仍命中 220 次，
-  恢复后继续增长，游戏稳定。
-- `call target=sim_do args=[1,0]` 在默认配置下成功；`args=[0,0]` 也成功；未知 target / 参数个数错误回明确错误码；无 pump 回 `pump_missing`。`async:true` 的 `call_id` 可 `call.poll` 到 done，未取走的调用可 `call.cancel`。
-- `agent.stop` 停用观察并 flush，不卸载；`hook.disable` 后 `last_seq` 停在 448，`hooks_active=false`，游戏稳定；`hook.install`
-  re-arm 后 status 回 true（空闲时 capture 未增长，未证明恢复采样）。
-- `capture.read` 落盘 448 行；首行 parse_state、次行 preorder。
+- `tc_loader --exe` 三次注入成功；面包屑 `reason=ok hooks=4`；status `state=loaded`，
+  四个 hook 全 `ok` 且 `count` 增长；`send_command`/`load_schematic` 报 `unsupported`。
+- `agent_sha` 与磁盘 `sha256sum tc_agent.dll` 逐字相同。
+- `hook.disable` → `hooks_enabled=false`/`hooks_active=false`；`hook.install` → 恢复 true。
+- 菜单里 `pump_ticks=0`、`pump_stalled=true`、`call sim_do` 回 `pump_stalled`（此前是 `timeout`）。
 
 ## 未验证 / 下一步
 
-- pump 失焦但未最小化时的调用行为（最小化已验证）。
-- `capture` 落盘目前由 `capture.read` 触发截断重写，不是后台周期写；ring 满时旧记录会被
-  drop-oldest 覆盖，落盘是最后快照。
-- `simctl` 仍是默认控制路径；拓扑模型 / liveness / guard 等基础设施稳定后再单独设计。
-- 分支 `feat/game-hook-control` 未推送。
+- `call sim_do` 的**成功路径**未验：要游戏进入一个电路关卡，`igInvisibleButton` 才会被调用。
+- 面包屑写失败要 disarm 已装 hook（spec §10 已写，代码未做）。
+- `agent_build_time` 恒为 0（MinGW 产物的 PE TimeDateStamp 就是 0），stale 判定实际只靠 sha。
+- `pi-lens` 在 `native/` 下找不到 `hook.h`（搬目录后它没有 include 索引），那边的 C 诊断不可信；
+  真判据只有 `gcc -fsyntax-only`。
+- `simctl` 仍是默认控制路径；拓扑模型 / liveness / guard 等稳定后再单独设计。
 
 ## 其它线
 
-- **热点分析工具**：已落地（ETW + suspend、四表、函数级归因、HTML 集中）；真机对比 ETW vs
-  suspend 仍可做。设计 `docs/specs/2026-11-01-hotspot-profiler-design.md`。
+- **热点分析工具**：已落地（ETW + suspend、四表、函数级归因、HTML 集中）。
 - **simplexc**：暂停；判据入口 `python simplexc/tools/check.py`。
-- **旧 decompile 工具**：已审出过时路径/解析问题，等 hook 基础设施稳定后再重写。
+- **旧 decompile 工具**：等 hook 基础设施稳定后再重写。

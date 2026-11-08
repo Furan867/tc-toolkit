@@ -2,47 +2,38 @@
      一次性结论 → notes/；被复用过的结论 → facts/。具体事实不在这里复制。 -->
 # 状态
 
-在追：**热点分析工具** —— 组件级时间归因（偏移 → 行 → 元件）。
-设计 `docs/specs/2026-11-01-hotspot-profiler-design.md`（v9：etw 自写，不用第三方库）。
+在追：**游戏内 hook / 控制基础设施**（不抢前台、不猜地址、可停用）。
+设计 `docs/specs/2026-11-08-game-hook-control-infrastructure.md`（v2，已提交 `8a9680f`）。
 
 ## 已落地
 
-- W1：DIBuilder/DebugLoc、`--debug-info` / `--elements-out` / `--offsets-out`；
-  `--stdlib` 逐字节复现 hook 产物（007：sha `ab8fe261…` 一致）
-- W2：聚合层 + suspend 后端 + 常驻 REPL；定位忽略运行时 `.bss`、窗口只采锁定线程后，
-  真机 10 s 窗口 bucket0 1279/1279（100%），已归属 1115（87.2% 全样本）
-- W3：sidecar join 与 G2 抽查（20/20、80/80）
-- W4：四表 + `report.md` / `report.html` + G3′/G4 + baseline；HTML 集中在
-  `hotspot/workspace/runs/html/`；7 条 analysis 单测通过
-- 函数级归因：sidecar `functions[]`（304 条，多段 ranges）+ `func_id`；表 4 拆
-  stdlib/source/无函数信息，表 5 函数热度（分母 = bucket0 全部样本）；覆盖 99.97%
-- 行号绑定来源文件：`el.tsv` 用源文件行、`offsets` 带 `line_offset/sources`、
-  `sidecar.lines[].file`；缓存键含 `line_offset`
-- 一键入口 `python hotspot/run.py`：无参取 `tmp/hook` 最新产物，有参 `--src` /
-  `--artifact --sidecar`；默认自动启停（只停自己启动的），`--no-sim-control` 关闭；
-  sidecar 按 sha 缓存在 `hotspot/workspace/cache/sidecar/`
-- `python hotspot/run.py clean`：清 sidecar 缓存 + `tmp/hotspot_run`；`--runs`
-  清历史 run；`--dry-run` 只列不删
-- 配置：`config.ini` 移出仓库，`config.example.ini` 入库
+- 设计 v2：`native/loader` 注入、`native/agent` 业务壳、`native/forward` 通用 hook 机制、
+  `libs/game_ipc` transport；明确 `compile.dll` 转发层独立，不做 `game_engine` 代理。
+- `libs/game_ipc.py`：帧编解码、request id、版本、超时/断线/busy/协议不匹配；真管道与
+  socketpair 离线用例 34 条通过（`python -m unittest libs/test_game_ipc.py`）。
+- `native/loader`：`--exe` 启动挂起注入 / `--pid` 暂停全部线程注入，`CreateRemoteThread(LoadLibraryW)`；
+  失败不放行游戏。
+- `native/agent`：`DllMain` 只存 `HINSTANCE` / `DisableThreadLibraryCalls` / 清全局；
+  `agent_start` 只写一条面包屑，不装 hook、不建线程/管道。
+- `native/CMakeLists.txt`：C11 + `-Wall -Werror`，产物 `native/build/`；`tc_loader --help` rc=0，
+  `tc_agent.dll` 导出 `agent_start/agent_stop`。
 
 ## 当前
 
-- **etw 真机可用**：5 s 窗口样本 5851（bucket0 4361 / bucket1 1 / bucket2 1254）；
-  按 `ProviderId={ce1dbfb4…} + Opcode 46` 过滤；非 SP 4 个、TID 快照外 8941 个丢弃
-- UAC 仅 etw 触发；提权进程退出前暂停；运行日志 `tmp/run_*.log`
-- **suspend 节拍修复**：10 s / 1 ms 采到 10000；暂停平均 17 µs / 最大 304 µs /
-  合计 1.8%（主频不跌）
-- 已知：窗口统计与 `samples.tsv` 分桶和差 235（未分类内核 IP）；计数跨窗口累计未归零
+- 分支 `feat/game-hook-control`；设计已在 main。
+- 还没有：`agent_start` 的远端调用、IPC 服务端、hook 安装/转发、pump、capture。
+- 版本画像、`game_profile_id`、target 表尚未实现；`simctl` 仍是默认控制路径。
+- 设计开放问题：Steam 启动下 loader 做父进程、pump 挂点、`preorder`/`parse_state`/`jit` 签名、
+  prologue 可搬移性、单 owner 管道。未验证前不承诺真机控制。
 
 ## 下一步
 
-- 真机对比 ETW vs suspend 的 bucket0/热点差异
-- ref Provider / G3″ 与精确 tick 仍暂缓
-- 验收阈值由负责人现场定（spec §8/§12 已不留默认数字）
+- 做 `native/forward` 通用 hook 机制（prologue/trampoline/ring）与离线测试宿主。
+- 再接 agent IPC、远端 `agent_start`、pump；每步先 G0/G1，不启动游戏做判据。
 
 ## 其它线
 
-- **simplexc**（自研编译器）：暂停，等热点工具做完；进度见
-  `docs/notes/2026-11-02-simplexc-progress.md`
-- 判据入口 `python simplexc/tools/check.py`（6 步 + G1）；当前 3 步红：游戏目录缺
-  `compile_real.dll`，非回归
+- **热点分析工具**：已落地（ETW + suspend、四表、函数级归因、HTML 集中）；真机对比 ETW vs
+  suspend 仍可做。设计 `docs/specs/2026-11-01-hotspot-profiler-design.md`。
+- **simplexc**：暂停；判据入口 `python simplexc/tools/check.py`。
+- **旧 decompile 工具**：已审出过时路径/解析问题，等 hook 基础设施稳定后再重写。

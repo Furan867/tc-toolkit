@@ -11,5 +11,6 @@
 | `read_freq.py` | 服务壳：读一次当前主频（hotspot 也从命令行调它） |
 | `bench_rewrite.py` / `check_shift_equiv.py` | 实验脚本，不是产品 |
 | `try_compile_dll.py` | 离线加载 `compile.dll` 调 `compile()`（`simplexc/tools/` 与 `perf_opt` 用它） |
+| `agent_cli.py` | 驱动游戏进程内的 agent：`ping` / `status` / `call <target> [--args 1,0]` / `capture-read`（管道协议见 `libs/game_ipc.py`） |
 
 **新增工具的判据**：它会不会被别的工具 import？会 → 实现放 `libs/` 或 `services/`，这里只留入口。

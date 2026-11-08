@@ -12,6 +12,7 @@
 #include "ipc.h"
 
 #include "agent.h"
+#include "capture.h"
 #include "hooks.h"
 #include "profile.h"
 
@@ -27,10 +28,13 @@
 #define IPC_OP_HELLO 1u
 #define IPC_OP_PING 2u
 #define IPC_OP_STATUS 3u
+#define IPC_OP_CAPTURE_READ 6u
 #define IPC_PIPE_BUFFER (64u * 1024u)
 /* status 的 body 上限：profile_id + 每条 target 的六个字段，16 条加起来约 5 KiB。
    装不下时不发半截 JSON（客户端连「哪段坏了」都看不出来），改发一条明确的错误。 */
 #define IPC_STATUS_BODY (8u * 1024u)
+#define IPC_CAPTURE_BODY (16u * 1024u)
+#define IPC_CAPTURE_MAX_RECORDS 64u
 
 static HANDLE g_thread = NULL;
 static HANDLE g_pipe = NULL;
@@ -241,6 +245,45 @@ static void build_status_body(char* out, size_t cap) {
     }
 }
 
+/* capture.read：只读快照，不消费；请求体不解析（第一版没有游标参数）。 */
+static void build_capture_body(char* out, size_t cap) {
+    if (cap == 0) return;
+    out[0] = 0;
+    json_buf body = {out, cap, 0, 0};
+    agent_capture_entry entries[IPC_CAPTURE_MAX_RECORDS];
+    size_t count = agent_capture_read(entries, IPC_CAPTURE_MAX_RECORDS);
+    uint64_t first = 0, last = 0, dropped = 0, truncated = 0;
+    agent_capture_stats(&first, &last, &dropped, &truncated);
+
+    json_raw(&body, "{\"ok\":true,\"first_seq\":");
+    json_uint(&body, first);
+    json_raw(&body, ",\"last_seq\":");
+    json_uint(&body, last);
+    json_raw(&body, ",\"dropped\":");
+    json_uint(&body, dropped);
+    json_raw(&body, ",\"truncated\":");
+    json_uint(&body, truncated);
+    json_raw(&body, ",\"records\":[");
+    for (size_t i = 0; i < count; ++i) {
+        if (i != 0) json_raw(&body, ",");
+        json_raw(&body, "{\"seq\":");
+        json_uint(&body, (unsigned long long)(first + i));
+        json_raw(&body, ",\"qpc\":");
+        json_uint(&body, (unsigned long long)entries[i].qpc);
+        json_raw(&body, ",\"tid\":");
+        json_uint(&body, entries[i].tid);
+        json_raw(&body, ",\"target_index\":");
+        json_uint(&body, entries[i].target_index);
+        json_raw(&body, "}");
+    }
+    json_raw(&body, "]}");
+    if (body.overflow) {
+        static const char kFallback[] = "{\"ok\":false,\"error\":\"capture_overflow\"}";
+        if (sizeof kFallback <= cap) memcpy(out, kFallback, sizeof kFallback);
+        else out[0] = 0;
+    }
+}
+
 /* 一次连接内的请求循环。请求体不解析；未知 op 回错误 JSON，不崩。 */
 static int serve_one(HANDLE pipe) {
     /* status 的 body 只在这条线程上用（8 KiB），不占全局也不每次堆分配。 */
@@ -272,6 +315,10 @@ static int serve_one(HANDLE pipe) {
         } else if (op == IPC_OP_STATUS) {
             build_status_body(status, sizeof status);
             body = status;
+        } else if (op == IPC_OP_CAPTURE_READ) {
+            char capture[IPC_CAPTURE_BODY];
+            build_capture_body(capture, sizeof capture);
+            body = capture;
         } else {
             snprintf(small, sizeof small, "{\"ok\":false,\"error\":\"unknown_op\"}");
         }

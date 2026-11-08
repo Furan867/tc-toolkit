@@ -247,10 +247,12 @@ static int capture_hex_u64(cursor* c, uint64_t* out) {
 
 /* ---------------------------------------------------------------- 画像结构 */
 
-/* 一个 target 对象。只取六个字段，其余（`module` / `note` / `symbol_candidates` /
-   `hook_blockers` …）整段跳过：那些属于 Python 侧生成器，agent 不解读也不存。 */
+/* 一个 target 对象。只取七个字段，其余（`note` / `symbol_source` / `symbol_candidates` /
+   `coff_name_pattern` / `hook_blockers` …）整段跳过：那些属于 Python 侧生成器，agent 不
+   解读也不存。`module` 要取——RVA 相对哪个模块是装 hook 的前提（§6.2）。 */
 static int parse_target(cursor* c, agent_target* target) {
     char hex[2 * AGENT_PROFILE_PROLOGUE_MAX + 1];
+    int have_module = 0;
     int have_coff = 0;
     int have_rva = 0;
     int have_len = 0;
@@ -259,13 +261,17 @@ static int parse_target(cursor* c, agent_target* target) {
 
     if (!take_char(c, '{')) return 0;
     skip_ws(c);
-    if (c->p < c->end && *c->p == '}') return 0; /* 空对象：六个字段一个都没有 */
+    if (c->p < c->end && *c->p == '}') return 0; /* 空对象：七个字段一个都没有 */
 
     for (;;) {
         char key[AGENT_PROFILE_KEY_MAX];
         if (!capture_string(c, key, sizeof key)) return 0;
         if (!take_char(c, ':')) return 0;
-        if (strcmp(key, "coff_name") == 0) {
+        if (strcmp(key, "module") == 0) {
+            if (!capture_string(c, target->module, sizeof target->module)) return 0;
+            have_module = target->module[0] != '\0';
+            if (!have_module) return 0;
+        } else if (strcmp(key, "coff_name") == 0) {
             if (!capture_string(c, target->coff_name, sizeof target->coff_name)) return 0;
             have_coff = target->coff_name[0] != '\0';
             if (!have_coff) return 0;
@@ -301,7 +307,8 @@ static int parse_target(cursor* c, agent_target* target) {
         return 0;
     }
 
-    if (!have_coff || !have_rva || !have_len || !have_hex || !have_hookable) return 0;
+    if (!have_module || !have_coff || !have_rva || !have_len || !have_hex || !have_hookable)
+        return 0;
     /* 两个 prologue 字段互相印证：长度对不上就不知道哪个是真的，不猜（§6.2 靠这段字节判可搬移）。
        `prologue_len == 0` 配上空串是合法值 —— 那是生成器判「入口不可用」的写法。 */
     size_t hex_len = strlen(hex);
@@ -359,7 +366,7 @@ static int parse_modules(cursor* c, agent_profile* out) {
         char key[AGENT_PROFILE_KEY_MAX];
         if (!capture_string(c, key, sizeof key)) return 0;
         if (!take_char(c, ':')) return 0;
-        if (strcmp(key, "Turing Complete.exe") == 0) {
+        if (strcmp(key, AGENT_PROFILE_EXE_MODULE) == 0) {
             if (!parse_exe_module(c, out)) return 0;
         } else if (!skip_value(c, 1)) {
             return 0;

@@ -19,9 +19,14 @@
 #define AGENT_PROFILE_MAX_TARGETS 16
 #define AGENT_PROFILE_ID_MAX 65         /* sha256 十六进制 + NUL */
 #define AGENT_PROFILE_NAME_MAX 48       /* §6.1 的 target 名（hook.install 只接受名字） */
-#define AGENT_PROFILE_COFF_NAME_MAX 128 /* Nim 签名名，带模型/模块前缀 */
+#define AGENT_PROFILE_MODULE_MAX 64     /* 模块文件名（EXE 或 game_engine.dll），`module` 字段 */
+#define AGENT_PROFILE_COFF_NAME_MAX 128 /* 精确符号名，带模型/模块前缀 */
 #define AGENT_PROFILE_PROLOGUE_MAX 16   /* 入口改写从 5 字节起；16 是「够长且仍然小」 */
 #define AGENT_PROFILE_KEY_MAX 48        /* 字段名：未知字段要能跳过，不能被长度卡住 */
+
+/* 画像 `modules` 里的 EXE 键名，同时也是 target 的 `module` 字段在主模块上的写法：
+   两者相同就说明 RVA 相对主模块（`GetModuleHandleA(NULL)`）。 */
+#define AGENT_PROFILE_EXE_MODULE "Turing Complete.exe"
 
 #define AGENT_PROFILE_OK 0
 #define AGENT_PROFILE_ERR_PATH 1  /* agent.profile 打不开 / 内容不是绝对路径 / 路径装不下 */
@@ -29,11 +34,15 @@
 #define AGENT_PROFILE_ERR_JSON 3  /* 不是合法 JSON（含尾部还有多余内容） */
 #define AGENT_PROFILE_ERR_SHAPE 4 /* JSON 合法但缺字段 / 类型不对 / 一个 target 都没有 */
 
-/* 一个 target 在 agent 里的全部信息。`prologue` 存字节而不是十六进制串：装 hook 时要比对
-   入口的原字节（§6.2），转换只在这一处做一次。`hookable` 原样照抄画像的判断 ——
-   agent 不重新判断（那等于第二个地方定义「能不能搬移」）。 */
+/* 一个 target 在 agent 里的全部信息。`module` 是 `rva` 相对的模块名（§6.2 装 hook 前先
+   按它取模块基址）；`coff_name` 是那个模块内定位到的精确名字 —— EXE 是 Nim 的 COFF 名，
+   `game_engine.dll` 这种没有符号表的模块是**导出名**（画像 `symbol_source` 记的是哪一种）。
+   `prologue` 存字节而不是十六进制串：装 hook 时要比对入口的原字节（§6.2），转换只在这一处
+   做一次。`hookable` 原样照抄画像的判断 —— agent 不重新判断（那等于第二个地方定义「能
+   不能搬移」）。 */
 typedef struct {
     char name[AGENT_PROFILE_NAME_MAX];
+    char module[AGENT_PROFILE_MODULE_MAX];
     char coff_name[AGENT_PROFILE_COFF_NAME_MAX];
     uint64_t rva;
     unsigned char prologue[AGENT_PROFILE_PROLOGUE_MAX];

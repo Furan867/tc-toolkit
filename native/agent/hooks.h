@@ -1,5 +1,9 @@
 /* 真实游戏函数的 hook 安装层：只做“记录调用并转发”，不做拓扑/仿真控制。
  *
+ * `parse_state` / `preorder` / `jit` 在 EXE 里；`pump`（`igEnd`）在 game_engine.dll 里，
+ * RVA 一律相对画像里写的 `module`（§6.2 按模块取基址）。所有 detour 都只计数 + 写一条
+ * capture record 并调 trampoline：不排队、不掉参数、不调用任何其他游戏函数。
+ *
  * 安装时机是 `agent_start`：loader 注入时目标线程仍是挂起的（--exe 用 CREATE_SUSPENDED，
  * --pid 先暂停全部线程），所以这里不需要再暂停线程；不要从 IPC 线程调用本模块。
  * 失败只记录，不让 agent_start 失败：status 会逐 target 报 unavailable。

@@ -53,6 +53,18 @@ static void detour_jit(void* out, int entry_off) {
     g_jit_original(out, entry_off);
 }
 
+/* pump：game_engine.dll 的 `igInvisibleButton`（ImGui::InvisibleButton）——`igEnd` 是
+   `jmp` thunk，画像已判不可 hook。这里按 ImGui 的 3 参数、bool 返回转发；只计数 + 写一条
+   capture record，不排队、不调别的游戏函数。它到底是不是「每帧必调、最小化仍在调」是 G0
+   实测项（§6.3），本层不自己判。 */
+typedef unsigned char (*pump_fn)(const char*, const void*, int);
+static pump_fn g_pump_original;
+static unsigned char detour_pump(const char* id, const void* size, int flags) {
+    atomic_fetch_add_explicit(&g_counts[3], 1, memory_order_relaxed);
+    agent_capture_record(3);
+    return g_pump_original(id, size, flags);
+}
+
 typedef struct {
     const char* name;
     void* detour;
@@ -64,6 +76,7 @@ static const target_hook k_targets[] = {
     {"parse_state", (void*)detour_parse_state, (void**)&g_parse_state_original, 0},
     {"preorder", (void*)detour_preorder, (void**)&g_preorder_original, 1},
     {"jit", (void*)detour_jit, (void**)&g_jit_original, 2},
+    {"pump", (void*)detour_pump, (void**)&g_pump_original, 3},
 };
 
 static const target_hook* find_target(const char* name) {
@@ -87,11 +100,19 @@ static int exe_identity_matches(const agent_profile* profile) {
            nt->OptionalHeader.CheckSum == profile->exe_checksum;
 }
 
+/* target 的 RVA 相对它自己那个模块（§6.1）：主模块用 `GetModuleHandleA(NULL)`，
+   `game_engine.dll` 这类按画像里的模块名取。取不到 = 模块没加载，那个 target 报
+   unavailable，不拿别的基址凑（猜出来的基址会把 hook 装到别处）。 */
+static HMODULE target_module(const char* module) {
+    if (strcmp(module, AGENT_PROFILE_EXE_MODULE) == 0) return GetModuleHandleA(NULL);
+    return GetModuleHandleA(module);
+}
+
 int agent_hooks_install(const agent_profile* profile) {
     if (profile == NULL || profile->target_count == 0) return 0;
+    /* 模块句柄从画像里取，但「这是不是同一份构建」仍只看 EXE（§9）：画像不匹配就一个
+       hook 都不装，不能因为某个 target 在别的模块里就绕过这道门。 */
     if (!exe_identity_matches(profile)) return 0;
-    HMODULE exe = GetModuleHandleA(NULL);
-    if (exe == NULL) return 0;
 
     g_hook_count = 0;
     for (size_t i = 0; i < profile->target_count && g_hook_count < MAX_INSTALLED; ++i) {
@@ -99,9 +120,11 @@ int agent_hooks_install(const agent_profile* profile) {
         if (!target->hookable || target->prologue_len < 5) continue;
         const target_hook* spec = find_target(target->name);
         if (spec == NULL) continue;
+        HMODULE module = target_module(target->module);
+        if (module == NULL) continue;
 
-        void* address = (unsigned char*)exe + (uintptr_t)target->rva;
-        /* target 表是给游戏 EXE 的；测试目标/别的模块也可能被注入，RVA 落在未映射区时
+        void* address = (unsigned char*)module + (uintptr_t)target->rva;
+        /* RVA 是画像算出来的，落点未必已映射（模块没加载、测试目标处没这个函数）：
            直接做 memcmp 会崩。先问 VirtualQuery，提交且覆盖整段 prologue 才碰。 */
         MEMORY_BASIC_INFORMATION mbi;
         if (VirtualQuery(address, &mbi, sizeof mbi) == 0 ||

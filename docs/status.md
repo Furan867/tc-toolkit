@@ -29,8 +29,9 @@
 ## 当前
 
 - 分支 `feat/game-hook-control`；设计已在 main。
-- 还没有：`hook.disable`/`hook.install` IPC、pump、capture 落盘；真实游戏 hook 尚未真机验证。
-- 画像已由 loader 传入并经 agent 解析；`simctl` 仍是默认控制路径。
+- pump target 用 `game_engine!igInvisibleButton`（`igEnd` 是 jmp thunk，不可 hook），
+  但 pump 还没有主线程队列；真实游戏 hook 尚未真机验证。
+- 还没有：`hook.disable`/`hook.install` IPC、capture 落盘；`simctl` 仍是默认控制路径。
 - 设计开放问题：Steam 启动下 loader 做父进程、pump 挂点、`preorder`/`parse_state`/`jit` 签名、
   prologue 可搬移性、单 owner 管道。未验证前不承诺真机控制。
 

@@ -4,10 +4,15 @@
 `profile_id` 来自 `libs/game_profile.py`（三模块的 PE 元组）；**RVA 与 prologue 一律从
 当前 PE 现取** —— 表里不写死任何地址，Steam 更新后重跑一次即可：
 
-    精确 COFF 名   `nm` 的符号表，按每个 target 的符号正则匹配（必须恰好一个）
-    RVA            符号的 VA − PE 的 ImageBase
+    精确名字       EXE：`nm` 的 COFF 符号表，按 target 的符号正则匹配（必须恰好一个）
+                   DLL：PE 导出目录里的同名导出（`game_engine.dll` 没有符号表）
+    RVA            EXE：符号的 VA − ImageBase；DLL：导出表直接给的 RVA
     prologue       `objdump -d` 只反汇编函数开头那一小段；长度取「≥5 字节的最小指令边界」
                    （入口改写是 5 字节 rel32，trampoline 必须整条搬移指令）
+
+每个 target 都记 `module`（RVA 相对哪个模块，agent 按它取基址）与 `symbol_source`
+（`coff` / `export`）。导出型 target 没有 COFF 名，`coff_name` 存的是**导出名**；
+`symbol_source` 就是为了不让它被读成「EXE 里的 COFF 符号」。
 
 `hookable` 只判 prologue 的**可原样搬移性**：含 RIP 相对寻址或相对分支就搬不了
 （搬到 trampoline 里地址就变了）。判不出来的一律 false，`hook_blockers` 写原因 ——
@@ -30,6 +35,7 @@ import argparse
 import contextlib
 import json
 import re
+import struct
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -51,9 +57,12 @@ import libs.game_profile as game_profile  # noqa: E402
 import libs.tc_common as tc_common  # noqa: E402
 
 PROFILE_DIR = _REPO / "compat" / "agent_profiles"
-SCHEMA = 1
+# 2：逐 target 加了 `symbol_source`、多了导出型 target（`pump`），`coff_name` 因此不一定
+# 是 COFF 名。不兼容旧画像 —— 重跑生成器即可。
+SCHEMA = 2
 PROLOGUE_MIN = 5       # 入口改写的 rel32 跳长度
 PROLOGUE_WINDOW = 32   # 找第一个 ≥5 字节边界只需看开头这一小段
+GAME_ENGINE_MODULE = "game_engine.dll"   # 与 libs/game_profile.py 的画像模块同名
 
 
 class ProfileToolError(RuntimeError):
@@ -62,19 +71,25 @@ class ProfileToolError(RuntimeError):
 
 @dataclass(frozen=True)
 class TargetSpec:
-    """一个 target 的定位方式。`name` 是 `hook.install` / `call` 接受的名字（设计 §6.1）。"""
+    """一个 target 的定位方式。`name` 是 `hook.install` / `call` 接受的名字（设计 §6.1）。
+
+    `module` 是 RVA 相对的那个模块（EXE 或 `game_engine.dll`）；`coff_pattern` 与
+    `export_name` 二选一 —— 有 COFF 符号表的模块走 `nm`，只有导出目录的 DLL 走导出表。
+    两条路都是「从当前 PE 现取」，所以这里仍然一个地址都没有。
+    """
 
     name: str
     module: str
-    symbol_pattern: str   # `_uNNNN` 是 Nim 的唯一编号，更新后可能变，故可选
     note: str             # 同名前缀有多个符号时，凭什么选这一个
+    coff_pattern: str | None = None
+    export_name: str | None = None
 
 
 TARGET_SPECS = (
     TargetSpec(
         name="parse_state",
         module=tc_common.GAME_EXE_NAME,
-        symbol_pattern=r"^parse_state__modelZsave95mongerZsave95monger(_u\d+)?$",
+        coff_pattern=r"^parse_state__modelZsave95mongerZsave95monger(_u\d+)?$",
         note="全 exe 只有这一个 `parse_state`（存档解析），无同名歧义",
     ),
     TargetSpec(
@@ -82,15 +97,24 @@ TARGET_SPECS = (
         module=tc_common.GAME_EXE_NAME,
         # process_request 的 kind0 分支在 0x14025f4b3 调的是 preorder__...u8749，
         # 不是 compile_thread 里的 u3523，也不是 preorder 模块的 u31266 重载。
-        symbol_pattern=r"^preorder__modelZsimulationZpreorder_u8749$",
+        coff_pattern=r"^preorder__modelZsimulationZpreorder_u8749$",
         note="process_request kind0 的直接目标；u3523/u31266 是别的入口/重载，"
              "不在 frontend → 电路快照这条链路",
     ),
     TargetSpec(
         name="jit",
         module=tc_common.GAME_EXE_NAME,
-        symbol_pattern=r"^jit__modelZsimulationZjitZjit(_u\d+)?$",
+        coff_pattern=r"^jit__modelZsimulationZjitZjit(_u\d+)?$",
         note="与 simplexc/tools/verify_game_contract.py 的 SYM_JIT 同一条",
+    ),
+    TargetSpec(
+        name="pump",
+        module=GAME_ENGINE_MODULE,
+        # ImGui::InvisibleButton：导出入口可直接改写（igEnd 是 jmp thunk，不可 hook）。
+        # "每帧必调/最小化仍在调" 是 G0 实测项，这里只能保证「按名字拿到同一个函数」。
+        export_name="igInvisibleButton",
+        note="game_engine.dll 导出的 ImGui::InvisibleButton；pump 观察挂点候选，"
+             "每帧次数/最小化行为必须 G0 实测后才当控制点用",
     ),
 )
 
@@ -126,6 +150,114 @@ def read_symbols(nm_path: str, exe_path: Path) -> dict[str, int]:
     if not symbols:
         raise ProfileToolError(f"{exe_path} 没有符号表 —— 拿不到精确 COFF 名，画像做不出来")
     return symbols
+
+
+def _section_table(data: bytes) -> list[tuple[int, int, int, int]]:
+    """节表 → [(VirtualAddress, VirtualSize, PointerToRawData, SizeOfRawData)]。
+
+    可选头长度取 COFF 头里的 `SizeOfOptionalHeader`（`e_lfanew+20`），不按 magic 算：
+    算错会让整张节表错位，RVA → 文件偏移跟着全错。节头里的四个字段顺序与这里不同
+    （VirtualSize 在前、两个 raw 字段反着），所以不直接拿 `<IIII` 元组当结果用。
+    """
+    e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[e_lfanew:e_lfanew + 4] != b"PE\0\0":
+        raise ProfileToolError(f"e_lfanew(0x{e_lfanew:x}) 处不是 PE 签名")
+    coff = e_lfanew + 4
+    count = struct.unpack_from("<H", data, coff + 2)[0]
+    optional = coff + 20 + struct.unpack_from("<H", data, coff + 16)[0]
+    sections: list[tuple[int, int, int, int]] = []
+    for index in range(count):
+        vsize, vaddr, raw_size, raw_ptr = struct.unpack_from(
+            "<IIII", data, optional + index * 40 + 8)
+        sections.append((vaddr, vsize, raw_ptr, raw_size))
+    return sections
+
+
+def _parse_exports(data: bytes, label: str) -> dict[str, int]:
+    """PE 导出目录 → {导出名: RVA}。不跟转发导出（没有名字可跟）。"""
+    sections = _section_table(data)
+    optional_header = struct.unpack_from("<I", data, 0x3C)[0] + 24
+    # 数据目录 0 号（导出表）：PE32 与 PE32+ 差在可选头的固定部分（96 / 112）。
+    directory = optional_header + (
+        112 if struct.unpack_from("<H", data, optional_header)[0] == 0x20B else 96)
+    export_rva, _export_size = struct.unpack_from("<II", data, directory)
+    if export_rva == 0:
+        return {}
+
+    def file_offset(rva: int) -> int:
+        for vaddr, vsize, raw_ptr, raw_size in sections:
+            if vaddr <= rva < vaddr + max(vsize, raw_size):
+                return raw_ptr + (rva - vaddr)
+        raise ProfileToolError(f"{label} 里 RVA 0x{rva:x} 不在任何节里")
+
+    table = file_offset(export_rva)
+    name_count, address_rva, names_rva, ordinals_rva = struct.unpack_from("<IIII", data,
+                                                                          table + 24)
+    names = file_offset(names_rva)
+    ordinals = file_offset(ordinals_rva)
+    addresses = file_offset(address_rva)
+
+    exports: dict[str, int] = {}
+    for index in range(name_count):
+        name_off = file_offset(struct.unpack_from("<I", data, names + 4 * index)[0])
+        name_end = data.find(b"\0", name_off)
+        if name_end < 0:
+            raise ProfileToolError(f"{label} 的导出名在 0x{name_off:x} 处没有结尾")
+        ordinal = struct.unpack_from("<H", data, ordinals + 2 * index)[0]
+        exports[data[name_off:name_end].decode("ascii")] = struct.unpack_from(
+            "<I", data, addresses + 4 * ordinal)[0]
+    return exports
+
+
+def read_exports(dll_path: Path) -> dict[str, int]:
+    """一个模块的导出表 → {导出名: RVA}。
+
+    `game_engine.dll` 没有 COFF 符号表（`nm` 说 no symbols），导出目录是唯一能按名字
+    拿到 RVA 的地方；它也是现取，表里不写地址。
+    """
+    try:
+        data = dll_path.read_bytes()
+    except OSError as exc:
+        raise ProfileToolError(f"读不了 {dll_path}：{exc}") from exc
+    try:
+        return _parse_exports(data, dll_path.name)
+    except (struct.error, ValueError) as exc:
+        raise ProfileToolError(f"{dll_path} 的导出目录读不出来：{exc}") from exc
+
+
+@dataclass(frozen=True)
+class ModuleImage:
+    """画像里一个模块的「名字 → RVA」来源。
+
+    EXE 有 Nim 的 COFF 符号表（`nm`），`game_engine.dll` 只有导出目录。两份都放在这里，
+    是因为 target 表的 `rva` 一律相对**本模块**的 image base。
+    """
+
+    path: Path
+    image_base: int
+    coff: dict[str, int]
+    exports: dict[str, int]
+
+
+def load_module_images(game_dir: Path, headers: dict[str, game_profile.PeHeader],
+                       nm_path: str) -> dict[str, ModuleImage]:
+    """target 表用到的模块各读一遍：要 COFF 名的走 `nm`，要导出名的读导出目录。"""
+    images: dict[str, ModuleImage] = {}
+    for module in sorted({spec.module for spec in TARGET_SPECS}):
+        header = headers.get(module)
+        if header is None:
+            raise ProfileToolError(
+                f"target 表里的模块 {module} 不在画像模块表里：{sorted(headers)}"
+            )
+        specs = [spec for spec in TARGET_SPECS if spec.module == module]
+        path = game_dir / module
+        images[module] = ModuleImage(
+            path=path,
+            image_base=header.image_base,
+            coff=read_symbols(nm_path, path) if any(s.coff_pattern for s in specs) else {},
+            exports=read_exports(path) if any(s.export_name for s in specs) else {},
+        )
+    return images
 
 
 def disassemble(objdump_path: str, exe_path: Path, start: int, end: int) -> list[Instr]:
@@ -222,44 +354,65 @@ def analyze_prologue(objdump_path: str, exe_path: Path, va: int) -> dict[str, An
 
 # ------------------------------------------------------------------------ 画像
 
-def resolve_target(spec: TargetSpec, symbols: dict[str, int], image_base: int,
-                   objdump_path: str, exe_path: Path) -> dict[str, Any]:
-    """一个 target → 表里那一行。符号匹配必须**恰好一个**，多了少了都报错。"""
-    pattern = re.compile(spec.symbol_pattern)
-    matched = sorted(name for name in symbols if pattern.match(name))
-    if len(matched) != 1:
-        raise ProfileToolError(
-            f"target `{spec.name}` 的符号正则 {spec.symbol_pattern} 匹配到 {len(matched)} 个："
-            f"{matched or '（一个也没有）'} —— 游戏更新后 target 表要重核，不猜"
-        )
+def resolve_target(spec: TargetSpec, image: ModuleImage, objdump_path: str) -> dict[str, Any]:
+    """一个 target → 表里那一行。名字必须**恰好一个**，多了少了都报错。
 
-    coff_name = matched[0]
-    loose = re.compile(rf"^{re.escape(spec.name)}__")
-    candidates = [
-        {"coff_name": name, "rva": f"0x{symbols[name] - image_base:x}"}
-        for name in sorted(symbols) if loose.match(name)
-    ]
+    `rva` 一律相对**本模块**的 image base：agent 装 hook 时先按 `module` 取模块句柄。
+    """
+    candidates: list[dict[str, Any]] = []
+    if spec.export_name is not None:
+        if spec.export_name not in image.exports:
+            raise ProfileToolError(
+                f"target `{spec.name}`：{image.path.name} 的导出目录里没有 "
+                f"{spec.export_name} —— 游戏更新后 target 表要重核，不猜"
+            )
+        symbol_name = spec.export_name
+        symbol_source = "export"
+        rva = image.exports[symbol_name]
+        name_pattern = None
+    else:
+        coff_pattern = spec.coff_pattern
+        if coff_pattern is None:
+            raise ProfileToolError(
+                f"target `{spec.name}` 没给定位方式（`coff_pattern` 或 `export_name` 二选一）"
+            )
+        pattern = re.compile(coff_pattern)
+        matched = sorted(name for name in image.coff if pattern.match(name))
+        if len(matched) != 1:
+            raise ProfileToolError(
+                f"target `{spec.name}` 的符号正则 {coff_pattern} 匹配到 {len(matched)} 个："
+                f"{matched or '（一个也没有）'} —— 游戏更新后 target 表要重核，不猜"
+            )
+        symbol_name = matched[0]
+        symbol_source = "coff"
+        rva = image.coff[symbol_name] - image.image_base
+        name_pattern = coff_pattern
+        loose = re.compile(rf"^{re.escape(spec.name)}__")
+        candidates = [
+            {"coff_name": name, "rva": f"0x{image.coff[name] - image.image_base:x}"}
+            for name in sorted(image.coff) if loose.match(name)
+        ]
+
     target: dict[str, Any] = {
         "module": spec.module,
-        "coff_name": coff_name,
-        "coff_name_pattern": spec.symbol_pattern,
-        "rva": f"0x{symbols[coff_name] - image_base:x}",
+        "symbol_source": symbol_source,
+        "coff_name": symbol_name,
+        "rva": f"0x{rva:x}",
         "call_allowed": False,      # 签名未核实（设计 §13 Q3）：只允许记录调用
         "note": spec.note,
         "symbol_candidates": candidates,
     }
-    target.update(analyze_prologue(objdump_path, exe_path, symbols[coff_name]))
+    if name_pattern is not None:
+        target["coff_name_pattern"] = name_pattern
+    target.update(analyze_prologue(objdump_path, image.path, image.image_base + rva))
     return target
 
 
 def build_profile(game_dir: Path) -> dict[str, Any]:
     """整份画像（不落盘）。前端/manifest 里的 `profile_id` 就是这里算的那个。"""
     headers = game_profile.read_profile_modules(game_dir)
-    exe_path = game_dir / tc_common.GAME_EXE_NAME
-    image_base = headers[tc_common.GAME_EXE_NAME].image_base
-    nm_path = tc_common.tool("nm")
     objdump_path = tc_common.tool("objdump")
-    symbols = read_symbols(nm_path, exe_path)
+    images = load_module_images(game_dir, headers, tc_common.tool("nm"))
 
     return {
         "schema": SCHEMA,
@@ -276,7 +429,7 @@ def build_profile(game_dir: Path) -> dict[str, Any]:
             for name, header in sorted(headers.items())
         },
         "targets": {
-            spec.name: resolve_target(spec, symbols, image_base, objdump_path, exe_path)
+            spec.name: resolve_target(spec, images[spec.module], objdump_path)
             for spec in TARGET_SPECS
         },
     }
@@ -307,7 +460,7 @@ def describe(profile: dict[str, Any]) -> None:
               f"TimeDateStamp=0x{meta['time_date_stamp']:x} CheckSum=0x{meta['checksum']:x}")
     for name, target in profile["targets"].items():
         verdict = "hookable" if target["hookable"] else "NOT hookable"
-        print(f"  {name}: {target['coff_name']}  rva={target['rva']}  "
+        print(f"  {name}: {target['module']}!{target['coff_name']}  rva={target['rva']}  "
               f"prologue_len={target['prologue_len']}  {verdict}")
         for blocker in target["hook_blockers"]:
             print(f"      {blocker}")

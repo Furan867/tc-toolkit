@@ -4,6 +4,7 @@
  * 转发。签名未核实的 target 不进这里；`call_allowed=false` 与这里无关 —— hook 只是观察。 */
 #include "hooks.h"
 
+#include "capture.h"
 #include "hook.h"
 
 #include <windows.h>
@@ -28,6 +29,7 @@ typedef void (*parse_state_fn)(const void*, int, int, void*);
 static parse_state_fn g_parse_state_original;
 static void detour_parse_state(const void* src, int a, int b, void* out) {
     atomic_fetch_add_explicit(&g_counts[0], 1, memory_order_relaxed);
+    agent_capture_record(0);
     g_parse_state_original(src, a, b, out);
 }
 
@@ -38,6 +40,7 @@ static preorder_fn g_preorder_original;
 static void detour_preorder(void* a1, void* a2, void* a3, void* a4,
                             void* a5, void* a6, void* a7, void* a8) {
     atomic_fetch_add_explicit(&g_counts[1], 1, memory_order_relaxed);
+    agent_capture_record(1);
     g_preorder_original(a1, a2, a3, a4, a5, a6, a7, a8);
 }
 
@@ -46,6 +49,7 @@ typedef void (*jit_fn)(void*, int);
 static jit_fn g_jit_original;
 static void detour_jit(void* out, int entry_off) {
     atomic_fetch_add_explicit(&g_counts[2], 1, memory_order_relaxed);
+    agent_capture_record(2);
     g_jit_original(out, entry_off);
 }
 

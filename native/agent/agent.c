@@ -6,6 +6,7 @@
  */
 #include "agent.h"
 
+#include "capture.h"
 #include "hooks.h"
 #include "ipc.h"
 #include "profile.h"
@@ -102,6 +103,7 @@ int agent_start(const char* cfg) {
         InterlockedExchange(&g_running, 0);
         return rc;
     }
+    (void)agent_capture_init();
     if (agent_profile_current() != NULL) {
         (void)agent_hooks_install(agent_profile_current());
     }
@@ -113,6 +115,8 @@ int agent_start(const char* cfg) {
 }
 
 void agent_stop(void) {
+    /* 不在这里释放 capture ring：hook 仍可能命中 detour；v1 不做 hook.disable，
+       让 ring 随进程退出，避免 detour 命中已释放内存。 */
     ipc_stop();
     InterlockedExchange(&g_running, 0);
 }

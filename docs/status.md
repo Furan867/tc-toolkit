@@ -32,7 +32,7 @@
   （parse 445、preorder 2、pump 11）。
 - pump 单装 3 s 319 次命中、同一线程、`dropped=0/truncated=0`；最小化 2 s 仍命中 220 次，
   恢复后继续增长，游戏稳定。
-- `call target=sim_do args=[1,0]` 在默认配置下成功；`args=[0,0]` 也成功；未知 target / 参数个数错误回明确错误码。
+- `call target=sim_do args=[1,0]` 在默认配置下成功；`args=[0,0]` 也成功；未知 target / 参数个数错误回明确错误码；无 pump 回 `pump_missing`。
 - `agent.stop` 停用观察并 flush，不卸载；`hook.disable` 后 `last_seq` 停在 448，`hooks_active=false`，游戏稳定；`hook.install`
   re-arm 后 status 回 true（空闲时 capture 未增长，未证明恢复采样）。
 - `capture.read` 落盘 448 行；首行 parse_state、次行 preorder。

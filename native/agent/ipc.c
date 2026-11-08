@@ -408,12 +408,18 @@ static int serve_one(HANDLE pipe) {
                          "{\"ok\":false,\"phase\":\"failed\","
                          "\"error\":\"bad_args\"}");
             } else {
-                int ok = agent_call_sim_do((unsigned char)command, cycle);
+                int rc = agent_call_sim_do((unsigned char)command, cycle);
+                const char* error = NULL;
+                if (rc == AGENT_CALL_NO_PUMP) error = "pump_missing";
+                else if (rc == AGENT_CALL_BUSY) error = "busy";
+                else if (rc == AGENT_CALL_TIMEOUT) error = "timeout";
+                int ok = rc == AGENT_CALL_OK;
                 snprintf(small, sizeof small,
                          "{\"ok\":%s,\"phase\":\"%s\",\"target\":\"sim_do\","
-                         "\"command\":%lld,\"cycle\":%lld%s}",
+                         "\"command\":%lld,\"cycle\":%lld%s%s%s}",
                          ok ? "true" : "false", ok ? "done" : "failed",
-                         command, cycle, ok ? "" : ",\"error\":\"call_failed\"");
+                         command, cycle, error ? ",\"error\":\"" : "",
+                         error ? error : "", error ? "\"" : "");
             }
         } else if (op == IPC_OP_PING || op == IPC_OP_HELLO) {
             snprintf(small, sizeof small, "{\"ok\":true,\"pid\":%lu}",

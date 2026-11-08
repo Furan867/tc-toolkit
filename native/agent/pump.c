@@ -14,6 +14,7 @@ static pump_item g_items[PUMP_CAPACITY];
 static size_t g_head;
 static size_t g_count;
 static volatile LONG64 g_ticks;
+static volatile LONG g_in_tick;
 
 int agent_pump_init(void) {
     return 0; /* 静态队列，无分配 */
@@ -35,6 +36,7 @@ int agent_pump_post(agent_pump_task fn, void* arg) {
 }
 
 void agent_pump_tick(void) {
+    if (InterlockedExchange(&g_in_tick, 1) != 0) return;
     InterlockedIncrement64(&g_ticks);
     pump_item item;
     int have = 0;
@@ -47,6 +49,7 @@ void agent_pump_tick(void) {
     }
     ReleaseSRWLockExclusive(&g_lock);
     if (have) item.fn(item.arg);
+    InterlockedExchange(&g_in_tick, 0);
 }
 
 uint64_t agent_pump_ticks(void) { return (uint64_t)g_ticks; }

@@ -14,8 +14,8 @@
 - `native/loader`：`--exe` / `--pid` 注入；注入后按目标模块基址 + 本地导出 RVA 远端调用
   `agent_start`，`--inject-only` 可只注入；专用空目标 `tc_test_target` 已跑通两条路径。
 - `native/agent`：`DllMain` 只存 `HINSTANCE` / `DisableThreadLibraryCalls` / 清全局；
-  `agent_start` 读 `agent.profile`、解析 target 表、写面包屑并起本地 ping/status 管道；
-  `status` 已返回 `profile_id` 与 `parse_state`/`preorder`/`jit` 的 RVA/prologue/hookable。
+  `agent_start` 读 `agent.profile`、解析 target 表、安装三个观察 hook、写面包屑并起本地 ping/status 管道；
+  `status` 已返回 `profile_id`、RVA/prologue/hookable 和已安装 hook 名。
 - `native/CMakeLists.txt`：C11 + `-Wall -Werror`，产物 `native/build/`；`tc_loader --help` rc=0，
   `tc_agent.dll` 导出 `agent_start/agent_stop`。
 - `native/forward/hook.[ch]`：通用 inline hook 机制（5 字节 rel32 → 近地址 stub → 绝对跳），
@@ -28,7 +28,7 @@
 ## 当前
 
 - 分支 `feat/game-hook-control`；设计已在 main。
-- 还没有：真实 `hook.install`、pump、capture。
+- 还没有：`hook.disable`/`hook.install` IPC、pump、capture；真实游戏 hook 尚未真机验证。
 - 画像已由 loader 传入并经 agent 解析；`simctl` 仍是默认控制路径。
 - 设计开放问题：Steam 启动下 loader 做父进程、pump 挂点、`preorder`/`parse_state`/`jit` 签名、
   prologue 可搬移性、单 owner 管道。未验证前不承诺真机控制。

@@ -6,12 +6,13 @@
  *   [4B total_len][1B version][1B op][2B flags][4B request_id][payload]
  *
  * payload 是 UTF-8 JSON；第一版忽略请求 payload。`status` 回画像的 profile_id 与 target 表
- * （spec §9），不装、也不报 hook 明细 —— 这一版根本没有任何 hook（`hooks` 恒为空）。
+ * （spec §9），并报当前已安装的 hook 名。
  * 所有字节读写都做短读/短写循环，不能用一次 ReadFile/WriteFile 的返回值当完整帧。
  */
 #include "ipc.h"
 
 #include "agent.h"
+#include "hooks.h"
 #include "profile.h"
 
 #include <windows.h>
@@ -223,7 +224,14 @@ static void build_status_body(char* out, size_t cap) {
             json_raw(&body, target->hookable ? "true" : "false");
             json_raw(&body, "}");
         }
-        json_raw(&body, "],\"hooks\":[]}");
+        json_raw(&body, "],\"hooks\":[");
+        const char* names[8];
+        size_t hook_count = agent_hooks_names(names, 8);
+        for (size_t i = 0; i < hook_count; ++i) {
+            if (i != 0) json_raw(&body, ",");
+            json_string(&body, names[i]);
+        }
+        json_raw(&body, "]}");
     }
 
     if (body.overflow) {

@@ -39,12 +39,13 @@ target_include_directories(native_forward PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/fo
 # 真正的初始化由导出的 `agent_start` 触发。
 # `profile.c` 是「读画像 + 解析 target 表」，跟 agent 壳放一起、不单独出静态库：现在只有它一个
 # 消费者，将来要离线测解析就得拆成 target，那时再拆。
-add_library(tc_agent SHARED agent/agent.c agent/ipc.c agent/profile.c)
+add_library(tc_agent SHARED agent/agent.c agent/ipc.c agent/profile.c agent/hooks.c)
 # 产物名是 tc_agent.dll（不是 libtc_agent.dll）：loader 与部署脚本按这个名字找它。
 set_target_properties(tc_agent PROPERTIES
   PREFIX ""
   OUTPUT_NAME "tc_agent")
-target_include_directories(tc_agent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent")
+target_include_directories(tc_agent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent" "${CMAKE_CURRENT_SOURCE_DIR}/forward")
+target_link_libraries(tc_agent PRIVATE native_forward)
 
 # ---------------------------------------------------------------- tc_loader.exe
 # 注入方（spec §5.1）：native 侧**唯一**允许写目标进程 / 改线程上下文的地方。

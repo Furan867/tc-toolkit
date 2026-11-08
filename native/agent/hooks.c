@@ -1,0 +1,116 @@
+/* 真实 target 的 detour：只计数 + 调 trampoline；不解析参数、不写状态。
+ *
+ * 具体签名来自当前构建的静态分析（docs/notes / profile 生成器），本文件只负责把调用原样
+ * 转发。签名未核实的 target 不进这里；`call_allowed=false` 与这里无关 —— hook 只是观察。 */
+#include "hooks.h"
+
+#include "hook.h"
+
+#include <windows.h>
+
+#include <stdatomic.h>
+#include <stdint.h>
+#include <string.h>
+
+#define MAX_INSTALLED 8
+
+typedef struct {
+    char name[AGENT_PROFILE_NAME_MAX];
+    forward_hook* hook;
+} installed_hook;
+
+static installed_hook g_hooks[MAX_INSTALLED];
+static size_t g_hook_count;
+static atomic_ullong g_counts[MAX_INSTALLED];
+
+/* parse_state(NimStr* src, int a, int b, out*) —— 当前构建：rcx/edx/r8d/r9。 */
+typedef void (*parse_state_fn)(const void*, int, int, void*);
+static parse_state_fn g_parse_state_original;
+static void detour_parse_state(const void* src, int a, int b, void* out) {
+    atomic_fetch_add_explicit(&g_counts[0], 1, memory_order_relaxed);
+    g_parse_state_original(src, a, b, out);
+}
+
+/* preorder 是 8 个机器参数（rcx/rdx/r8/r9 + 4 个栈参）；全部按 void* 原样转发。
+   具体结构体由调用方解释，本层不认识。 */
+typedef void (*preorder_fn)(void*, void*, void*, void*, void*, void*, void*, void*);
+static preorder_fn g_preorder_original;
+static void detour_preorder(void* a1, void* a2, void* a3, void* a4,
+                            void* a5, void* a6, void* a7, void* a8) {
+    atomic_fetch_add_explicit(&g_counts[1], 1, memory_order_relaxed);
+    g_preorder_original(a1, a2, a3, a4, a5, a6, a7, a8);
+}
+
+/* jit(out, entry_off)：函数尾跳进产物，永不返回。 */
+typedef void (*jit_fn)(void*, int);
+static jit_fn g_jit_original;
+static void detour_jit(void* out, int entry_off) {
+    atomic_fetch_add_explicit(&g_counts[2], 1, memory_order_relaxed);
+    g_jit_original(out, entry_off);
+}
+
+typedef struct {
+    const char* name;
+    void* detour;
+    void** original;
+    size_t count_index;
+} target_hook;
+
+static const target_hook k_targets[] = {
+    {"parse_state", (void*)detour_parse_state, (void**)&g_parse_state_original, 0},
+    {"preorder", (void*)detour_preorder, (void**)&g_preorder_original, 1},
+    {"jit", (void*)detour_jit, (void**)&g_jit_original, 2},
+};
+
+static const target_hook* find_target(const char* name) {
+    for (size_t i = 0; i < sizeof k_targets / sizeof k_targets[0]; ++i) {
+        if (strcmp(k_targets[i].name, name) == 0) return &k_targets[i];
+    }
+    return NULL;
+}
+
+int agent_hooks_install(const agent_profile* profile) {
+    if (profile == NULL || profile->target_count == 0) return 0;
+    HMODULE exe = GetModuleHandleA(NULL);
+    if (exe == NULL) return 0;
+
+    g_hook_count = 0;
+    for (size_t i = 0; i < profile->target_count && g_hook_count < MAX_INSTALLED; ++i) {
+        const agent_target* target = &profile->targets[i];
+        if (!target->hookable || target->prologue_len < 5) continue;
+        const target_hook* spec = find_target(target->name);
+        if (spec == NULL) continue;
+
+        void* address = (unsigned char*)exe + (uintptr_t)target->rva;
+        /* target 表是给游戏 EXE 的；测试目标/别的模块也可能被注入，RVA 落在未映射区时
+           直接做 memcmp 会崩。先问 VirtualQuery，提交且覆盖整段 prologue 才碰。 */
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery(address, &mbi, sizeof mbi) == 0 ||
+            mbi.State != MEM_COMMIT ||
+            (uintptr_t)address + target->prologue_len >
+                (uintptr_t)mbi.BaseAddress + mbi.RegionSize) {
+            continue;
+        }
+        void* original = NULL;
+        forward_hook* hook = NULL;
+        int rc = forward_hook_install(address, spec->detour, target->prologue,
+                                      target->prologue_len, target->prologue_len,
+                                      &hook, &original);
+        if (rc != 0) continue;
+
+        *spec->original = original;
+        installed_hook* slot = &g_hooks[g_hook_count];
+        strncpy(slot->name, target->name, sizeof slot->name - 1);
+        slot->name[sizeof slot->name - 1] = '\0';
+        slot->hook = hook;
+        atomic_store_explicit(&g_counts[spec->count_index], 0, memory_order_relaxed);
+        g_hook_count += 1;
+    }
+    return (int)g_hook_count;
+}
+
+size_t agent_hooks_names(const char** names, size_t max) {
+    size_t n = 0;
+    for (size_t i = 0; i < g_hook_count && n < max; ++i) names[n++] = g_hooks[i].name;
+    return n;
+}

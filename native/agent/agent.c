@@ -6,6 +6,7 @@
  */
 #include "agent.h"
 
+#include "hooks.h"
 #include "ipc.h"
 #include "profile.h"
 
@@ -100,6 +101,9 @@ int agent_start(const char* cfg) {
            （spec §9「不静默降级」）。 */
         InterlockedExchange(&g_running, 0);
         return rc;
+    }
+    if (agent_profile_current() != NULL) {
+        (void)agent_hooks_install(agent_profile_current());
     }
     if (ipc_start() != 0) {
         InterlockedExchange(&g_running, 0);

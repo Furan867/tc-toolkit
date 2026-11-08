@@ -1,0 +1,18 @@
+/* 真实游戏函数的 hook 安装层：只做“记录调用并转发”，不做拓扑/仿真控制。
+ *
+ * 安装时机是 `agent_start`：loader 注入时目标线程仍是挂起的（--exe 用 CREATE_SUSPENDED，
+ * --pid 先暂停全部线程），所以这里不需要再暂停线程；不要从 IPC 线程调用本模块。
+ * 失败只记录，不让 agent_start 失败：status 会逐 target 报 unavailable。
+ */
+#ifndef AGENT_HOOKS_H
+#define AGENT_HOOKS_H
+
+#include "profile.h"
+
+/* 按画像里的 target 表安装可 hook 的项。返回成功安装数；0 也可能表示一个都不可用。 */
+int agent_hooks_install(const agent_profile* profile);
+
+/* 当前已安装的 hook 名（最多 max 个）。返回写入数量。 */
+size_t agent_hooks_names(const char** names, size_t max);
+
+#endif

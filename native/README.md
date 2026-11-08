@@ -19,12 +19,13 @@ C 侧代码。**按子目录分层，依赖方向单向**（`agent/` 与 `loader
 
 ## `agent/` 与 `loader/`（v1 骨架）
 
-另一条线：给外部工具一条进程内通道（设计 `docs/specs/2026-11-08-game-hook-control-infrastructure.md` §5.3 / §6）。现在有初始化契约、注入、远端 `agent_start`、画像读取与 target 表、本地 ping/status 管道与专用测试目标；没有 hook / pump / capture。
+另一条线：给外部工具一条进程内通道（设计 `docs/specs/2026-11-08-game-hook-control-infrastructure.md` §5.3 / §6）。现在有初始化契约、注入、远端 `agent_start`、画像读取与 target 表、本地 ping/status 管道、真实 target hook 安装与专用测试目标；没有 pump / capture。
 
 | 目录 | 产物 | 是什么 |
 |---|---|---|
-| `agent/` | `tc_agent.dll` | 游戏进程内的壳。`DllMain` 只做三件事（存 `HINSTANCE`、`DisableThreadLibraryCalls`、清全局）；`agent_start` 读 cfg 同目录的 `agent.profile` → 解析 target 表 → 写面包屑 → 起本地 ping/status 管道；`agent_stop` 停用。`status` 回 `profile_id` 与 targets（名字/COFF 名/RVA/prologue/hookable），画像不可用时报 `profile_error`。不装 hook、不做 capture |
+| `agent/` | `tc_agent.dll` | 游戏进程内的壳。`DllMain` 只做三件事（存 `HINSTANCE`、`DisableThreadLibraryCalls`、清全局）；`agent_start` 读 cfg 同目录的 `agent.profile` → 解析 target 表 → 写面包屑 → 起本地 ping/status 管道；`agent_stop` 停用。`status` 回 `profile_id`、targets 与已安装 hook 名；画像不可用时报 `profile_error`。按画像安装 `parse_state`/`preorder`/`jit` 的观察 hook（detour 只计数并转发），不做 pump/capture |
 | `agent/profile.[ch]` | （编进 `tc_agent.dll`） | 画像：读 `agent.profile`（内容是画像 JSON 的**绝对路径**）+ 最小 JSON 解析，只取 §6.1 target 表要用的六个字段。失败只报原因码（`path` / `read` / `json` / `shape`），不猜默认值、不回落 |
+| `agent/hooks.[ch]` | （编进 `tc_agent.dll`） | 按 target 表安装 `parse_state`/`preorder`/`jit` 的观察 hook；detour 只计数并调 trampoline，不解释参数；安装前用 `VirtualQuery` 拒绝未映射/越界 RVA |
 | `loader/` | `tc_loader.exe` | `--exe <游戏 exe>` 或 `--pid <PID>`；注入 `tc_agent.dll` 后从目标模块表取基址、从本地导出表量 `agent_start` RVA，再远端调用它，最后恢复线程。成功后在同目录写 `agent.pipe`；`--inject-only` 只注入；`--cfg <路径>` 指定面包屑文件；`--profile <画像 JSON>` 把它的绝对路径写进 cfg 同目录的 `agent.profile`（agent_start 之前） |
 
 规则：

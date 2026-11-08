@@ -199,6 +199,20 @@ static int capture_uint(cursor* c, unsigned* out) {
     return 1;
 }
 
+/* 画像的模块头字段是十进制 u32（不是 prologue_len 那种 <=0xffff 的小整数）。 */
+static int capture_u32(cursor* c, uint32_t* out) {
+    skip_ws(c);
+    if (c->p >= c->end || !is_digit((unsigned char)*c->p)) return 0;
+    uint64_t value = 0;
+    while (c->p < c->end && is_digit((unsigned char)*c->p)) {
+        value = value * 10 + (uint64_t)(*c->p - '0');
+        if (value > UINT32_MAX) return 0;
+        ++c->p;
+    }
+    *out = (uint32_t)value;
+    return 1;
+}
+
 static int capture_bool(cursor* c, int* out) {
     skip_ws(c);
     if (c->p >= c->end) return 0;
@@ -301,6 +315,70 @@ static int parse_target(cursor* c, agent_target* target) {
     return 1;
 }
 
+/* `modules.Turing Complete.exe` 的 PE 元组：agent 在装 hook 前拿进程内 EXE 头比对，
+   不匹配就一个 hook 都不装（§9）。只读这一项，另外两个模块留给 Python 画像校验。 */
+static int parse_exe_module(cursor* c, agent_profile* out) {
+    int have_size = 0, have_time = 0, have_sum = 0;
+    if (!take_char(c, '{')) return 0;
+    for (;;) {
+        char key[AGENT_PROFILE_KEY_MAX];
+        if (!capture_string(c, key, sizeof key)) return 0;
+        if (!take_char(c, ':')) return 0;
+        if (strcmp(key, "size_of_image") == 0) {
+            if (!capture_u32(c, &out->exe_size_of_image)) return 0;
+            have_size = 1;
+        } else if (strcmp(key, "time_date_stamp") == 0) {
+            if (!capture_u32(c, &out->exe_time_date_stamp)) return 0;
+            have_time = 1;
+        } else if (strcmp(key, "checksum") == 0) {
+            if (!capture_u32(c, &out->exe_checksum)) return 0;
+            have_sum = 1;
+        } else if (!skip_value(c, 2)) {
+            return 0;
+        }
+        skip_ws(c);
+        if (c->p >= c->end) return 0;
+        if (*c->p == ',') {
+            ++c->p;
+            continue;
+        }
+        if (*c->p == '}') {
+            ++c->p;
+            break;
+        }
+        return 0;
+    }
+    if (!have_size || !have_time || !have_sum) return 0;
+    out->has_exe_identity = 1;
+    return 1;
+}
+
+static int parse_modules(cursor* c, agent_profile* out) {
+    if (!take_char(c, '{')) return 0;
+    for (;;) {
+        char key[AGENT_PROFILE_KEY_MAX];
+        if (!capture_string(c, key, sizeof key)) return 0;
+        if (!take_char(c, ':')) return 0;
+        if (strcmp(key, "Turing Complete.exe") == 0) {
+            if (!parse_exe_module(c, out)) return 0;
+        } else if (!skip_value(c, 1)) {
+            return 0;
+        }
+        skip_ws(c);
+        if (c->p >= c->end) return 0;
+        if (*c->p == ',') {
+            ++c->p;
+            continue;
+        }
+        if (*c->p == '}') {
+            ++c->p;
+            break;
+        }
+        return 0;
+    }
+    return 1;
+}
+
 /* `targets` 是「名字 → 字段」的对象：名字就是 §6.1 的 target 名，agent 以后只按名字找。 */
 static int parse_targets(cursor* c, agent_profile* out) {
     if (!take_char(c, '{')) return 0;
@@ -358,6 +436,8 @@ static int parse_profile(const char* json, size_t len, agent_profile* out) {
         } else if (strcmp(key, "targets") == 0) {
             if (!parse_targets(&c, out)) return AGENT_PROFILE_ERR_SHAPE;
             have_targets = 1;
+        } else if (strcmp(key, "modules") == 0) {
+            if (!parse_modules(&c, out)) return AGENT_PROFILE_ERR_SHAPE;
         } else if (!skip_value(&c, 1)) {
             return AGENT_PROFILE_ERR_SHAPE;
         }

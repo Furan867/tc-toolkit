@@ -69,8 +69,23 @@ static const target_hook* find_target(const char* name) {
     return NULL;
 }
 
+static int exe_identity_matches(const agent_profile* profile) {
+    if (!profile->has_exe_identity) return 0;
+    HMODULE exe = GetModuleHandleA(NULL);
+    if (exe == NULL) return 0;
+    const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)exe;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)((const unsigned char*)exe +
+                                                           dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    return nt->OptionalHeader.SizeOfImage == profile->exe_size_of_image &&
+           nt->FileHeader.TimeDateStamp == profile->exe_time_date_stamp &&
+           nt->OptionalHeader.CheckSum == profile->exe_checksum;
+}
+
 int agent_hooks_install(const agent_profile* profile) {
     if (profile == NULL || profile->target_count == 0) return 0;
+    if (!exe_identity_matches(profile)) return 0;
     HMODULE exe = GetModuleHandleA(NULL);
     if (exe == NULL) return 0;
 

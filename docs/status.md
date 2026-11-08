@@ -14,8 +14,8 @@
 - `native/loader`：`--exe` / `--pid` 注入；注入后按目标模块基址 + 本地导出 RVA 远端调用
   `agent_start`，`--inject-only` 可只注入；专用空目标 `tc_test_target` 已跑通两条路径。
 - `native/agent`：`DllMain` 只存 `HINSTANCE` / `DisableThreadLibraryCalls` / 清全局；
-  `agent_start` 读 `agent.profile`、解析 target 表、安装三个观察 hook、写面包屑并起本地 ping/status 管道；
-  `status` 已返回 `profile_id`、RVA/prologue/hookable 和已安装 hook 名。
+  `agent_start` 读 `agent.profile`、解析 target 表、按 EXE 画像校验后安装三个观察 hook、
+  写面包屑并起本地 ping/status 管道；`status` 返回 profile/RVA/prologue/hookable/hooks。
 - `native/CMakeLists.txt`：C11 + `-Wall -Werror`，产物 `native/build/`；`tc_loader --help` rc=0，
   `tc_agent.dll` 导出 `agent_start/agent_stop`。
 - `native/forward/hook.[ch]`：通用 inline hook 机制（5 字节 rel32 → 近地址 stub → 绝对跳），

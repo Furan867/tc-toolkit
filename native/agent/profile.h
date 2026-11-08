@@ -43,6 +43,10 @@ typedef struct {
 
 typedef struct {
     char profile_id[AGENT_PROFILE_ID_MAX];
+    uint32_t exe_size_of_image;
+    uint32_t exe_time_date_stamp;
+    uint32_t exe_checksum;
+    int has_exe_identity;
     agent_target targets[AGENT_PROFILE_MAX_TARGETS];
     size_t target_count;
 } agent_profile;

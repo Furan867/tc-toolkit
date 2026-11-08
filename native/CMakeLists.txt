@@ -32,7 +32,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 # ---------------------------------------------------------------- tc_agent.dll
 # 游戏进程内的 agent 壳（spec §5.3/§6）：DllMain 只保存 HINSTANCE / 关线程通知 / 清全局，
 # 真正的初始化由导出的 `agent_start` 触发。
-add_library(tc_agent SHARED agent/agent.c)
+add_library(tc_agent SHARED agent/agent.c agent/ipc.c)
 # 产物名是 tc_agent.dll（不是 libtc_agent.dll）：loader 与部署脚本按这个名字找它。
 set_target_properties(tc_agent PROPERTIES
   PREFIX ""

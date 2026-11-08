@@ -6,6 +6,8 @@
  */
 #include "agent.h"
 
+#include "ipc.h"
+
 #include <windows.h>
 
 #include <stddef.h>
@@ -66,9 +68,14 @@ int agent_start(const char* cfg) {
         InterlockedExchange(&g_running, 0);
         return rc;
     }
+    if (ipc_start() != 0) {
+        InterlockedExchange(&g_running, 0);
+        return AGENT_ERR_IPC;
+    }
     return AGENT_OK;
 }
 
 void agent_stop(void) {
+    ipc_stop();
     InterlockedExchange(&g_running, 0);
 }

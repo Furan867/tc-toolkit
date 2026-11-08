@@ -307,6 +307,7 @@ static const char* agent_result_text(DWORD code) {
     case AGENT_ERR_NOT_LOADED: return "DllMain 没跑过（不是 loader 加载进来的）";
     case AGENT_ERR_ALREADY_STARTED: return "这次加载里已经启动过";
     case AGENT_ERR_BREADCRUMB: return "面包屑写不出来（看目标进程的权限）";
+    case AGENT_ERR_IPC: return "本地管道端点起不来";
     default: return "未知返回码";
     }
 }
@@ -377,6 +378,38 @@ static int resolve_agent_start_offset(const wchar_t* dll_wide, uintptr_t* out_of
     return ok;
 }
 
+/* 在 cfg 同目录写 `agent.pipe`：外部连接端只从这里发现管道名。
+   内容与 agent 用的模板一致；不写换行，Python 侧会 strip。 */
+static int write_pipe_discovery(const char* cfg_path, DWORD pid) {
+    char path[MAX_PATH];
+    int n = snprintf(path, sizeof path, "%s", cfg_path);
+    if (n <= 0 || (size_t)n >= sizeof path) return 0;
+    char* slash = strrchr(path, '\\');
+    if (slash == NULL) return 0;
+    strcpy(slash + 1, "agent.pipe");
+
+    char pipe_name[128];
+    n = snprintf(pipe_name, sizeof pipe_name, AGENT_PIPE_NAME_FMT, (unsigned long)pid);
+    if (n <= 0 || (size_t)n >= sizeof pipe_name) return 0;
+
+    HANDLE file = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        print_win32_error("CreateFileA(agent.pipe)", GetLastError());
+        return 0;
+    }
+    DWORD written = 0;
+    BOOL ok = WriteFile(file, pipe_name, (DWORD)strlen(pipe_name), &written, NULL);
+    DWORD error = ok ? 0 : GetLastError();
+    CloseHandle(file);
+    if (!ok || written != (DWORD)strlen(pipe_name)) {
+        SetLastError(error);
+        print_win32_error("WriteFile(agent.pipe)", error);
+        return 0;
+    }
+    return 1;
+}
+
 /* 在目标进程里开一个线程调 agent_start(remote_cfg)：远程线程的退出码就是它返回的 int 截成 32 位。
    远端 cfg 内存在线程结束后释放 —— 调用期间它必须有效，之后 agent 不再持有它。 */
 static int start_agent(DWORD pid, uintptr_t remote_start, uintptr_t module_base,
@@ -430,6 +463,7 @@ static int start_agent(DWORD pid, uintptr_t remote_start, uintptr_t module_base,
         goto done;
     }
 
+    if (!write_pipe_discovery(cfg_path, pid)) goto done;
     printf("已启动 agent pid=%lu cfg=%s\n", (unsigned long)pid, cfg_path);
     started = 1;
 

@@ -19,12 +19,12 @@ C 侧代码。**按子目录分层，依赖方向单向**（`agent/` 与 `loader
 
 ## `agent/` 与 `loader/`（v1 骨架）
 
-另一条线：给外部工具一条进程内通道（设计 `docs/specs/2026-11-08-game-hook-control-infrastructure.md` §5.3 / §6）。现在有初始化契约、注入、远端 `agent_start` 与一个专用测试目标；没有 hook / pump / capture / IPC。
+另一条线：给外部工具一条进程内通道（设计 `docs/specs/2026-11-08-game-hook-control-infrastructure.md` §5.3 / §6）。现在有初始化契约、注入、远端 `agent_start`、本地 ping/status 管道与专用测试目标；没有 hook / pump / capture。
 
 | 目录 | 产物 | 是什么 |
 |---|---|---|
-| `agent/` | `tc_agent.dll` | 游戏进程内的壳。`DllMain` 只做三件事（存 `HINSTANCE`、`DisableThreadLibraryCalls`、清全局）；初始化出口是 `agent_start(const char* cfg)` 与 `agent_stop()`。v1 的 `cfg` 是面包屑的完整路径，写一行 `agent_start pid=… tid=… profile=none hooks=0` 就返回。不装 hook、不建线程、不建管道 |
-| `loader/` | `tc_loader.exe` | `--exe <游戏 exe>` 或 `--pid <PID>`；注入 `tc_agent.dll` 后从目标模块表取基址、从本地导出表量 `agent_start` RVA，再远端调用它，最后恢复线程。`--inject-only` 只注入；`--cfg <路径>` 指定面包屑文件 |
+| `agent/` | `tc_agent.dll` | 游戏进程内的壳。`DllMain` 只做三件事（存 `HINSTANCE`、`DisableThreadLibraryCalls`、清全局）；`agent_start` 写面包屑、起本地 ping/status 管道；`agent_stop` 停用。不装 hook、不做 capture |
+| `loader/` | `tc_loader.exe` | `--exe <游戏 exe>` 或 `--pid <PID>`；注入 `tc_agent.dll` 后从目标模块表取基址、从本地导出表量 `agent_start` RVA，再远端调用它，最后恢复线程。成功后在同目录写 `agent.pipe`；`--inject-only` 只注入；`--cfg <路径>` 指定面包屑文件 |
 
 规则：
 

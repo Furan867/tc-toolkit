@@ -233,6 +233,10 @@ static void build_status_body(char* out, size_t cap) {
             json_raw(&body, target->hookable ? "true" : "false");
             json_raw(&body, ",\"call_allowed\":");
             json_raw(&body, target->call_allowed ? "true" : "false");
+            json_raw(&body, ",\"installed\":");
+            json_raw(&body, agent_hooks_installed(target->name) ? "true" : "false");
+            json_raw(&body, ",\"count\":");
+            json_uint(&body, agent_hooks_count(target->name));
             json_raw(&body, "}");
         }
         json_raw(&body, "],\"hooks\":[");

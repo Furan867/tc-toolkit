@@ -19,6 +19,10 @@ int agent_hooks_install(const agent_profile* profile);
 /* 当前已安装的 hook 名（最多 max 个）。返回写入数量。 */
 size_t agent_hooks_names(const char** names, size_t max);
 
+/* 某个 target 是否装了、命中多少次；没装返回 0。 */
+int agent_hooks_installed(const char* name);
+uint64_t agent_hooks_count(const char* name);
+
 /* 停用观察，不恢复入口字节（disarm）：detour 直接转发原函数。仍算已安装。 */
 void agent_hooks_disable(void);
 void agent_hooks_enable(void);

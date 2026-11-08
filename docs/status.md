@@ -28,8 +28,8 @@
 
 ## 真机证据
 
-- 默认四 hook（parse/preorder/jit/pump）稳定；2 s 448 条 capture（parse 63、preorder 1），
-  `jit` 尚未触发。
+- 默认四 hook（parse/preorder/jit/pump）稳定；`status` 计数验证 `jit` 真机命中 1 次
+  （parse 445、preorder 2、pump 11）。
 - pump 单装 3 s 319 次命中、同一线程、`dropped=0/truncated=0`；最小化 2 s 仍命中 220 次，
   恢复后继续增长，游戏稳定。
 - `call target=sim_do args=[1,0]` 在默认配置下成功；`args=[0,0]` 也成功；未知 target / 参数个数错误回明确错误码。
@@ -39,8 +39,7 @@
 
 ## 未验证 / 下一步
 
-- `jit` 真机命中：需要一次真实编译/电路快照；当前只在启动阶段看到 `preorder`，没有 `jit`。
-- pump 失焦但未最小化时的调用行为。
+- pump 失焦但未最小化时的调用行为（最小化已验证）。
 - `capture` 落盘目前由 `capture.read` 触发截断重写，不是后台周期写；ring 满时旧记录会被
   drop-oldest 覆盖，落盘是最后快照。
 - `simctl` 仍是默认控制路径；拓扑模型 / liveness / guard 等基础设施稳定后再单独设计。

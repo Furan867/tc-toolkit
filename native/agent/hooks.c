@@ -182,6 +182,18 @@ size_t agent_hooks_names(const char** names, size_t max) {
     return n;
 }
 
+int agent_hooks_installed(const char* name) {
+    for (size_t i = 0; i < g_hook_count; ++i)
+        if (strcmp(g_hooks[i].name, name) == 0) return 1;
+    return 0;
+}
+
+uint64_t agent_hooks_count(const char* name) {
+    const target_hook* spec = find_target(name);
+    if (spec == NULL) return 0;
+    return (uint64_t)atomic_load_explicit(&g_counts[spec->count_index], memory_order_relaxed);
+}
+
 void agent_hooks_disable(void) {
     for (size_t i = 0; i < MAX_INSTALLED; ++i)
         InterlockedExchange(&g_enabled[i], 0);

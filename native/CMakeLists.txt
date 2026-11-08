@@ -29,6 +29,11 @@ add_compile_options(-Wall -Werror)
 # 显式写出来是因为「产物在 native/build/」是约定的一部分，不该依赖生成器默认值。
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
+# ---------------------------------------------------------------- native_forward（机制）
+# 通用 hook 机制：只有机制，不含 preorder/sim_do 等业务 target 名。
+add_library(native_forward STATIC forward/forward.c forward/hook.c)
+target_include_directories(native_forward PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/forward")
+
 # ---------------------------------------------------------------- tc_agent.dll
 # 游戏进程内的 agent 壳（spec §5.3/§6）：DllMain 只保存 HINSTANCE / 关线程通知 / 清全局，
 # 真正的初始化由导出的 `agent_start` 触发。
@@ -49,3 +54,7 @@ set_target_properties(tc_loader PROPERTIES OUTPUT_NAME "tc_loader")
 # 默认构建不产出；测 loader 时显式 `--target tc_test_target`。
 add_executable(tc_test_target WIN32 EXCLUDE_FROM_ALL tests/test_target.c)
 set_target_properties(tc_test_target PROPERTIES OUTPUT_NAME "tc_test_target")
+
+# ---------------------------------------------------------------- hook 机制离线判据
+add_executable(tc_hook_test EXCLUDE_FROM_ALL tests/hook_test.c)
+target_link_libraries(tc_hook_test PRIVATE native_forward)

@@ -17,19 +17,21 @@
   `agent_start` 写面包屑并起本地 ping/status 管道；已用 `libs/game_ipc` 连上并收到响应。
 - `native/CMakeLists.txt`：C11 + `-Wall -Werror`，产物 `native/build/`；`tc_loader --help` rc=0，
   `tc_agent.dll` 导出 `agent_start/agent_stop`。
+- `native/forward/hook.[ch]`：通用 inline hook 机制（5 字节 rel32 → 近地址 stub → 绝对跳），
+  `tc_hook_test` 离线通过；target 表/真实游戏 hook 还没接。
 
 ## 当前
 
 - 分支 `feat/game-hook-control`；设计已在 main。
-- 还没有：hook 安装/转发、pump、capture。
+- 还没有：target 表与真实游戏 hook、pump、capture。
 - 版本画像、`game_profile_id`、target 表尚未实现；`simctl` 仍是默认控制路径。
 - 设计开放问题：Steam 启动下 loader 做父进程、pump 挂点、`preorder`/`parse_state`/`jit` 签名、
   prologue 可搬移性、单 owner 管道。未验证前不承诺真机控制。
 
 ## 下一步
 
-- 做 `native/forward` 通用 hook 机制（prologue/trampoline/ring）与离线测试宿主。
-- 再接本地管道端点（ping/status）、hook、pump；每步先 G0/G1，不启动游戏做判据。
+- 接 target 表/画像与真实 hook（先 `preorder`/`parse_state`），再做 pump；每步先 G0/G1。
+- capture 的 ring/落盘还没做。
 
 ## 其它线
 

@@ -30,8 +30,10 @@ C 侧代码。**按子目录分层，依赖方向单向**（`agent/` 与 `loader
 
 - **`loader/` 是 native 侧唯一允许写别的进程 / 改线程上下文的地方**（spec §5.1）；`libs/winmem.py` 保持只读。
 - `agent/` 的导入表不许有 `SendInput` / `SetForegroundWindow` / `ShowWindow` / `PostMessage`（spec §10）。
-- `agent/` 也是**一个壳**，有它自己的 `DllMain`（与 `compile/` 那个互不相干：一个 dll 一个）。它不链 `native_forward`：v1 没有任何转发/捕获机制要用。
+- `agent/` 也是**一个壳**，有它自己的 `DllMain`（与 `compile/` 那个互不相干：一个 dll 一个）。它不链 `native_forward`：当前没有业务 hook 要装。
 - 构建在 `native/CMakeLists.txt`，C11 + `-Wall -Werror`，产物落 `native/build/`；`cmake --preset mingw` 在 `native/` 里跑。这个文件将来是 native 侧目标的唯一定义处，`simplexc/CMakeLists.txt` 现在仍在自己定义 `native_forward` / `hook`，并过去那次改动不在这条线里。
+
+`native/forward/hook.[ch]` 只有 inline hook 机制：目标入口 5 字节 rel32 → 近地址 stub → 绝对跳 detour；trampoline 拷贝画像已核实的 prologue，再绝对跳回 `target+prologue_len`。不做运行时反汇编；prologue 含 RIP 相对/分支就必须由画像判 unavailable。离线判据 `native/build/tc_hook_test.exe`（自建可执行页，不碰游戏）。
 
 验收（不需要启动游戏）：
 
@@ -43,4 +45,5 @@ native/build/tc_loader.exe --exe native/build/tc_test_target.exe \n    --dll nat
 native/build/tc_loader.exe --help                              # rc=0
 objdump -p native/build/tc_agent.dll | grep agent_             # agent_start / agent_stop
 objdump -p native/build/tc_agent.dll | grep 'DLL Name'         # 只有系统库，无前台/按键 API
+native/build/tc_hook_test.exe                                  # hook_test OK
 ```

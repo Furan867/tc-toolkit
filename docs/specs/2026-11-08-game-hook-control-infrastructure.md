@@ -122,10 +122,13 @@ RVA 表按画像分文件：`compat/agent_profiles/<profile_id>.json`；画像�
 
 ### 6.2 Hook 机制
 
-- patch 前反汇编确认 prologue 可完整搬移，总长 ≥ patch 长度；
-- 比对本画像记录的 `prologue_bytes`；不符 → `hook_unavailable`，不按“能搬移”硬上；
+- patch 前比对本画像记录的 `prologue_bytes`；不符 → `hook_unavailable`，不按“能搬移”硬上；
 - 扫描模块内分支，确认没有跳到被覆盖区间；
-- rel32 trampoline 必须落在 ±2 GB，否则改用绝对跳；
+- prologue 必须由画像保证**可原样搬移**（不含 RIP 相对寻址/相对分支）；机制层不做运行时反汇编，
+  不满足就 `hook_unavailable`；
+- target 入口用 5 字节 rel32 跳到近地址 stub，stub 再用绝对间接跳转到 detour；trampoline
+  原样拷贝 prologue 后接绝对间接跳回 `target+prologue_len`，不占用原函数返回值寄存器；
+- target 到近地址 stub 必须落在 ±2 GB；否则 `hook_unavailable`，不做 14 字节入口改写；
 - 任一条件不满足 → `hook_unavailable{target, reason}`，不硬上；
 - 停用优先用 **disarm**：回调里置原子标志后直接跳原实现；进程存活期间不恢复入口字节；
 - 卸载/恢复入口只作为后续能力，必须全线程暂停、检查 RIP 不在 patch 区间，再恢复；v1 不做 `FreeLibrary`。

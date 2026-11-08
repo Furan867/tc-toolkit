@@ -13,12 +13,17 @@ import json
 import os
 import socket
 import struct
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+if not __package__:
+    # `python libs/test_game_ipc.py` 把 sys.path[0] 设成 libs/，`from libs import …` 就找不到包了。
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from libs import game_ipc, paths
 
@@ -30,11 +35,20 @@ _k32.ConnectNamedPipe.argtypes = [wt.HANDLE, ctypes.c_void_p]
 _k32.ConnectNamedPipe.restype = wt.BOOL
 _k32.CloseHandle.argtypes = [wt.HANDLE]
 _k32.CloseHandle.restype = wt.BOOL
+_k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+_k32.OpenProcess.restype = wt.HANDLE
+_k32.GetProcessTimes.argtypes = [wt.HANDLE] + [ctypes.POINTER(wt.FILETIME)] * 4
+_k32.GetProcessTimes.restype = wt.BOOL
 
 _INVALID_HANDLE = ctypes.c_void_p(-1).value
 _PIPE_ACCESS_DUPLEX = 0x3
 _ERROR_PIPE_CONNECTED = 535
 _PIPE_BUFFER = 65536
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_TICKS_PER_SEC = 10_000_000
+_UNIX_EPOCH_SEC = 11_644_473_600
+_ABSENT_PID = 0xFFFFFFFF          # 不可能存在的 PID：用它扮「目标进程不在」
 
 
 class _SocketRaw:
@@ -269,6 +283,23 @@ class ClientMatchTest(unittest.TestCase):
             self.client.request("ping", {}, timeout=2.0)
         self.assertEqual(ctx.exception.code, "disconnected")
 
+    def test_unknown_target_is_returned_not_raised(self):
+        """表外的名字是 agent 的业务回答（`unsupported_target`），transport 原样交给上层。"""
+        seen = self._reply(body_of=lambda req_id: {
+            "ok": False, "phase": "failed", "error": "unsupported_target"})
+        body = self.client.request("call", {"target": "not_a_target", "args": [1, 0]})
+        self.assertEqual(seen["request"].body, {"target": "not_a_target", "args": [1, 0]})
+        self.assertEqual(body["error"], "unsupported_target")
+        self.assertEqual(body["phase"], "failed")
+
+    def test_bad_args_is_returned_not_raised(self):
+        """参数个数不符（这里 `args` 只给了一个）也是 agent 的业务回答，不是帧错误。"""
+        seen = self._reply(body_of=lambda req_id: {
+            "ok": False, "phase": "failed", "error": "bad_args"})
+        body = self.client.request("call", {"target": "sim_do", "args": [1]})
+        self.assertEqual(seen["request"].body, {"target": "sim_do", "args": [1]})
+        self.assertEqual(body["error"], "bad_args")
+
 
 class ErrorCodeTest(unittest.TestCase):
     def test_codes_are_distinct(self):
@@ -337,6 +368,85 @@ class DiscoveryTest(unittest.TestCase):
         with self.assertRaises(game_ipc.IpcNotStarted) as ctx:
             game_ipc.open_pipe(name, timeout=0.2)
         self.assertEqual(ctx.exception.code, "not_started")
+
+
+def _own_start_time() -> int:
+    """本进程的创建时间（Unix 秒）—— 与 loader 写 `tmp/agent/<pid>_<starttime>/` 同一个量。
+
+    故意不调 `game_ipc.process_start_time`：这是「进程真在」那个样本自己算的，
+    两边同时错才不会互相遮掩。
+    """
+    handle = _k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, os.getpid())
+    if not handle:
+        raise AssertionError("OpenProcess(自己) 失败")
+    created, exited, kernel, user = (wt.FILETIME() for _ in range(4))
+    try:
+        ok = _k32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                  ctypes.byref(kernel), ctypes.byref(user))
+    finally:
+        _k32.CloseHandle(handle)
+    if not ok:
+        raise AssertionError("GetProcessTimes(自己) 失败")
+    ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+    return ticks // _TICKS_PER_SEC - _UNIX_EPOCH_SEC
+
+
+class AbsentStateTest(unittest.TestCase):
+    """`classify_absent` 的三种「连不上」：三者处置不同，不能只靠一句消息。"""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        patcher = mock.patch.object(paths, "TMP", Path(temp.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _pipe_file(self, pid: int, start_time: int, text: str = "Local\\tc_absent") -> None:
+        path = paths.agent_pipe_file(pid, start_time)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def test_process_missing(self):
+        absent = game_ipc.classify_absent(_ABSENT_PID, 1759000000)
+        self.assertEqual(absent.reason, game_ipc.PROCESS_MISSING)
+        self.assertEqual((absent.pid, absent.start_time), (_ABSENT_PID, 1759000000))
+
+    def test_reused_pid_is_process_missing(self):
+        """PID 在、但不是那次启动：与「进程不在」同一种（目录名里的 start_time 才是身份）。"""
+        absent = game_ipc.classify_absent(os.getpid(), _own_start_time() - 1)
+        self.assertEqual(absent.reason, game_ipc.PROCESS_MISSING)
+
+    def test_pipe_file_missing(self):
+        """进程在跑、目录也在，但 loader 没写完 `agent.pipe`：再等等，不是重载。"""
+        absent = game_ipc.classify_absent(os.getpid(), _own_start_time())
+        self.assertEqual(absent.reason, game_ipc.PIPE_FILE_MISSING)
+
+    def test_agent_gone_when_pipe_file_outlives_process(self):
+        """`agent.pipe` 在、写它的进程已经退出：上一次加载的残留，要重载。"""
+        self._pipe_file(_ABSENT_PID, 1759000000)
+        absent = game_ipc.classify_absent(_ABSENT_PID, 1759000000)
+        self.assertEqual(absent.reason, game_ipc.AGENT_GONE)
+
+    def test_live_process_with_pipe_file_has_no_absent(self):
+        pid, start_time = os.getpid(), _own_start_time()
+        self._pipe_file(pid, start_time)
+        self.assertIsNone(game_ipc.classify_absent(pid, start_time))
+
+    def test_not_started_carries_the_reason(self):
+        with self.assertRaises(game_ipc.IpcNotStarted) as ctx:
+            game_ipc.read_pipe_name(_ABSENT_PID, 1759000000)
+        self.assertEqual(ctx.exception.absent.reason, game_ipc.PROCESS_MISSING)
+
+    def test_empty_pipe_file_of_live_process_is_pipe_file_missing(self):
+        pid, start_time = os.getpid(), _own_start_time()
+        self._pipe_file(pid, start_time, "  \n")
+        with self.assertRaises(game_ipc.IpcNotStarted) as ctx:
+            game_ipc.read_pipe_name(pid, start_time)
+        self.assertEqual(ctx.exception.absent.reason, game_ipc.PIPE_FILE_MISSING)
+
+    def test_reasons_are_distinct(self):
+        reasons = [game_ipc.PROCESS_MISSING, game_ipc.PIPE_FILE_MISSING, game_ipc.AGENT_GONE]
+        self.assertEqual(len(set(reasons)), len(reasons))
 
 
 def _create_pipe(name: str, instances: int) -> int | None:
@@ -464,6 +574,33 @@ class NamedPipeTransportTest(unittest.TestCase):
         with self.assertRaises(game_ipc.IpcBusy) as ctx:
             game_ipc.Client.connect(self.pid, self.start_time, connect_timeout=0.2)
         self.assertEqual(ctx.exception.code, "busy")
+
+    def test_reconnect_after_agent_restart(self):
+        """agent 重载（旧管道实例没了、发现文件不变）后能重新连上，request_id 从头数。"""
+        def ask(server: game_ipc.PipeStream, seen: dict, tag: str) -> None:
+            if not _accept(server.handle):
+                return
+            stream = game_ipc.FrameStream(server)
+            request = stream.recv()
+            seen[tag] = request.request_id
+            stream.send(request.op, request.request_id,
+                        {"id": request.request_id, "status": "ok", "payload": {"tag": tag}})
+
+        first, seen = self._server(), {}
+        thread = threading.Thread(target=ask, args=(first, seen, "first"))
+        thread.start()
+        self.addCleanup(thread.join, 5.0)
+        with game_ipc.Client.connect(self.pid, self.start_time, timeout=5.0) as client:
+            self.assertEqual(client.request("ping", {})["payload"]["tag"], "first")
+        first.close()   # 上一趟 agent 的管道实例消失：端口没了，发现文件还在
+
+        second = self._server()
+        thread = threading.Thread(target=ask, args=(second, seen, "second"))
+        thread.start()
+        self.addCleanup(thread.join, 5.0)
+        with game_ipc.Client.connect(self.pid, self.start_time, timeout=5.0) as client:
+            self.assertEqual(client.request("ping", {})["payload"]["tag"], "second")
+        self.assertEqual(seen, {"first": 1, "second": 1})
 
 
 if __name__ == "__main__":

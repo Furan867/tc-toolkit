@@ -92,6 +92,37 @@ k32.PeekNamedPipe.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD,
 k32.PeekNamedPipe.restype = wt.BOOL
 k32.CloseHandle.argtypes = [wt.HANDLE]
 k32.CloseHandle.restype = wt.BOOL
+k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+k32.OpenProcess.restype = wt.HANDLE
+k32.GetProcessTimes.argtypes = [wt.HANDLE] + [ctypes.POINTER(wt.FILETIME)] * 4
+k32.GetProcessTimes.restype = wt.BOOL
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_TICKS_PER_SEC = 10_000_000            # FILETIME 的 100 ns 单位
+_UNIX_EPOCH_SEC = 11_644_473_600       # 1601-01-01 → 1970-01-01 的秒数
+
+# 「连不上」的三分（`classify_absent`）。三者的处置不同：等游戏起来 / 等 loader 跑完 /
+# 重载 agent —— 所以是一个字段，不是消息里的措辞。
+PROCESS_MISSING = "process_missing"    # 目标进程不在（或 PID 已被另一次启动复用）
+PIPE_FILE_MISSING = "pipe_file_missing"  # 进程在跑，但 loader 还没写 agent.pipe
+AGENT_GONE = "agent_gone"              # agent.pipe 在，但写它的那个进程已经退出
+
+
+@dataclass(frozen=True)
+class Absent:
+    """客户端侧「连不上」的诊断：`reason` 是判据（上面三个常量），其余是给人对目录用的。"""
+
+    reason: str
+    pid: int
+    start_time: int
+
+    @property
+    def message(self) -> str:
+        if self.reason == PROCESS_MISSING:
+            return f"pid {self.pid} 不在（或已不是 {self.start_time} 那次启动）"
+        if self.reason == PIPE_FILE_MISSING:
+            return f"pid {self.pid} 在跑，但 loader 还没写 agent.pipe"
+        return f"agent.pipe 在，但 pid {self.pid} 已经退出（上一次加载的残留）"
 
 
 class IpcError(Exception):
@@ -101,9 +132,13 @@ class IpcError(Exception):
 
 
 class IpcNotStarted(IpcError):
-    """没发现管道：agent 没加载 / loader 还没写完发现文件。"""
+    """没发现管道。`absent` 说清是哪一种（`classify_absent` 的结论，可能为 None）。"""
 
     code = "not_started"
+
+    def __init__(self, message: str, absent: Absent | None = None) -> None:
+        super().__init__(message)
+        self.absent = absent
 
 
 class IpcBusy(IpcError):
@@ -365,19 +400,69 @@ def _wait_pipe_instance(path: str, deadline: float | None) -> bool:
     return False
 
 
+def process_start_time(pid: int) -> int | None:
+    """`pid` 的创建时间（Unix 秒）；进程不在 = `None`。
+
+    与 loader 写 `tmp/agent/<pid>_<starttime>/` 时用的是同一个量（同一个
+    `GetProcessTimes` 换算），所以能直接和目录名里的 start_time 比。
+    """
+    handle = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    created, exited, kernel, user = (wt.FILETIME() for _ in range(4))
+    try:
+        if not k32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                   ctypes.byref(kernel), ctypes.byref(user)):
+            return None
+    finally:
+        k32.CloseHandle(handle)
+    ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+    return ticks // _TICKS_PER_SEC - _UNIX_EPOCH_SEC
+
+
+def classify_absent(pid: int, start_time: int) -> Absent | None:
+    """这一趟 agent 为什么连不上；`None` = 面包屑与进程对得上，该试着连。
+
+    先看进程再看发现文件：进程没了而 `agent.pipe` 还在，那是上一次加载的残留
+    （`AGENT_GONE`），不是「loader 还没写」—— 两者的处置正好相反（重载 vs 等）。
+    """
+    path = paths.agent_pipe_file(pid, start_time)
+    try:
+        written = bool(path.read_text(encoding="utf-8").strip())
+    except OSError:
+        written = False
+    if process_start_time(pid) != start_time:
+        return Absent(AGENT_GONE if written else PROCESS_MISSING, pid, start_time)
+    if not written:
+        return Absent(PIPE_FILE_MISSING, pid, start_time)
+    return None
+
+
+def _not_started(pid: int, start_time: int, where: str) -> IpcNotStarted:
+    """按 `classify_absent` 的结论造一个带 `absent` 的 `IpcNotStarted`。
+
+    调用方已经读过发现文件且它是缺的/空的，所以 `classify_absent` 的 `None`
+    （「面包屑与进程都对得上」）到这里只可能是 `PIPE_FILE_MISSING`。
+    """
+    absent = classify_absent(pid, start_time)
+    if absent is None:
+        absent = Absent(PIPE_FILE_MISSING, pid, start_time)
+    return IpcNotStarted(f"{where}：{absent.message}", absent)
+
+
 def read_pipe_name(pid: int, start_time: int) -> str:
     """loader 写在 `paths.agent_pipe_file()` 里的管道名。
 
     文件不在 / 是空的 = 那一趟 agent 还没起来（`IpcNotStarted`），不是「管道没了」：
-    前者说明 loader 没跑完，后者说明 agent 进程里已经退出。
+    前者说明 loader 没跑完，后者说明 agent 进程里已经退出 —— `absent.reason` 分得开。
     """
     path = paths.agent_pipe_file(pid, start_time)
     try:
         name = path.read_text(encoding="utf-8").strip()
     except FileNotFoundError as exc:
-        raise IpcNotStarted(f"{path} 不存在：agent 没加载") from exc
+        raise _not_started(pid, start_time, f"{path} 不存在") from exc
     if not name:
-        raise IpcNotStarted(f"{path} 是空的：loader 还没写管道名")
+        raise _not_started(pid, start_time, f"{path} 是空的")
     return name
 
 

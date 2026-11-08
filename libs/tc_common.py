@@ -24,7 +24,13 @@ import pathlib
 import re
 import shutil
 import struct
+import sys
 from dataclasses import dataclass
+
+if not __package__:
+    # `python libs/tc_common.py`（`docs/map.md` 就是这么写的）把 sys.path[0] 设成 libs/，
+    # `from libs import …` 就找不到包了。
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from libs import paths
 

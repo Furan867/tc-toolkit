@@ -52,7 +52,7 @@
 | blob | 编译产物机器码的一维字节串（游戏通过 compile() 拿到、JIT 拷贝执行）。**blob 文件前 8 字节是长度头**（`simplexc/assemble/assemble.hh:7,65`），游戏拷的是 `blob+8` 起的机器码 |
 | **blob 偏移（全文坐标）** | RIP − **代码起点** = blob 文件下标 − 8。全文 sidecar/samples 的 offset 均按此坐标（与既有 `<blob>.stubs` 一致，`simplexc/cli/tcblob.cc:194`） |
 | blob 基址 | 代码起点在目标进程内的加载地址，采样时定位（§4.3） |
-| 元件 | `.si` 源码里一段连续的代码块（注释行引领，如 `work/hook/hook_src_001.si:355-361`），机器码可能被优化搬运，**不假定机器码连续** |
+| 元件 | `.si` 源码里一段连续的代码块（注释行引领，如 `tmp/hook/hook_src_001.si:355-361`），机器码可能被优化搬运，**不假定机器码连续** |
 | 元件主键 | `(type, id)`：id = 注释第一段数字（同一元件「代码段+绑定段」两条注释共享，旧链验证过的合并键）；**同一 sidecar 内 id 必须唯一**（旧链实测 1234 段=617 实例；生成器违反即报错，不静默配对） |
 | 元件行区间规则 | 区间 = **[元件注释行， 下一个元件注释行/顶层注释或块边界)**；末元件止于下一个非元件顶层注释或文件尾；每元件两区间（代码段+绑定段）。防「末元件吞公共代码」的历史坑（虚高 89%，`docs/facts/perf-tooling.md`） |
 | 元件表 | 前端从源文件原文逐注释段产出的行式表（§5.3 有列定义），Provider 按 (type,id) 合并成台账 |
@@ -432,7 +432,7 @@ tc-toolkit/hotspot/
     runs/html/<run>.html        # 集中 HTML 报告（主入口；run 目录保留同份副本）
     baseline.json                # G4 基线（analysis 读写）
     index.html                   # 工作区索引：列全部 run（时间/产物/freq/bucket0 份额）→ 链到各报告
-  <产物库同步>                   # hook 落盘的 .si/.bin 依旧在 work/hook/，工具**只读**
+  <产物库同步>                   # hook 落盘的 .si/.bin 依旧在 tmp/hook/，工具**只读**
 ```
 
 **`config.ini` 键（默认值；W2 冻结；运行时配置不入库，仓库只放 `config.example.ini`）**：
@@ -446,9 +446,9 @@ tc-toolkit/hotspot/
 | `sampler.window_sec` | int | `10` | 窗口默认时长 |
 | `sampler.suspend_probe_rounds` | int | `40` | suspend 锁定仿真线程的粗采轮数 |
 | `etw.session_name` | str | `"hotspot"` | ETW 会话名 |
-| `lock.dir` | str | `work/tmp/locks` | `game.lock` 所在目录 |
+| `lock.dir` | str | `tmp/locks` | `game.lock` 所在目录 |
 | `paths.workspace` | str | `hotspot/workspace` | run 归档根 |
-| `paths.artifacts` | str | `work/hook` | 只读产物库 |
+| `paths.artifacts` | str | `tmp/hook` | 只读产物库 |
 | `freq.command` | str | `python tools/read_freq.py --samples 1` | 外部频率读数命令 |
 | `freq.timeout_sec` | float | `5` | 单次读数超时 |
 
@@ -489,7 +489,7 @@ simplexc_cli --src circuit.si --out c.bin --obj-out c.obj \
 python hotspot/tools/make_sidecar.py --blob c.bin --obj c.obj \
        --elements el.tsv --offsets c.offsets --out c.sidecar.json
 
-# (2) 常驻采样会话（W2）——持 work/tmp/locks/game.lock；识别/定位一次，多窗口复用
+# (2) 常驻采样会话（W2）——持 tmp/locks/game.lock；识别/定位一次，多窗口复用
 hotspot-consumer                        # 进入 REPL（准确参数形状以 W2 落地为准）
 > open c.bin [--pid N] [--interval-ms 1]  # 定位 + 枚举线程并缓存
 > window 10 save                        # 采 10 s 并落 run 目录（samples.tsv+run.ini）
@@ -515,7 +515,7 @@ python hotspot/analysis/report.py --run workspace/runs/<run目录>
 | 步 | 内容 | 检收 |
 |---|---|---|
 | W1 | 调试信息实现（C API）：DIBuilder 基建（module flag 关键：Debug Info Version=3、**Dwarf Version=4 显式置位**）/ DebugLoc 行号 / 元件表 el.tsv（源文件原文解析，每注释段一行；`--elements-out`）/ `--debug-info` flag / 装配器吐 `<blob>.offsets`（`--offsets-out`）/ G1 挂判据 | G1 绿 + 元件表抽查 |
-| W2 | consumer：共享聚合层 / suspend 后端（已落地）/ etw 自写（实时，§4.1）/ 常驻 REPL（open/window/save，含 `open --interval-ms`）+ 外部 freq 命令进 run.ini + 单样本暂停时长实测回填（§4.0） | 编译跑通；解码单测（固定字节→IP/TID）+ 事件注入单测（合成 (IP,TID) 序列喂聚合/分桶函数）；探针确认真实事件；真样本冒烟需持 `work/tmp/locks/game.lock` |
+| W2 | consumer：共享聚合层 / suspend 后端（已落地）/ etw 自写（实时，§4.1）/ 常驻 REPL（open/window/save，含 `open --interval-ms`）+ 外部 freq 命令进 run.ini + 单样本暂停时长实测回填（§4.0） | 编译跑通；解码单测（固定字节→IP/TID）+ 事件注入单测（合成 (IP,TID) 序列喂聚合/分桶函数）；探针确认真实事件；真样本冒烟需持 `tmp/locks/game.lock` |
 | W3 | ours join 脚本（读 obj × el.tsv × `.offsets`，产 lines/segments/stubs/meta；**只读装配器产物**）+ G2 抽查（objdump decodedline 优先） | G2 绿 |
 | W4 | 归因 + report.md / report.html（四表交互页 + 对比页，页面集草案待负责人过目）+ workspace index.html + G3′/G4 + baseline.json | G3′ 重合数由负责人现场定 + 四表人工抽认 |
 

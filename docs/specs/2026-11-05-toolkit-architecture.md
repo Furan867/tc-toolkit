@@ -20,7 +20,7 @@
 **非目标**
 
 - 不改游戏侧行为：转发层照样通过 `compile.dll` 名字被加载，产物语义不变。**例外只有两处**：`rewrite=` 从 `cfg` 行搬到 `impl` 行；`cfg` 事件删除。
-- 不动 `work/` 与 `hotspot/workspace/` 的目录布局；`runs/` 留在热点产品内。
+- `work/` 已于 2026-11-08 拆成 `tmp/`（一次性）与 `data/`（跨会话保留），`hotspot/workspace/` 不动。
 - 不引入 `pip install`、不引入生成式代码。Python 侧只用自己的类型与常量声明契约。
 
 ## 2. 现状（迁移前，已由 §7 解决；保留作背景）
@@ -46,7 +46,7 @@ tc-toolkit/
 │   ├── tc_common.py           # 环境发现：游戏目录 / 版本 / 工具链
 │   ├── winmem.py              # 进程与内存原语
 │   ├── term.py                # 终端输出
-│   ├── paths.py               # work/ 路径的唯一解析点（含 hook.log 的 NEW/LEGACY 与 mtime 规则）
+│   ├── paths.py               # `tmp/` 与 `data/` 路径的唯一解析点（含 hook.log 的候选与顺序）
 │   └── hook_log.py            # hook.log 的读写 + 契约声明（§6.1）
 ├── services/                  # Python 服务：被 ≥2 个产品共用
 │   └── simctl.py              # 仿真控制（热点与主频都要）
@@ -86,7 +86,7 @@ tools/perf_opt/
 
 - 单向：产品 → 服务 → 库。C 侧：`native/forward` 不依赖另两层；`native/compile` 依赖 `forward`；`native/backend` 实现 `compile` 用的后端接口。
 - 产品之间不 import；需要共用就下沉到 `services/`（这是"层数会长出来"的唯一机制）。
-- 跨语言只经文件（`work/`、`hook.log`、`opt.ini`）与进程；Python 不 import C，C 不 import Python。
+- 跨语言只经文件（`tmp/`、`data/`、`hook.log`、`opt.ini`）与进程；Python 不 import C，C 不 import Python。
 
 ### 5.2 C 侧三个接口
 
@@ -172,10 +172,20 @@ typedef struct {
 - 键：`compiler`（ref/ours/ours_with_fallback）、`stdlib`（on/off）、`rewrite`（off/on/short/short_cse）、`toolkit_root`、`ours_timeout_ms`。
 - 单边键的裁决（待批准）：`stdlib` 保留（只影响编译行为，Python 侧从 manifest 列读结果）；`ours_timeout_ms` 保留但补进 `opt.ini.example` 与注释；`toolkit_root` **删除**——Python 全部按仓库相对路径，保留它只会制造“设了它、C 写到别处、Python 静默读旧日志”的陷阱。验证：删后 `grep -rn toolkit_root --include=*.py --include=*.c .` 无输出，且 `python -m unittest libs/test_tc_common.py` 与 `check.py --only hook_offline` 通过。
 
-### 6.3 `work/` 与产物
+### 6.3 产物目录：`tmp/` 与 `data/`
 
-- 布局不动。`work/hook` 的路径解析集中到 `libs/paths.py` 一处（保留 NEW/LEGACY + mtime 选边），`tools/freq/products.py`、`libs/tc_common.py` 改为调用它。
-- 转发层加载时清空 `work/hook` 与 `work/opt` 的规则保留（`native/compile/compile_hook.c`、`:861`）。
+`work/` 已于 2026-11-08 拆成两棵树，分界是**能不能删**：
+
+- `tmp/` —— 当次产物，随时可清：`tmp/hook/`（转发层捕获 `hook_src_NNN.si` / `hook_out_NNN.bin` / `manifest.tsv` 与 `hook.log`）、
+  `tmp/opt/`（改写器工作区 `NNN.raw.bin` / `NNN.opt.bin`）、`tmp/` 根下（`run_*.log`、`hotspot_run/`、`baseline-blobs/`、`compile_out.bin`）。
+- `data/` —— 跨会话保留：`data/hook-corpus/<all|1|error-level|sb>/`（固化下来的捕获语料）、`data/freq/`（主频采样）、`data/symbols/`（符号快照），
+  以及逆向脚本的产物（`data/function_bounds.tsv`、`data/compile_units.txt`、`data/overlay.bin` 等）。
+
+路径解析集中在 `libs/paths.py` 一处：`tmp_dir()` / `hook_dir()` / `opt_dir()` / `hook_corpus_dir()` / `freq_dir()`。
+`hook.log` 的新旧两个候选（`tmp/hook` 优先、`tmp/opt` 兜底）由 `hook_log_candidates()` 给顺序，mtime 选边留在 `libs/hook_log.py`。
+
+转发层加载时清空 `tmp/hook` 与 `tmp/opt` 的规则保留（`native/compile/compile_hook.c`、`native/forward` 的
+`forward_purge_captures()` / `forward_purge_tmp()`）；`data/` 不在清理范围内。
 
 ## 7. 迁移计划（先迁移，后简化）
 
@@ -185,7 +195,7 @@ typedef struct {
 | 2 | `hotspot/run.py` 的 `services/simctl.py` 文件路径调用改为模块调用 `python -m services.simctl`（保留子进程的超时与隔离；不改成 in-process import，理由见 §5.5）；同步 `hotspot/tests/test_run.py` 的 mock 过滤条件 | `python -m unittest hotspot/tests/test_run.py` |
 | 3 | `cfg` 的写点从 `optimize_inplace()` 移到编译出口（`compile()` 内写 `impl` 行处附近），**不改消费者**。对应演练 1a | `python simplexc/tools/check.py --only hook_offline`（离线壳也走这条路径，能覆盖） |
 | 3b | `rewrite=` 并入 `impl` 行，删 `cfg` 事件；改 `tools/freq/products.py`、`report.py`、`cli_watch.py`、`test_freq.py`、`tools/freq/__init__.py` 的文档行。对应演练 1b | 同一批 unittest + `check.py --only hook_offline` |
-| 4 | 建 `tools/decompile/`，搬逆向 8 个：`nim_demangle`、`demangle_dll`、`coff_symbols`、`organize_strings`、`pe_overlay`、`find_sym`、`extract_nim_strings`、`pdata_bounds`（此前认为 `verify_game_contract` 依赖 `pdata_bounds`，实测不成立：它自己解析 `.pdata`，两边只经 `work/function_bounds.tsv` 这个产物文件耦合） | `python -m py_compile tools/decompile/*.py`；有 argparse 的 2 个（`find_sym`、`extract_nim_strings`）跑 `--help`；其余 5 个无 argparse，`--help` 会真跑并落盘，**不跑**，改为人工确认各自的仓库根层级未变 |
+| 4 | 建 `tools/decompile/`，搬逆向 8 个：`nim_demangle`、`demangle_dll`、`coff_symbols`、`organize_strings`、`pe_overlay`、`find_sym`、`extract_nim_strings`、`pdata_bounds`（此前认为 `verify_game_contract` 依赖 `pdata_bounds`，实测不成立：它自己解析 `.pdata`，两边只经 `data/function_bounds.tsv` 这个产物文件耦合） | `python -m py_compile tools/decompile/*.py`；有 argparse 的 2 个（`find_sym`、`extract_nim_strings`）跑 `--help`；其余 5 个无 argparse，`--help` 会真跑并落盘，**不跑**，改为人工确认各自的仓库根层级未变 |
 | 5 | 建 `native/{forward,compile,backend}`；`compile_hook.c` 原样搬进 `compile`；`#include` 改 include 目录；CMake 改两处源路径（`simplexc/CMakeLists.txt`、`:483`）；同步 `simplexc/tools/hook_offline.py`（`HOOK_SRC`）与 `:127`（`BASELINE_SRC` 的 `native/compile/compile_hook.c` 路径） | 游戏**未运行**时：`python tools/perf_opt/cli.py build-deploy`、`python simplexc/tools/check.py --only hook_offline`、`python simplexc/tools/check.py`（全量，确认步 4 的判据没被步 5 破坏） |
 | 6 | 建 `tools/perf_opt/`，把部署/配置/改写入口并进去 | 四个子命令 `build` / `deploy` / `restore` / `status` 的 `--help` 与 `status` 的输出与现状一致；跑对：重跑 `check.py` 全量 |
 | 7 | 简化：抽 `forward.h` / `backend.h` / `processor.h`，拆 `compile_hook.c` 三部分 | 编译通过；§8 的 1b 与 2 成立（1a 已在步 3 完成） |
@@ -212,7 +222,7 @@ typedef struct {
 |---|---|
 | `libs/`、`services/` 位置 | 仓库根，与 `tools/` 平级 |
 | 逆向脚本目录 | `tools/decompile/`（工具属于 `tools/`，见 `tc/AGENTS.md`） |
-| `work/` 与 `hotspot/workspace/` | 不动；`runs/` 留在热点产品内 |
+| `tmp/`、`data/` 与 `hotspot/workspace/` | 前者由 `work/` 拆分而来（2026-11-08）；`hotspot/workspace/` 不动，`runs/` 留在热点产品内 |
 | `tools/freq/` 是否拆包 | 不拆。产品只有 `watch_freq`；`read_freq` 是服务壳；`bench_rewrite` 是实验脚本 |
 | `perf_opt` 定位 | 面向用户的程序：构建 simplexc、部署转发层、读写配置、编译后优化 |
 | 编译后优化 | 保留、默认可组合（`ref + rewrite` 仍支持），但默认 `off` |
@@ -244,7 +254,7 @@ typedef struct {
 - `tools/freq/variants.py`：`REWRITES`、`FALLBACK_REWRITE`、`OPT_SECTION`；`tools/optimize_image.py`：`VALID_MODES`、`resolve_mode`、`rewrite_mode`
 - `tools/freq/products.py`：`ownership()`（从 `impl` 行取 `rewrite=`）与 `done_rounds()`；`report.py`：`_rewrite_cell()`；`cli_watch.py`：`rewrite=` 显示
 - `libs/hook_log.py`：事件表与 `find()`；`libs/tc_common.py`：`latest_hook_product()` 的默认目录
-- `simplexc/tools/verify_game_contract.py`：实测**不**依赖 `tools/decompile/pdata_bounds.py`（自己解析 `.pdata`，两边只经 `work/function_bounds.tsv` 耦合）
+- `simplexc/tools/verify_game_contract.py`：实测**不**依赖 `tools/decompile/pdata_bounds.py`（自己解析 `.pdata`，两边只经 `data/function_bounds.tsv` 耦合）
 
 ## 12. 实施记录（2026-11-06）
 
@@ -263,6 +273,7 @@ typedef struct {
 | 10 | `e26478b` | 改写器进 `perf_opt/optimizer/`，四模式输出与基线逐字节相同 |
 | 11 | `1ab9fb9` | `native/forward/` 静态库，路径由壳注入 |
 | 12 | `c73582a` | `native/backend/`：`compiler_backend` 两份实现，`is_ref` 双分支消失 |
+| 13 | 未提交（2026-11-08） | `work/` → `tmp/` + `data/`：`libs/paths.py` 拆成两棵树（`hook_corpus_dir()` 新增），转发层清空范围改为 `tmp/hook` / `tmp/opt`，逆向脚本产物落 `data/` |
 
 当前布局与 §3 的差异：`native/` 现为 `forward/`（机制）+ `compile/`（服务：`compile_hook.c`、`paths.h`、`processor.h`、`native_internal.h`、`processor_rewrite.c`）+ `backend/`（`backend.h`、`simplexc.c`、`ref.c`）；`tools/perf_opt/` 含 `cli/build/deploy/config/rewrite/format_si` 与 `optimizer/`（`core.py`、`analyze.py`）。
 

@@ -18,10 +18,10 @@
   stdlib/source/无函数信息，表 5 函数热度（分母 = bucket0 全部样本）；覆盖 99.97%
 - 行号绑定来源文件：`el.tsv` 用源文件行、`offsets` 带 `line_offset/sources`、
   `sidecar.lines[].file`；缓存键含 `line_offset`
-- 一键入口 `python hotspot/run.py`：无参取 `work/hook` 最新产物，有参 `--src` /
+- 一键入口 `python hotspot/run.py`：无参取 `tmp/hook` 最新产物，有参 `--src` /
   `--artifact --sidecar`；默认自动启停（只停自己启动的），`--no-sim-control` 关闭；
   sidecar 按 sha 缓存在 `hotspot/workspace/cache/sidecar/`
-- `python hotspot/run.py clean`：清 sidecar 缓存 + `work/tmp/hotspot_run`；`--runs`
+- `python hotspot/run.py clean`：清 sidecar 缓存 + `tmp/hotspot_run`；`--runs`
   清历史 run；`--dry-run` 只列不删
 - 配置：`config.ini` 移出仓库，`config.example.ini` 入库
 
@@ -29,7 +29,7 @@
 
 - **etw 真机可用**：5 s 窗口样本 5851（bucket0 4361 / bucket1 1 / bucket2 1254）；
   按 `ProviderId={ce1dbfb4…} + Opcode 46` 过滤；非 SP 4 个、TID 快照外 8941 个丢弃
-- UAC 仅 etw 触发；提权进程退出前暂停；运行日志 `work/tmp/run_*.log`
+- UAC 仅 etw 触发；提权进程退出前暂停；运行日志 `tmp/run_*.log`
 - **suspend 节拍修复**：10 s / 1 ms 采到 10000；暂停平均 17 µs / 最大 304 µs /
   合计 1.8%（主频不跌）
 - 已知：窗口统计与 `samples.tsv` 分桶和差 235（未分类内核 IP）；计数跨窗口累计未归零

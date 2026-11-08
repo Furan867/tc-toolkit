@@ -26,7 +26,7 @@
   `#!python3`；`build_component_map` 会打印每次编译耗时，十几秒就是选错解释器了（该工具已删，`2026-11-06`）。
 - 别拿空程序/桩程序去替代真实电路的产物 —— 游戏下一次编译请求会 **abort 整个进程**（先
   `send_command(3)+joinThreads` 再 `compile()`，半途的仿真协议会让游戏自己 fatal），而且**不留 WER、不留
-  dump**，查不到现场；连 `work/hook/hook_src_NNN.si` 都不会新增（死在 `compile()` 之前）。
+  dump**，查不到现场；连 `tmp/hook/hook_src_NNN.si` 都不会新增（死在 `compile()` 之前）。
   进游戏验证自研产物必须拿「真能跑完仿真协议」的程序，见 `docs/facts.md` 同名条目。
 - 别带着 `compiler = ours` 启动游戏 —— 启动会编译地图电路，拿到什么都不同的程序后地图构建不出来，
   表现为「游戏起不来」（不是崩，是卡）。要验证就先用 `reference` 起来再热切。
@@ -66,7 +66,7 @@
   游戏内验证必须「同一次会话内：抓源码 → 生成产物 → 部署」。
 - 别把「部署」当成单独一步、拿上一次会话生成的产物去装 —— 2026-10-17 16:50 就这么让游戏崩了：
   产物里嵌的是进程 A 的地址，游戏 16:47 崩过并重启（进程 B），写未映射地址 → `0xc0000005`、
-  WER `Faulting module: unknown`。部署前必须用**最新**的 `work/hook/hook_src_NNN.si` 现取地址重编，
+  WER `Faulting module: unknown`。部署前必须用**最新**的 `tmp/hook/hook_src_NNN.si` 现取地址重编，
   并校验产物里的地址 == 该源码的 `Ptr` 值（同一次部署里做完，别跨消息）。
 - 别在没有前端的情况下为「验证收益」反复手写 C 等价物 —— 成本随电路复杂度爆炸，而且工作量小的电路
   （单与门、计数器）的比值会被协议轮询与 `Sleep` 粒度淹没，量不出东西。M1.5 就是因此于 2026-10-17 终止：
@@ -75,9 +75,9 @@
   实测 008 是 `get_component_count() = 0`、`mode_refresh()` 空、`Input {}`/`Output {}` 的空电路
   （退出游戏时编的），每 tick 只 `cycle += 1`。拿到捕获先看 `get_component_count()` 与 `mode_refresh()` 再动手。
 - 别把 `tools/try_compile_dll.py` 的输出接到 `| head` 这类会提前退出的管道 —— 进程可能在刷新
-  `work/compile_out.bin` 之前就被杀，你拿到的是上一次/别人的产物（实测：9119 字节，头部 `0x239F`
+  `tmp/compile_out.bin` 之前就被杀，你拿到的是上一次/别人的产物（实测：9119 字节，头部 `0x239F`
   正好是**别人**的 out_len），表现为产物一跑就 `thread_exit`，看着像语义问题。
-- `work/compile_out.bin` 是**共享路径**，多个任务同时编译会互相覆盖。判据必须「编译完先核对
+- `tmp/compile_out.bin` 是**共享路径**，多个任务同时编译会互相覆盖。判据必须「编译完先核对
   `out[0] == 文件大小`，再 `cp` 到自己的名字」，然后只认自己那份。
 - 别在 `.si` 片段里用**含大写字母的变量名** —— 参考前端会拒（`a_C`/`aC`/`aS` 都报
   `let declarations use '='.`）；类型名（`S32`/`U32`）照旧大写，变量名必须全小写。
@@ -123,7 +123,7 @@
   「反例」正是 patch 自己造的，且修对了对覆盖率**零收益**。
 - 别拿默认参数跑 `simplexc/tools/m5/coverage.py` 的子集验证 —— `--report` 默认就指向仓库里的
   `docs/notes/2026-10-18-m5-coverage.md`，一次 `--ids 100,…` 就把 **98 份的全量报告覆盖成 17 份子集**
-  （实测：154 行差异）。子集跑必须显式 `--report work/tmp/…`（`--tsv`/`--summary-json` 同理）。
+  （实测：154 行差异）。子集跑必须显式 `--report tmp/…`（`--tsv`/`--summary-json` 同理）。
 - 别让子 agent 在代码或回答里**手写大段期望值字面量**（dump golden、期望输出、长基准文本）——
   生成这类长文本时被 provider 的 content_filter 掐断过两次，且每次都是「文件已落盘、未接线、未验证」
   的半成品。期望值一律用**重定向从程序输出生成**（给程序加 `--dump-only` 之类的开关，

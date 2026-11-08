@@ -30,10 +30,10 @@
 | 读游戏内存 | `winmem.py`；偏移与读法**各写一份**：`read_freq.py:33-43`、`watch_freq.py:66-70,355-369` | ✅ |
 | 采样循环 | **三份互不相同**：`read_freq.py:45-89`（独立轮询、无分段）；`watch_freq.py:385-565`（按游戏时间戳相位对齐 + 分段 + 重启重连）；`bench_rewrite.py:167-185`（固定 `sleep(1.0)` + 丢开头 1 个） | ✅ |
 | 配置写入 | `bench_rewrite.py:81-107`（写 `opt.ini`，原子替换）；转发层读它：`compile_hook.c:340`；合法值唯一处：`perf_opt/optimizer/core.py:575-597` | ✅ |
-| 权威记录 | `hook_log.py`（`work/opt/hook.log`，C 侧 `compile_hook.c:296` 同契约）；消费：`watch_freq.py:249-286` | ✅ |
+| 权威记录 | `hook_log.py`（`tmp/opt/hook.log`，C 侧 `compile_hook.c:296` 同契约）；消费：`watch_freq.py:249-286` | ✅ |
 | 产物身份 | `watch_freq.py:199-248` 与 `bench_rewrite.py:109-117` **两份语义不同的 `latest_product`**；`bench_rewrite.py:133-165` 的 `wait_new_product`（编号+mtime+hook.log 三判据） | ✅ |
 | 聚合 | `watch_freq.py:287-354` 取**最大非停机段的中位数**；`bench_rewrite.py:259-307` 用**均值** + 相对**第一个模式**的百分比 | ✅ |
-| 输出 | `Sink`（`watch_freq.py:116-137`）→ `work/freq/freq_log.tsv` + `freq_summary.txt`；`bench_rewrite.py:394-405` → `work/freq/bench_<ts>.tsv` | ✅ |
+| 输出 | `Sink`（`watch_freq.py:116-137`）→ `data/freq/freq_log.tsv` + `freq_summary.txt`；`bench_rewrite.py:394-405` → `data/freq/bench_<ts>.tsv` | ✅ |
 | 驱动游戏 | `simctl.py`（`run`=F6 切换、`stop`=F4、`recompile`=Ctrl+Z/Shift+Z 交替 + 净消耗记账、抢前台校验）；编排 `bench_rewrite.py:187-258` | ✅ |
 
 缺陷：
@@ -87,7 +87,7 @@ tools/freq/                 # 包（位置与命名已确认）
 - **必须新增 per-call「实际用了哪个实现」行**（已确认；`impl` 词表与 manifest 列的定义在
   `2026-10-15-simplexc-interfaces.md` §5，那边是唯一一处）：回退是 per-call 的，只记 `cfg` 会重演
   "标注 vs 实际"错位（`compile_hook.c:337` 记的 `short_cse` 被静默改写成 `on` 那次就是同类问题）。
-- **`hook.log` 移到 `work/hook/`**（已确认，名字更符合直觉）：
+- **`hook.log` 移到 `tmp/hook/`**（已确认，名字更符合直觉）：
   - C 侧 `compile_hook.c:299`（`sprintf(path, "%s%chook.log", OPT_DIR, SEP)`）与 `:297` 的 `CreateDirectoryA`；
   - Python 侧 `libs/hook_log.py` 的 `PATH`；
   - 文档：`docs/map.md:18`、`docs/facts.md`、`compile_hook.c` 头部注释、`hook_log.py` docstring。
@@ -106,7 +106,7 @@ tools/freq/                 # 包（位置与命名已确认）
 
 ## 5. 迁移路径
 
-1. **抽库，零行为变化**：两个 CLI 的输出与旧实现逐字符对齐；**先把三份基线快照到 `work/tmp/baseline/`**
+1. **抽库，零行为变化**：两个 CLI 的输出与旧实现逐字符对齐；**先把三份基线快照到 `tmp/baseline/`**
    （`freq_summary.txt` 每次覆盖写、`bench_*.tsv` 每轮新建、`freq_log.tsv` 追加），再用它们做回归判据。
 2. **统一采样口径**：median + 丢首个 + 相位对齐 + 停机/低压判据；bench 改用统一 `sampler`。
 3. **泛化变体轴**：`compiler` 维度先默认关，等转发层支持切换实现。
@@ -133,7 +133,7 @@ tools/freq/                 # 包（位置与命名已确认）
 | 1 | 包名与位置：`tools/freq/` |
 | 2 | `read_freq.py` 保留，但降级为薄 CLI（偏移读取并入 `probe`） |
 | 3 | 统一用 `median`（bench 的历史数字口径会变；旧数字本来也不能跨模式比较） |
-| 4 | `hook.log` 新增 per-call「实际实现」行；同时把 `hook.log` 从 `work/opt/` 移到 `work/hook/` |
+| 4 | `hook.log` 新增 per-call「实际实现」行；同时把 `hook.log` 从 `tmp/opt/` 移到 `tmp/hook/` |
 | 5 | TSV 增列 `compiler` / `impl`，向后兼容 |
 
 ---
@@ -155,7 +155,7 @@ tools/freq/                 # 包（位置与命名已确认）
 |---|---|
 | bench 依赖 watch_freq | `tools/bench_rewrite.py:62` |
 | median vs mean 口径不一致 | `watch_freq.py:148,446` vs `bench_rewrite.py:248,262,291,394` |
-| `hook.log` 现有行类型 | `cut -f3 work/opt/hook.log \| sort \| uniq -c` → `cfg/entry/opt/writeback` |
+| `hook.log` 现有行类型 | `cut -f3 tmp/opt/hook.log \| sort \| uniq -c` → `cfg/entry/opt/writeback` |
 | 日志契约（两个写入者） | `libs/hook_log.py` docstring + `compile_hook.c:296` |
 | 权威配置来源只认 `hook.log` | `docs/facts/forwarding.md` §「产物 rewrite 模式的权威来源」 |
 | 采样判据四条 | `docs/facts/perf-tooling.md` §「采样判据四条」 |

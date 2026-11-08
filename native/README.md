@@ -10,7 +10,7 @@ C 侧代码。**三个子目录，依赖方向单向**：
 
 **规则**（违反就是分层破了）：
 
-- `forward/` 里不许出现 `compile` / `simplexc` / `opt.ini` / `work/` —— 路径与配置全由壳经 `forward_init` 注入。
+- `forward/` 里不许出现 `compile` / `simplexc` / `opt.ini` / `tmp/` / `data/` —— 路径与配置全由壳经 `forward_init` 注入。
 - `simplexc_core.h` 只许被 `backend/simplexc.c` include。
 - 一个 dll 只有一个 `DllMain`，它在 `compile/`。
 - 构建定义在 `simplexc/CMakeLists.txt`（要链 C++ 核心与 LLVM-C）；`native_forward` 是 `STATIC`，将来每个转发壳各链一份。

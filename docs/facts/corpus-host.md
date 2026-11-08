@@ -12,16 +12,16 @@
 （实测：同一进程内 NAND 关卡与元件工坊的源码都是 `2270676779008` 段；12:24 那次会话的捕获是 `2416573349888` 段）。
 → 含地址的产物（我们的 blob、参考产物）**只在生成它的那个进程里有效**；游戏内验证必须（违反这条的实测后果见下一条）
 「同一次会话内：抓源码 → 生成产物 → 部署」。宿主不受影响（它自己按源码里的地址 VirtualAlloc 假内存）。
-验证：`grep -m1 "var commands" work/hook/hook_src_{003,005,040}.si` vs `simplexc/corpus/src/006.si`
+验证：`grep -m1 "var commands" tmp/hook/hook_src_{003,005,040}.si` vs `simplexc/corpus/src/006.si`
 最后验证：2026-10-17
 
 ### clang -O2 来源的产物在游戏进程里跑到过协议主函数（M1 缺口已闭合）
 2026-10-17 16:49:53（`manifest.tsv` seq 007）：`impl=ours`、`out_len=0x0B54`（2900 B 标记版）、`r2=0x7A0`；
-壳记 `impl=ours mode=ours result=ok guard=veh`；产物自己写的 `work/tmp/equiv/equiv_cc_and.log` 出现两行
+壳记 `impl=ours mode=ours result=ok guard=veh`；产物自己写的 `tmp/equiv/equiv_cc_and.log` 出现两行
 `equiv_cc_and tc_main, sim_state=2270726717440`（= `0x210B1DC0000`，与该会话 `addrs.h` 里 `A_SIM_STATE` 逐字相同）。
 → 手写的 LLVM 产物确实被游戏 JIT 执行了，并跑进了协议主函数。标记走的是 kernel32 跳板（与游戏内存无关），
 所以它能在「后面写游戏内存时崩掉」的情况下依然留下证据。
-验证：`awk -F'\t' '$1=="007"' work/hook/manifest.tsv`；`grep 007 work/hook/hook.log（迁移前的记录在 work/opt/hook.log）`；`cat work/tmp/equiv/equiv_cc_and.log`
+验证：`awk -F'\t' '$1=="007"' tmp/hook/manifest.tsv`；`grep 007 tmp/hook/hook.log`（2026-10-18 之前的记录在旧布局的 `opt/hook.log`）；`cat tmp/equiv/equiv_cc_and.log`
 最后验证：2026-10-17
 
 ### 跨游戏进程复用含地址的产物 = 写未映射地址，崩在 JIT 代码里
@@ -41,14 +41,14 @@
 （6/6 个样本全成功）→ 差分宿主可以「按源码里出现的绝对地址造假内存」，不必先把产物里的地址重写。
 注意：`VirtualAlloc` 会把请求地址向下取整到页边界（`0x232a3220800` → `0x232a3220000`），
 拿返回值当实际基址。
-验证：`python -c` 对 `work/hook/all/hook_src_001.si` 里的 `Ptr <digits>` 逐个 VirtualAlloc
+验证：`python -c` 对 `data/hook-corpus/all/hook_src_001.si` 里的 `Ptr <digits>` 逐个 VirtualAlloc
 最后验证：2026-10-16
 
 ### 宿主对「地址表外且已提交」的 movabs 硬错误
 判据 = 值不在地址表内、且 `VirtualQuery` 的 `Protect != 0` —— **不是**「返回非空」（`MEM_RESERVE`-only 也非空但 `Protect=0`）。
 命中就打印偏移/值/映射区间并非 0 退出；检查要在宿主摆假内存**之前**跑（否则自己摆的内存会造假阳性）。
 每份参考产物本来有 4 处**未映射**的大整数常量（`0x2540be400`、`0x19db1ded53e8000`），它们只统计不报错。
-验证：`work/tmp/iface/005_fixed.bin`（一处 movabs 改成 `0x7FFE0000`）→ rc=2 并打印；原版 005 照常跑
+验证：`tmp/iface/005_fixed.bin`（一处 movabs 改成 `0x7FFE0000`）→ rc=2 并打印；原版 005 照常跑
 最后验证：2026-10-17
 
 ### 我们自己的产物靠 `<blob>.stubs` sidecar 才跑得起来
@@ -174,7 +174,7 @@ Python 产物 `.text`=0xE1E9(57833)/COFF 59047，C++ 产物 `.text`=0x6393(25491
 而 clang `-O2` 编同一份 IR 得 0x6393、clang `-O0` 编**已优化**的 IR 得 0xE1E9 —— 三路互证。
 含义：M3/M4 的所有 Python 产物（58612 B、游戏内 24.83 MHz）都是 **-O0 代码生成**的成绩；
 「C++ 产物小 2.2 倍」不是写法差异，是这一处枚举值。
-验证：`python work/tmp/check_py_o2ir.py`（落盘优化后 IR + clang 两种 -O 对照）；`docs/notes/2026-10-18-m45-cli.md`
+验证：`python tmp/check_py_o2ir.py`（落盘优化后 IR + clang 两种 -O 对照）；`docs/notes/2026-10-18-m45-cli.md`
 最后验证：2026-10-18
 
 ### M4.5：C++ 前端 + lowering 已能独立产出等价 blob
@@ -193,7 +193,7 @@ frontend → `ModuleAst` → `lower::Program` → `assemble()` → blob，不经
 `{U1 1}` → `1`；`{Str "hi"}` → `hi`；多段插值按出现顺序拼接；`"ab"+"cd"` → len 4 的 `abcd`。
 **extern 序列为空**（不调运行时）、结果指针落在调用方线程栈上、长度显式 → **不需要 NUL 终止**。
 验证：`docs/notes/2026-10-18-m5-gap-diagnosis.md` 的命令与页快照读数
-渲染规则（2026-10-18 逐类型实测，探针 `work/tmp/m5interp/probe.py`）：
+渲染规则（2026-10-18 逐类型实测，探针 `tmp/m5interp/probe.py`）：
 `Int`/`S*` 按**声明位宽符号扩展**后取有符号十进制（`{S64 min}` 也对）；`U*` 无符号十进制（窄无符号不做符号扩展）；
 **`Bool` 渲染 `true`/`false`，而 `U1` 渲染 `1`/`0`** —— 同一台机器上两种渲染；`Str` 原样；`Ptr` 是地址的无符号十进制；
 运行期值同样按**声明类型**渲染。`+` 拼接 = 长度相加 + 逐字节。

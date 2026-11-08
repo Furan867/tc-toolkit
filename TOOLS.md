@@ -15,7 +15,7 @@
 
 | 工具 | 作用 | 状态 |
 |---|---|---|
-| `native/compile/compile_hook.c` → `simplexc/build/compile_hook.dll` | **转发层**：劫持 `compile()`，拿源码与产物，并记 `work/hook/manifest.tsv`（flags / Result 5 字段 / sha256） | ✅ |
+| `native/compile/compile_hook.c` → `simplexc/build/compile_hook.dll` | **转发层**：劫持 `compile()`，拿源码与产物，并记 `tmp/hook/manifest.tsv`（flags / Result 5 字段 / sha256） | ✅ |
 | `perf_opt/rewrite.py`（本体 `perf_opt/optimizer/core.py`） | 机器码改写器：四态 + 两条规则 + 锚点协议 | ✅ |
 | `check_shift_equiv.py` | 把改写前后的字节真跑一遍，验证语义等价 | ✅ |
 | `try_compile_dll.py` | 离线加载 `compile.dll` 调 `compile()` | ✅ ⚠️ 须从游戏目录运行 |
@@ -51,15 +51,16 @@
 ## 目录约定
 
 ```
-work/hook/     捕获的源码(.si) 与产物(.bin)   ← 同号即一对；manifest.tsv 为每次调用的结构化记录
-work/opt/      转发层工作区：NNN.raw.bin / NNN.opt.bin / hook.log（唯一记录型日志）+ opt_stderr.log
-work/freq/     主频采样：freq_log.tsv（事件）与 freq_summary.txt（给人读）
-work/symbols/  旧产物（工具已删，不再生成）   work/maps/  旧热点管道产物（不再生成）
-work/reports/  历史报告                      work/tmp/   一次性中间产物
+tmp/hook/      捕获的源码(.si) 与产物(.bin)   ← 同号即一对；manifest.tsv 为每次调用的结构化记录
+tmp/opt/       转发层工作区：NNN.raw.bin / NNN.opt.bin / hook.log（唯一记录型日志）+ opt_stderr.log
+tmp/           其余一次性中间产物（run 日志、判据中间物）
+data/hook-corpus/  捕获的语料（all/ 等），跨会话保留
+data/freq/     主频采样：freq_log.tsv（事件）与 freq_summary.txt（给人读）
+data/symbols/  符号表（手工 nm 输出）
 simplexc/build/   编译产物：compile_hook.dll / simplexc_cli.exe / objs/ / shell/ / cmake/
 ```
 
-清空语义见 [`facts/forwarding.md`](facts/forwarding.md)。**取主频数只读 `work/freq/freq_summary.txt`**。
+清空语义见 [`facts/forwarding.md`](facts/forwarding.md)。**取主频数只读 `data/freq/freq_summary.txt`**。
 
 ## 技术债
 

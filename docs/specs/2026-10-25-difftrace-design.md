@@ -20,7 +20,7 @@
 而同期一次 `run` 跑到 target=100 只花 0.2 s——**执行本身几乎不占时间**（1 tick ≈ 1000 条指令）。
 1000 tick 因此要 13 分钟，其中 99% 是宿主的观测开销。
 
-Unicorn 实测（`work/tmp/unicorn_sdk/bench.cc`，x86-64，`UC_HOOK_MEM_WRITE` C 回调）：
+Unicorn 实测（`tmp/unicorn_sdk/bench.cc`，x86-64，`UC_HOOK_MEM_WRITE` C 回调）：
 **36.4 M store/s = 27 ns/store**。按 1 tick ~200 次写估算，1000 tick 约 7 ms。
 
 ## 2. 判据
@@ -199,9 +199,9 @@ tick 级快照、段哈希、页扫描、VEH、真实线程模型、`--dump-page
 
 ## 9. 依赖
 
-- Unicorn 2.1.4（`work/tmp/unicorn_sdk/`，来自 PyPI wheel 的 C SDK：
+- Unicorn 2.1.4（`tmp/unicorn_sdk/`，来自 PyPI wheel 的 C SDK：
   `unicorn/include/unicorn/*.h`、`unicorn/lib/unicorn.dll`、`libunicorn.a` 由 `gendef`+`dlltool` 生成）。
   **不进 git**（16 MB 二进制）。
-- 参考样例：`work/tmp/unicorn_sdk/bench.cc`（已编译验证 x86-64 + 写 hook 可用）。
+- 参考样例：`tmp/unicorn_sdk/bench.cc`（已编译验证 x86-64 + 写 hook 可用）。
 - 编译：`g++ -O2 -std=c++17 -I <sdk>/unicorn/include ... -L <sdk>/unicorn/lib -lunicorn`，
   运行前 `unicorn.dll` 要在 exe 旁。

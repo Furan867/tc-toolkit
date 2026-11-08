@@ -14,13 +14,13 @@
 - 把 031 里 31 个从未被调用的 `def` 整段删掉再编，参考产物 35000 B → 35000 B，`cmp -l` 只差 **4 字节**。
 - `def unused() None { let x = ) }` + 一个正常根 → 参考**编过**（8604 B、无错误）；我们同样不报。
   所以「静默丢弃不可达 def」是参考既有行为；设计文档 §3.4 要消除的静默降级是我们自己的目标，不是偏差。
-验证：`work/tmp/rc031/refc.py`（原始 `compile_real.dll` 离线编）+ `probe3_badsyntax.si` / `ref_031_nodefs.bin`
+验证：`tmp/rc031/refc.py`（原始 `compile_real.dll` 离线编）+ `probe3_badsyntax.si` / `ref_031_nodefs.bin`
 最后验证：2026-10-26
 
 ### 同名 def 压过内建
 `def max(a: Int, b: Int) Int { return 999 }` + 根里 `max(1, 2)` → 参考产物里是 `mov $0x3e7`（999），
 即**用户 def 优先**；我们一致。构造这种探针时形参类型必须与实参匹配，否则选内建是正确行为（踩过一次）。
-验证：`work/tmp/rc031/refc.py probe4_shadow.si` + `objdump -D -b binary -m i386:x86-64`
+验证：`tmp/rc031/refc.py probe4_shadow.si` + `objdump -D -b binary -m i386:x86-64`
 最后验证：2026-10-26
 
 ### 裸顶层语句：接受
@@ -28,7 +28,7 @@
 98 份语料里没有这种形态 —— 顶层行首 token 只有 `def` / `}` / `var` / `type` / `const` / `run_sim:`，
 根的形态固定为 `run_sim: while true { … }`。所以不进 bugs（不是语料缺口），但**是我们的形态差异**。
 验证：语料普查 `cd simplexc/corpus/src && grep -h '^[^[:space:]]' *.si | sed 's/[[:space:]].*//' | sort | uniq -c`；
-      参考侧 `work/tmp/rc031/probe1_badsyntax.si`（8599 B）
+      参考侧 `tmp/rc031/probe1_badsyntax.si`（8599 B）
 最后验证：2026-10-26
 
 ### 容忍 `return <expr>)` 里多余的右括号（我们比它严）
@@ -44,7 +44,7 @@
 - `random(128)` 选 `random(max: Int)`，**不**选泛型 `random(type: @Type)` —— 即使后者在声明序上靠前。
 - 与「人工 `binary +` 多版本时后声明者胜」**不是同一条规则**：那条讲**同签名的人工单元**互相覆盖；
   这条讲**具体类型 / 泛型 / 内建**三类候选之间按具体度比。混成一谈会做错。
-验证：`work/tmp/res-type/report.md`（m7/m7b，98/98 都有参考产物）
+验证：`tmp/res-type/report.md`（m7/m7b，98/98 都有参考产物）
 最后验证：2026-10-25
 
 ### `asm` 块**不是原样内联**：参考会把块重新汇编
@@ -54,7 +54,7 @@
 **助记符是白名单**（`nop` 被拒：`Unsupported instruction nop.`）；活路径只用得上 7 条：
 `mov` / `idiv` / `shl` / `or` / `rdtsc` / `rep movsb` / `rep stosb`，无内存操作数、无标签、无 `define`。
 `asm aarch64 { … }` 这类**非目标架构的块整块丢弃且不验证内容**（塞垃圾也照样编过，产物与没有该块相同）。
-验证：`docs/notes/2026-10-25-stdlib-survey.md`（探针在 `work/tmp/res-asm/`；编码器见 `codegen/asm_x64.*`）
+验证：`docs/notes/2026-10-25-stdlib-survey.md`（探针在 `tmp/res-asm/`；编码器见 `codegen/asm_x64.*`）
 最后验证：2026-10-25
 
 ### def 是**非重入**的：同一个 def 的多次调用共用同一块结果缓冲
@@ -63,7 +63,7 @@
 但不是「实参被覆盖」：两个**不同** def 不串（`[Ab|Cd]`），返回字面量/`Int` 的调用不串（`idn(5)+idn(9)` → `[5|9]`）；
 也不在模板里：`let a=rep(1,1); let b=rep(2,8); set_text(a,…)` 里 a 读出 24B 的 `rep(2,8)`。
 我们照此模拟（`template_expr` 把同名 Str 段换成最后一段的 SSA 指针，不重复调用）。
-验证：`docs/notes/2026-10-18-uibuffer.md`（19 例探针 `work/tmp/uibuf/probe_ui.py`）
+验证：`docs/notes/2026-10-18-uibuffer.md`（19 例探针 `tmp/uibuf/probe_ui.py`）
 最后验证：2026-10-18
 
 ## 产物体量与编码
@@ -73,7 +73,7 @@
 - 031：我们 3404 B、参考 35000 B，但**函数集合相同**。同一段 `mode_refresh`（282 次 `store()`）：
   参考占 22351 B（清空该体 35000 → 12649），我们占 1296 B（3404 → 2108）。
 - ⇒ 小片段比体积是无效判据（`pitfalls.md` 同名条目）。
-验证：`work/tmp/rc031/ref_empty.bin` / `ref_031.bin` / `ref_031_mr_empty.bin` / `A.bin` / `MR.bin`
+验证：`tmp/rc031/ref_empty.bin` / `ref_031.bin` / `ref_031_mr_empty.bin` / `A.bin` / `MR.bin`
 最后验证：2026-10-26
 
 ## 产物布局与绑定
@@ -127,8 +127,8 @@
 
 ⇒ 「这三个名字在 kernel32 / ucrtbase / msvcrt 的**导出表**里都查不到」不等于「缺功能」：
 它们本来就是 DLL 内部的转发层，查导出表当然查不到。
-验证：探针与原始输出在 `work/tmp/k32probe/`（临时目录）；方法就是本节的「`imm64` 减加载基址」；
-`ctypes` 查导出表那版见 `work/tmp/res-k32/report.md`
+验证：探针与原始输出在 `tmp/k32probe/`（临时目录）；方法就是本节的「`imm64` 减加载基址」；
+`ctypes` 查导出表那版见 `tmp/res-k32/report.md`
 最后验证：2026-10-25
 
 ### extern 调用：5 个参数被静默错译；声明里的 DLL 名既不校验也不烘焙
@@ -137,7 +137,7 @@
 - **5 个参数的调用被静默错译**：第 5 个参数进 `edx`，没有栈传参。
   ⚠️ 判据提醒：我们若按 Win64 ABI 正确地走栈传参，产物行为会与参考**不同** —— 这里「正确」反而是差异。
 - `shadow_space` 改 `sub rsp,0x70` → `0x48`；`save_restore` 改 `movabs` 的目标寄存器。
-验证：`docs/notes/2026-10-25-stdlib-survey.md` §kernel32（探针 `work/tmp/res-k32/`）
+验证：`docs/notes/2026-10-25-stdlib-survey.md` §kernel32（探针 `tmp/res-k32/`）
 最后验证：2026-10-25
 
 ## 运行期不可复现（产物侧）
@@ -154,5 +154,5 @@
   未查清前只记为差异。
   细节、复现命令与关卡定名依据见 `../bugs/2026-10-26-084-ref-uninit-stack-seed.md`
   与 `../bugs/2026-10-25-random-stream-offset.md`。
-验证：`build/difftrace.exe diff --state … --src … --tick-mark 0x232A7010000`（084）；`work/tmp/rc096/repro.sh`（096/098）
+验证：`build/difftrace.exe diff --state … --src … --tick-mark 0x232A7010000`（084）；`tmp/rc096/repro.sh`（096/098）
 最后验证：2026-10-26

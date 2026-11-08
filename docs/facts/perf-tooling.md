@@ -24,7 +24,7 @@
 
 ### 建映射不再污染捕获目录
 `try_compile_dll.load_dll()` 默认 `prefer_real=True`，优先加载 `compile_real.dll` 而非转发层，
-不会往 `work/hook/` 写新捕获；只有显式 `--hook` 时才走转发层。
+不会往 `tmp/hook/` 写新捕获；只有显式 `--hook` 时才走转发层。
 验证：静态核对（`tools/try_compile_dll.py:39,53`）
 最后验证：2026-10-11
 
@@ -79,7 +79,7 @@
 最后验证：2026-10-11
 
 ### 日志的语义与格式
-`work/hook/hook.log` 是**唯一**的记录型日志（2026-10-18 从 `work/opt/` 迁来），转发层与改写子进程共写、追加写；
+`tmp/hook/hook.log` 是**唯一**的记录型日志（2026-10-18 从旧布局的 `opt/` 迁来），转发层与改写子进程共写、追加写；
 Python 侧取路径走 `libs/hook_log.py` 的 `resolve()`：两文件只存在一个就用它、都在取 mtime 更新的、
 都不存在则新路径，且 **`append()` 写到刚刚 `read()` 到的那个文件**（窗口期不分裂 `cfg`/`opt`）；
 每行 `时间 \t 编号 \t 事件 \t key=value…`（事件表与键表见 `libs/hook_log.py`，
@@ -129,10 +129,10 @@ C 侧实现是 `compile_hook.c` 的 `hook_log()`）。`cfg` 行 = 配置了什�
 
 ### 契约重验脚本（Steam 更新后先跑它）
 `python simplexc/tools/verify_game_contract.py`：按**符号名**定位（自己解析 PE 的导出表/COFF 符号/`.pdata` 取函数边界，
-不复用 `work/symbols/*` 快照），断言 A–E：`compile` 导出 + 全 exe 唯一调用点 + `flags` 置 0 / `jit` 内 memcpy(`ptr+8`) 与尾跳 /
+不复用 `data/symbols/*` 快照），断言 A–E：`compile` 导出 + 全 exe 唯一调用点 + `flags` 置 0 / `jit` 内 memcpy(`ptr+8`) 与尾跳 /
 `handle_request_compile_and_run` 内 `out[3]` 的 test+jne 失败分支（跳过 `send_command`/`createThread`）/ `eqdestroy` 的
 `testb $0x40,0x7(p)` + `rawDealloc` bit62 门控 / 产物头除 bit62 外不被读。
 退出码：无 FAIL=0、有 FAIL=1、跑不起来=2。E 是**否定性命题**，静态判定不了 → 恒 `UNKNOWN`（真判定要动态实验）。
 实测当前 buildid 25294874：A–D PASS、E UNKNOWN。
-验证：跑该脚本看每条断言的定位方式与反汇编证据；变异自检 `work/tmp/negtest/make_mutants.py`
+验证：跑该脚本看每条断言的定位方式与反汇编证据；变异自检 `tmp/negtest/make_mutants.py`
 最后验证：2026-10-17

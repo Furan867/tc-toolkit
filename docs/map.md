@@ -16,7 +16,7 @@
 **分层与依赖规则见各目录的 `README.md`**：`libs/`、`services/`、`native/`、`tools/`、`tools/perf_opt/`、`tools/decompile/`。根 `docs/map.md` 只回答“东西在哪”。
 
 ```text
-libs/         被所有层依赖的 Python 库（环境发现 / 内存原语 / 终端 / hook.log / work 路径）
+libs/         被所有层依赖的 Python 库（环境发现 / 内存原语 / 终端 / hook.log / tmp 与 data 路径）
 services/     被 ≥2 个产品共用的 Python 能力（simctl）
 native/       C 侧：forward/（机制）+ compile/（服务）+ backend/（编译器实现）
 tools/        用户敲的命令；实现去 libs/ 与 services/
@@ -32,16 +32,20 @@ simplexc/     自研编译器（**接口权威 = docs/specs/2026-10-15-simplexc-
   dossier/   语义档案：访存宽度、div 符号、UL 各档（加载存储 / 窄化 / 提升截断 / 移位除法）、M3 构造表
   work/      本机中间产物（不进 git）
   build/     编译产物：compile_hook.dll / simplexc_cli.exe / objs/ / shell/ / cmake/（不进 git）
-work/hook/    转发层捕获：hook_src_NNN.si ↔ hook_out_NNN.bin（同号即一对）
-work/opt/     转发层工作区：NNN.raw.bin / NNN.opt.bin / hook.log / opt_stderr.log
-work/freq/    主频采样输出：freq_log.tsv（事件）与 freq_summary.txt（给人读）
-work/symbols/ 符号表（旧工具产物，不再生成）        work/maps/   组件映射表（旧热点管道产物，不再生成）
-work/reports/ 分析报告（历史）      work/tmp/    一次性中间产物
+tmp/          一次性中间产物，可随时删
+  hook/         转发层捕获：hook_src_NNN.si ↔ hook_out_NNN.bin（同号即一对）+ manifest.tsv + hook.log
+  opt/          转发层工作区：NNN.raw.bin / NNN.opt.bin / opt_stderr.log
+data/         跨会话保留，别当临时目录清
+  hook-corpus/  捕获的语料（all/ 等子目录），classify_abs_addrs / recompile_corpus 读它
+  freq/         主频采样：freq_log.tsv（事件）与 freq_summary.txt（给人读）
+  symbols/      符号表（手工 nm 输出，find_sym 读）
 recovered/    反编译产物（不进 git，可由 tools/decompile/ 重新生成）
 ```
 
-`work/hook/` 与 `work/opt/` 在**转发层加载时**清空（`native/compile/compile_hook.c` 的 `purge_captures` / `purge_workdir`）；
-`work/freq/` 跨会话保留。
+`tmp/hook/` 与 `tmp/opt/` 在**转发层加载时**清空（`native/compile/compile_hook.c` 的 `purge_captures` / `purge_workdir`）；
+`data/` 跨会话保留。
+
+`work/` 是 2026-11-08 之前的旧布局，已拆成 `tmp/` + `data/`；里面若还有旧文件，是迁移前的遗留，不要当现役路径用。
 
 ## 七条工作线
 

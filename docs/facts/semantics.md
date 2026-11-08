@@ -21,7 +21,7 @@
 - → lowering：`load`/`store` 的 `align` 只能声明 **1**，且**不得插入对齐检查/陷阱**（原版编译器没有这个假设）。
 - 未测：`Arr[i]`/`Str[i]` 的单位（属 U-L2）、跨页边界的非对齐读写、`load` 的**读指令宽度**（掩码吞掉多读，测不出来）。
 验证：`simplexc/dossier/ul1_load_store.md`（5 个片段 × 编译 + 宿主分页转储，片段正文抄在文件里，含三条命令）
-      复跑观测：`PYTHONIOENCODING=utf-8 python simplexc/tools/host/host.py --src work/tmp/ul1/q2_store_unaligned.si --bin work/tmp/ul1/q2_store_unaligned.bin --ticks 1 --entry 0x212F --out <x>.jsonl --dump-pages <d>` → 页内字节 `aa 88 77 66 55 44 33 22 11 aa…`
+      复跑观测：`PYTHONIOENCODING=utf-8 python simplexc/tools/host/host.py --src tmp/ul1/q2_store_unaligned.si --bin tmp/ul1/q2_store_unaligned.bin --ticks 1 --entry 0x212F --out <x>.jsonl --dump-pages <d>` → 页内字节 `aa 88 77 66 55 44 33 22 11 aa…`
       宽度分段：`simplexc/dossier/ul_access_width.md`（13 种宽度 × 写后转储，含 `U33` 越写 3 字节的反例）
 最后验证：2026-10-18（按 `1..64` 穷举）；`load` 读宽度也对齐同一规则
 最后验证：2026-10-17
@@ -81,7 +81,7 @@
 - 这条曾是 sb MIPS 电路整体停摆的根因：`x & 0xFFFFFFFF + 1` 被解析成 `x & 0`，计数器自增恒 0
   （`docs/notes/2026-10-24-sb-mips-precedence.md`）。
 - 未测：`<` 与 `+` 的次序、`U32 x` 前缀转换吃进的范围（后者因「窄类型操作数让整条运算在窄位宽求值」而恒不可区分）。
-验证：`work/tmp/prio{,2,4,5}/` 的 30 个片段，用参考编译器编成产物后按槽地址读 `movabs`+`b9 imm`；
+验证：`tmp/prio{,2,4,5}/` 的 30 个片段，用参考编译器编成产物后按槽地址读 `movabs`+`b9 imm`；
 每个判别式都取「两种结合给出不同值」的形式。
 最后验证：2026-10-24
 
@@ -150,7 +150,7 @@ lowering 未做）+ **2 条空 struct**（`type Input Struct { }`，U-L4 布局�
 `regions` 段哈希实测等于「同长度全零缓冲的 sha256」。所以 rv32im 的「逐 tick 全等」只证明
 **两边写出的内容一样**，**不证明复现了游戏里的 RAM 镜像**（游戏里那块是 ROM/程序映像，非零）。
 → 要真正演练这块，得给 `#RESET_DATA_*` 灌确定性图案（两边同图案）再跑 —— 宿主行为改动，未做。
-验证：`simplexc/tools/host/host.py` 的 `_region_hashes`；`work/tmp/mirror/**`；两份 rv32im 快照的
+验证：`simplexc/tools/host/host.py` 的 `_region_hashes`；`tmp/mirror/**`；两份 rv32im 快照的
       `regions` 字段逐段相同（6 段 / 10 tick）
 最后验证：2026-10-17
 
@@ -160,7 +160,7 @@ lowering 未做）+ **2 条空 struct**（`type Input Struct { }`，U-L4 布局�
 这个 bug 在 RAM 全零时**完全看不见**（两边都读零）；灌确定性图案后第一 tick 就炸：
 参考侧把图案拷进 `#DATA_*` 且 `#RESET_DATA_*` 完好，我们的两侧全零。
 修法：`_body_memory_copy` 里 `GetParam(0)`→src、`GetParam(1)`→dst（`simplexc/lower/ir_build.py`）。
-验证：`--seed-reset-data seq` 下 `work/tmp/fixmc/seq_{ref,ours}.jsonl` 的 `regions` 段哈希
+验证：`--seed-reset-data seq` 下 `tmp/fixmc/seq_{ref,ours}.jsonl` 的 `regions` 段哈希
 最后验证：2026-10-17
 
 ### M3 强判据：灌图案后 rv32im 逐 tick 全等（含 272 MB 镜像真的被读写）
@@ -169,7 +169,7 @@ lowering 未做）+ **2 条空 struct**（`type Input Struct { }`，U-L4 布局�
 （DATA 段 `6165fb5d…` / `3e6dae7f…`；默认不灌时是 `cbcb79a5…` = 全零哈希）。
 这条比不灌图案强得多：RAM 镜像被真写、真拷、真读，CPU 行为不再被简化。
 验证：`selftest.py --src simplexc/corpus/rv32im/rv32im.si --bin <ours> --entry <e> --ticks 10 --seed-reset-data seq`
-      + 我复跑的 `work/tmp/fixmc/{seq,xorshift}_{ref,ours}.jsonl`
+      + 我复跑的 `tmp/fixmc/{seq,xorshift}_{ref,ours}.jsonl`
 最后验证：2026-10-17
 
 ### M4 结果（**Python 原型的 -O0 产物**）：游戏内 RV32IM 主频 —— ours **25.8 MHz** vs reference **5.37 MHz**（约 **4.8×**）
@@ -183,7 +183,7 @@ lowering 未做）+ **2 条空 struct**（`type Input Struct { }`，U-L4 布局�
 reference 的 5.3–5.4 MHz 与设计 §2.5 的「改写前 5.4 MHz」吻合 → 靶子与量法没跑偏。
 **中位数对切换过渡点不敏感**（drop 0/1/3/5：reference 5.369/5.372/5.369/5.368；ours 25.835/25.856/25.888/25.900），
 而 mean 被第一个过渡点（3.30 MHz）拉低（5.309 vs 5.361）—— 这就是设计 §7 决策 3 选 median 的实测理由。
-验证：`work/tmp/m4/ab3.json`（`schema=1`，含 raw samples）；`work/freq/bench_*.tsv`
+验证：`tmp/m4/ab3.json`（`schema=1`，含 raw samples）；`data/freq/bench_*.tsv`
 最后验证：2026-10-18
 
 ### M4.5 游戏内验收：产品实现（C++ 前端 + 进程内编译）ours **40.375 MHz** vs reference **5.364 MHz**（**7.53×**）
@@ -193,7 +193,7 @@ reference 的 5.3–5.4 MHz 与设计 §2.5 的「改写前 5.4 MHz」吻合 →
 同一份源码（sha `2461414c…`）两个实现的产物：ours **26404 B** / entry `0x63D0`；reference **219088 B** / entry `0x215B`。
 相对 M4 的 -O0 产物（58612 B / 25.835 MHz）：体积小 2.22 倍、主频 +56.3%（7.53× vs 4.81×）。
 **这条只证「快」，不证「对」** —— 正确性由宿主面的逐 tick 等价承担（`check.py` 的 lower_equiv 步）。
-验证：`work/freq/m45_shell.json`、`work/freq/bench_20261018_133133.tsv`、`docs/notes/2026-10-18-m45-game-bench.md`
+验证：`data/freq/m45_shell.json`、`data/freq/bench_20261018_133133.tsv`、`docs/notes/2026-10-18-m45-game-bench.md`
 最后验证：2026-10-18
 
 ### campaign 的 `test.si` 是**测试片段**，不是完整编译单元
@@ -235,7 +235,7 @@ reference 的 5.3–5.4 MHz 与设计 §2.5 的「改写前 5.4 MHz」吻合 →
 **未验**：字段偏移 / padding / 嵌套布局 —— 三次尝试都**不可观测**（只写不读的 internal 全局被参考 DCE；
 全局初始化数据不在变化页；反汇编里被常量折叠 + SROA 拆栈槽）。现有 `packed`（`ceil(bits/8)`、声明序）**这轮没改也没验**。
 反向的也可观测：参考**支持**顶层 `var x = T { a: U8 (f()) }` 这种运行期初始化（我们目前报「不是编译期常量」）。
-验证：`docs/notes/2026-10-18-ul4-layout.md`；器材 `work/tmp/ul4/e2.py`（探针 + 参考编译 + 宿主观测 `set_text` 字节）
+验证：`docs/notes/2026-10-18-ul4-layout.md`；器材 `tmp/ul4/e2.py`（探针 + 参考编译 + 宿主观测 `set_text` 字节）
 最后验证：2026-10-18
 
 ### 嵌套 def 的自由变量按「**调用点**」解析，不是按 def 的文本位置
@@ -243,14 +243,14 @@ reference 的 5.3–5.4 MHz 与设计 §2.5 的「改写前 5.4 MHz」吻合 →
 - 调用点在 `var x` **之前**（同一块）→ 参考**拒绝**：`Variable x not in scope. (1516)`（所以解析在调用点、顺序敏感）；
 - 调用点自己查不到时，链条**往外走到最外层调用点**（程序根语句树）才命中。
 ⇒ 程序根体里的 `var` **不是全局**（若是全局，第二条不该报错）。我们据此改成「在调用点摊平捕获」（`ebc97c2`）。
-验证：`docs/notes/2026-10-18-closure-var.md`；片段与命令 `work/tmp/in_scope/rootvar_{E_def_then_var,K_guard_before}.si` + `work/tmp/ul14/refcc.py`
+验证：`docs/notes/2026-10-18-closure-var.md`；片段与命令 `tmp/in_scope/rootvar_{E_def_then_var,K_guard_before}.si` + `tmp/ul14/refcc.py`
 最后验证：2026-10-18
 
 ### U-L2：数组下标**不做任何检查**（2026-10-18 实测）
 `a[i]` = `载荷 + i × 步长`，无检查、无夹取：`a[4]`（长度 4）读 = `load(p+4)`、`a[4]=99` 静默写到载荷外第 4 字节且不动已有元素、
 `a[-1]` 读长度头的最高字节；`i = 1<<20` 写 → 宿主 VEH `0xC0000005`，故障地址 = 载荷 + 1 MB（**没有 trap 指令，只有硬件 AV**）。
 编译期也不查（`a[4]` 能编过）。
-验证：`docs/notes/2026-10-18-semantics-batch.md`（器材 `work/tmp/sem/run.py`）
+验证：`docs/notes/2026-10-18-semantics-batch.md`（器材 `tmp/sem/run.py`）
 最后验证：2026-10-18
 
 ### U-L5：enum 底层宽度**只有两档**（2026-10-18 实测）
@@ -281,7 +281,7 @@ reference 的 5.3–5.4 MHz 与设计 §2.5 的「改写前 5.4 MHz」吻合 →
 - **写回时机仍未验**（全被内联 + SROA 成寄存器，观测不到）；
 - **（2026-10-25 更正）** 旧记录「标量 `$`→`$` 转发被拒」**没复现**：换成普通形参的 `r17` 作反例，报的是同一句
   `No function matched …` ⇒ 真实原因是「`dot` 单元不能自由调用」，与 `$` 无关。
-验证：`docs/notes/2026-10-25-stdlib-survey.md`（探针在 `work/tmp/res-sugar/`）
+验证：`docs/notes/2026-10-25-stdlib-survey.md`（探针在 `tmp/res-sugar/`）
 最后验证：2026-10-25
 
 ### 泛型 `@Type`/`@Size`/`@Any`：按实参具体类型实例化，`size()` 折成编译期常数（**单位 = 位**）
@@ -292,7 +292,7 @@ reference 的 5.3–5.4 MHz 与设计 §2.5 的「改写前 5.4 MHz」吻合 →
 `@Any` **完全等价于 `@Type`**（两者产物的字节比完全相同）。
 **`return @Type random()` 本身就非法**（参考报 `Expected Type here.`，合法拼法是 `@<param-name>`）；
 前缀能编过只因 `random(@Type)` 从未被实例化 —— 参考对泛型体是**惰性检查**。
-验证：`docs/notes/2026-10-25-stdlib-survey.md`（探针在 `work/tmp/res-type/`）
+验证：`docs/notes/2026-10-25-stdlib-survey.md`（探针在 `tmp/res-type/`）
 最后验证：2026-10-25
 
 ### 顶层算子单元接管运算符（`binary + (Int,Int)` 之类）
@@ -303,7 +303,7 @@ reference 的 5.3–5.4 MHz 与设计 §2.5 的「改写前 5.4 MHz」吻合 →
 写路径）全走内建，单元体的标记 store 从不出现；索引非数组基还会直接崩
 （`base_type.kind in {typ_array, typ_fixed_array}`）⇒ 这一块不用实现。
 ⇒ 要支持算子单元得建表 + 在调用点做重载解析。
-验证：`docs/notes/2026-10-25-stdlib-survey.md`（探针在 `work/tmp/res-bare/`）
+验证：`docs/notes/2026-10-25-stdlib-survey.md`（探针在 `tmp/res-bare/`）
 最后验证：2026-10-25
 
 ### 窄位宽 / 移位语义：真条件测清了一部分，但**对 98 份没有可测收益**（这条线收口）
@@ -315,7 +315,7 @@ reference 的 5.3–5.4 MHz 与设计 §2.5 的「改写前 5.4 MHz」吻合 →
 「结果取左操作数」与 W≤2 的掩码（`mask_of(W)`，与存储宽度相冲）**没有任何语料验证**。
 ⚠️ 中间那一轮「只换掩码就让 180 掉 ⇒ 还有别的形状」的结论**作废**：那个 patch 多套了一层 `mask_of`，W=32 时把 `31` 变成 `0x7FFFFFFF`——
 180 是被**坏 helper** 弄掉的，两个 patch 共用它才得到「哈希一字不差」。
-验证：`docs/notes/2026-10-18-width-cond.md` · `docs/notes/2026-10-18-width-180.md`（patch 在 `work/tmp/width180/`）
+验证：`docs/notes/2026-10-18-width-cond.md` · `docs/notes/2026-10-18-width-180.md`（patch 在 `tmp/width180/`）
 最后验证：2026-10-18
 
 ### LLVM 的动态探栈调用（`___chkstk_ms`）**插在寄存器分配之后**，跨 call 的活值得由它自己保
@@ -342,7 +342,7 @@ reference 的 5.3–5.4 MHz 与设计 §2.5 的「改写前 5.4 MHz」吻合 →
 ### `clz` 的范围 = 操作数的**声明位宽**（2026-10-18 实测）
 `clz(U8 0) = 8` · `clz(U16 0) = 16` · `clz(U4 0) = 4` · `clz(Int 0) = clz(U64 0) = 64` · `clz(S8 -1) = 0`；
 常量与运行期一致。
-验证：`docs/notes/2026-10-18-small-classes.md`；探针 `work/tmp/small/clz_probe.py`
+验证：`docs/notes/2026-10-18-small-classes.md`；探针 `tmp/small/clz_probe.py`
 最后验证：2026-10-18
 
 ### `random` 的语义（实测；它定义在前缀里，但 98 份里 **32 份**在用）
@@ -354,7 +354,7 @@ reference 的 5.3–5.4 MHz 与设计 §2.5 的「改写前 5.4 MHz」吻合 →
   **`n==0` 返回被除数、不 trap**；`n<0` 按 U64 重解释（后两条首轮测出，尚未重测）；
 - 种子是**程序自有全局**（前缀的 `global_seed`，初值 1，与语料里 `global_seed = Seed(get_command(ctl_test)+1)` 是同一份），跳 tick 延续不重播种；
 - **可以单点实现**（不需要 arena / `array` / `size` / `@Type`），已实现（`4c83440`），端到端 8 个槽与参考逐位相同。
-验证：`docs/notes/2026-10-18-random.md`（探针 `work/tmp/randomtask/probe_seq.py`）+ `docs/notes/2026-10-18-stdlib-semantics.md`
+验证：`docs/notes/2026-10-18-random.md`（探针 `tmp/randomtask/probe_seq.py`）+ `docs/notes/2026-10-18-stdlib-semantics.md`
 最后验证：2026-10-18
 
 ### 参考产物在这三份上不可复现 → `ref-compiler.md`
@@ -366,7 +366,7 @@ reference 的 5.3–5.4 MHz 与设计 §2.5 的「改写前 5.4 MHz」吻合 →
 `hook.log`：`impl=ours mode=ours result=ok budget_ms=5000 guard=veh`，无 error 行；
 游戏不崩、撤销历史可用、`sim_read` 能读到 RV32IM 的真实主频。
 此前游戏内只跑过**手写 C** 的产物（M1/M1.5），这次是 `decls → expr → ir_build → LLVM → tcblob` 全链产物。
-验证：`awk -F'	' '$1=="007"||$1=="009"' work/hook/manifest.tsv`；`grep -c error work/hook/hook.log` = 0
+验证：`awk -F'	' '$1=="007"||$1=="009"' tmp/hook/manifest.tsv`；`grep -c error tmp/hook/hook.log` = 0
 最后验证：2026-10-18
 
 ### M3 的靶子：RV32IM 电路的捕获已固定为仓内资产
@@ -375,11 +375,11 @@ reference 的 5.3–5.4 MHz 与设计 §2.5 的「改写前 5.4 MHz」吻合 →
 规模：`get_component_count() = 532`、`mode_refresh()` **6252 行**、43 个 def 名 / 89 条顶层声明；
 **可达闭包 = 10 个名字 / 5090 代码行**（从 `run_sim` 顶层块起按调用图名字匹配，`decls.py` 的 strict 口径），
 加顶层骨架 91 行 = **M3.0 规模 5181 行**。
-⚠️ 口径坑：`work/tmp/dossier/reachability.py` 给出的「19 个可达」把 `def name(` **声明头**也当调用
+⚠️ 口径坑：`tmp/dossier/reachability.py` 给出的「19 个可达」把 `def name(` **声明头**也当调用
 （8 处单行/空体 def + 嵌套 `handle_test_result` 头），多算 9 个；以 `decls.py` 的 10 个为准。
 `com_custom`(33) 与 `com_probe_wire_bit`(48) 本体是**空块、0 行代码**（代码已在 `mode_refresh` 里平铺），
 所以「子元件层级」不构成额外 lowering 工作量。参考产物 ≈46600 条指令，与设计 §2.5 的 46591 条吻合。
-为什么必须存仓里：`work/hook/` 每次游戏内编译都覆盖同名文件（实测 17:12 那批被 17:21 整批替换），
+为什么必须存仓里：`tmp/hook/` 每次游戏内编译都覆盖同名文件（实测 17:12 那批被 17:21 整批替换），
 而且产物里的游戏内存地址按进程实例变 —— 判据不能依赖会被冲掉的路径或活着的进程。
 验证：`sha256sum simplexc/corpus/rv32im/rv32im.{si,bin}`；`grep -c '' simplexc/corpus/rv32im/rv32im.si`；
       可达闭包：`python simplexc/frontend/decls.py --src simplexc/corpus/rv32im/rv32im.si`（看 stderr 的 strict 口径）
@@ -405,7 +405,7 @@ RV32IM 合计 **278.5 MB / 6 段**（1 号组 128 MB×2 + 3 号组 8 MB×2 + 小
 最后验证：2026-10-17
 
 ### simplexc/corpus：98 份唯一源码 + 含 entry 的 manifest
-`work/hook/all/` 的 180 份捕获按源码字节去重 → 98 份（重复分布 1×91、2×3、3×2、4×1、73×1，
+`data/hook-corpus/all/` 的 180 份捕获按源码字节去重 → 98 份（重复分布 1×91、2×3、3×2、4×1、73×1，
 最多的是 004 出现 73 次）；离线重编译后 `entry` 全部非 0（53 个不同值，`0x212f` 出现 15 次）
 且都 < `out_len`；98 份源码只产出 **97 个不同产物**（`020` 与 `058` 只差一个空行的位置）。
 `corpus/manifest.tsv` 13 列：`id file src_len src_sha256 dups seen flags entry out_len out_sha256

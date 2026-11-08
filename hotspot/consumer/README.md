@@ -18,7 +18,7 @@ ctest --test-dir hotspot/consumer/build --output-on-failure
 
 ```text
 hotspot-consumer [--config hotspot/config.ini]
-> open work/hook/all/hook_out_001.bin [--pid N] [--interval-ms 1]
+> open data/hook-corpus/all/hook_out_001.bin [--pid N] [--interval-ms 1]
 > window 10 save          # 采 10 s 并落 run 目录（samples.tsv + run.ini）
 > status / locate / save [dir] / quit
 ```

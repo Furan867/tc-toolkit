@@ -7,7 +7,7 @@
 `err_len/err_ptr` 是**错误消息字符串** `{len, ptr}`：成功时两者都是 0，非 0 即失败。
 `flags` 实测恒为 0（游戏侧唯一调用点 `0x14021cff6 xor %r8d,%r8d`；manifest 10/10）。
 验证：`objdump -d compile_real.dll`（compile @ `0x2fddd5fd0`）+ exe `0x14021cf20` 段
-      + `work/hook/manifest.tsv` 实测
+      + `tmp/hook/manifest.tsv` 实测
 最后验证：2026-10-15
 
 ### 失败时不能只把 out_len 置 0
@@ -66,7 +66,7 @@
   按模式返回。恢复原语 = `RtlCaptureContext` + 把上下文搬回恢复点 + `EXCEPTION_CONTINUE_EXECUTION`；
   窗口外的异常照常穿透（独立进程验过；游戏进程内未验）。
 - `impl` 行 per-call（含 reference）：`impl=<reference|ours|fallback|ours_failed> mode=<配置值> result=<ok|reference|fail>`。
-验证：`python simplexc/tools/hook_offline.py`（8 个 case 全过）；原始证据 `work/tmp/hook_test/evidence/*`
+验证：`python simplexc/tools/hook_offline.py`（8 个 case 全过）；原始证据 `tmp/hook_test/evidence/*`
 最后验证：2026-10-17
 
 ### compile() 的内部流程
@@ -93,7 +93,7 @@
 ### 产物文件前 8 字节是长度头
 不是机器码；头字段的值**等于文件总长（含头自己）**，不是数据长度。
 （自研实现置 bit62 后，头值 = 总长 \| bit62，见「产物头 8 字节：只有 bit62 被读」。）
-验证：`stat -c %s` 与 `od -An -tu8 -N8` 比对任一 `work/hook/hook_out_*.bin`
+验证：`stat -c %s` 与 `od -An -tu8 -N8` 比对任一 `tmp/hook/hook_out_*.bin`
 最后验证：2026-10-11
 
 ### 转发层与真编译器
@@ -106,8 +106,8 @@
 `OUT_DIR` / `OPT_DIR` / `OPT_PROJ` 不再是源码里的绝对路径。生效值三层：
 `opt.ini` 的 **`[opt] toolkit_root`**（有且非空 → 顶掉三者并重算派生的 `script` / `stdlib` / `hook.log` 目录，
 日志跟着**新的**捕获目录走）> 编译期宏（CMake 传 `TC_TOOLKIT_ROOT=<仓库根>`，缺省占位 `"."`）> `"."`。
-默认落点仍是 `work/hook`（捕获 + `hook.log`）与 `work/opt`（改写器中间产物）。
-`OUT_DIR` 等仍可被 `-D` 覆盖：离线判据靠它把工作目录隔到 `work/tmp/hook_offline/`（否则加载时的 purge 会洗掉活数据）。
+默认落点仍是 `tmp/hook`（捕获 + `hook.log`）与 `tmp/opt`（改写器中间产物）。
+`OUT_DIR` 等仍可被 `-D` 覆盖：离线判据靠它把工作目录隔到 `tmp/hook_offline/`（否则加载时的 purge 会洗掉活数据）。
 LLVM-C 落 `simplexc/.deps/llvm`（`fetch_llvm.py` 默认解到这里、压缩包缓存 `simplexc/.deps/downloads`）；
 `FindLLVMC.cmake` 的查找顺序：`-DLLVMC_ROOT` / `-DLLVM_C_ROOT` > `$TC_LLVM_DIR` > `simplexc/.deps/llvm` > `build/llvm`（旧落点仍认）。
 验证：`grep -n 'TC_TOOLKIT_ROOT' native/compile/compile_hook.c simplexc/CMakeLists.txt`（缺省值在壳、实际值由 CMake 给）+
@@ -123,9 +123,9 @@ LLVM-C 落 `simplexc/.deps/llvm`（`fetch_llvm.py` 默认解到这里、压缩�
 最后验证：2026-10-11
 
 ### 清空语义
-`work/hook/` 与 `work/opt/` 同为转发层工作区、编号同出 `g_seq`，**每次加载一起清空**
+`tmp/hook/` 与 `tmp/opt/` 同为转发层工作区、编号同出 `g_seq`，**每次加载一起清空**
 （各清哪些扩展名见 `compile_hook.c` 的 `purge_captures` / `purge_workdir`）；
-`work/freq/` 是采样数据，跨会话保留。
+`data/freq/` 是采样数据，跨会话保留。
 验证：静态核对（`compile_hook.c`）+ 实测（连续两次加载，`manifest.tsv` 都从 001 重新开始）
 最后验证：2026-10-13
 

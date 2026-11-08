@@ -5,9 +5,9 @@
 ## 入口
 
 ```bash
-python hotspot/run.py                 # 取 work/hook 最近一次 hook 产物
+python hotspot/run.py                 # 取 tmp/hook 最近一次 hook 产物
 python hotspot/run.py --src x.si      # 指定源；配合 --stdlib 复现拼接
-python hotspot/run.py clean           # 清 sidecar 缓存与 work/tmp/hotspot_run
+python hotspot/run.py clean           # 清 sidecar 缓存与 tmp/hotspot_run
 ```
 
 `run.py` 负责：preflight → 编译 `simplexc_cli` → sidecar → 采样 → 报表。采样用

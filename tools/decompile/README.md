@@ -4,14 +4,14 @@
 
 | 脚本 | 干什么 | 输入 / 输出 |
 |---|---|---|
-| `pdata_bounds.py` | x64 PE 的函数精确边界（`.pdata`） | 游戏 exe → `work/function_bounds.tsv` |
-| `find_sym.py` | 按模块 / 名字 / 地址查符号 | `work/symbols_raw.txt` + 上面的 tsv |
-| `nim_demangle.py` | Nim 符号 → 项目目录树 | `work/symbols_raw.txt` → `recovered/src/` |
+| `pdata_bounds.py` | x64 PE 的函数精确边界（`.pdata`） | 游戏 exe → `data/function_bounds.tsv` |
+| `find_sym.py` | 按模块 / 名字 / 地址查符号 | `data/symbols_raw.txt` + 上面的 tsv |
+| `nim_demangle.py` | Nim 符号 → 项目目录树 | `data/symbols_raw.txt` → `recovered/src/` |
 | `demangle_dll.py` | 解析 dll 里的 Nim 符号 | 游戏 dll → `recovered/compiler-src/` |
-| `coff_symbols.py` | COFF 符号表 → 编译单元映射 | 游戏 exe → `work/compile_units.txt` |
-| `pe_overlay.py` | PE 结构与 overlay dump | 游戏 exe → `work/overlay.bin` |
+| `coff_symbols.py` | COFF 符号表 → 编译单元映射 | 游戏 exe → `data/compile_units.txt` |
+| `pe_overlay.py` | PE 结构与 overlay dump | 游戏 exe → `data/overlay.bin` |
 | `extract_nim_strings.py` | 从 PE 提取 Nim 字面量 / 指针表 | 游戏 dll |
-| `organize_strings.py` | 整理 `work/exe_strings.txt` 分类去重 | 一次性：**会删输入** |
+| `organize_strings.py` | 整理 `data/exe_strings.txt` 分类去重 | 一次性：**会删输入** |
 
 **约定**：
 

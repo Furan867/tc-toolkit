@@ -43,7 +43,7 @@ simplexc/
   = **C++17**（必要时汇编）；`tools/` 下的脚本 = Python（离线工具，不进产品路径）；
   **产品路径不得依赖 Python**（判据 = 主设计 §7.5 依赖门）。M3 期的 Python 原型已于 2026-10-18 删除。
 - 既有 `native/compile/compile_hook.c` **继续演进，不做第二份壳**；`simplexc/shell/` 只放新代码。
-- 一个写者一个目录（主设计 §8）；`native/compile/compile_hook.c` 由 `work/tmp/locks/compile-hook.lock` 串行化。
+- 一个写者一个目录（主设计 §8）；`native/compile/compile_hook.c` 由 `tmp/locks/compile-hook.lock` 串行化。
 
 ---
 
@@ -171,7 +171,7 @@ len   = u64(p-8) >> 16
 `to_capacity(l) = (1<<l)>>1`。
 **为什么不是自由选择**：游戏把自己的 seq/字符串按硬编码绝对地址交给生成代码
 （`var input_replay = raw_cast(<Arr[U64]>, 2416573480960)`、`const #SIMULATION_STATE = Ptr 2416623026176`，
-`work/hook/all/hook_src_001.si:5,11`）→ 长度/容量字段必须同构，否则读游戏数组就分叉。
+`data/hook-corpus/all/hook_src_001.si:5,11`）→ 长度/容量字段必须同构，否则读游戏数组就分叉。
 
 **arena（冻结）**：我们自己的 arena，实现自由；**不依赖游戏给的 `#DATA_*` 地址**（那些是游戏数据段里的 RAM 数据，
 不是我们的分配区）。arena 元数据放 blob 的 `.data/.bss`（blob 每次编译被整体 memcpy → 每次进入都是干净状态）。
@@ -400,7 +400,7 @@ AsmResult assemble(const std::vector<ObjectFile>& objs,
 | 事实 | 复现方式 |
 |---|---|
 | 数组布局 = `(len<<16)\|cap`，`get_capacity = (1<<cap)>>1` | 读 `stdlib_prefix.si` 的 `allocate_raw`/`get_length`/`set_length`/`get_capacity` |
-| 游戏把自己的数组硬编码交给生成代码 | `grep -n 'raw_cast(<Arr\|#SIMULATION_STATE' work/hook/all/hook_src_001.si` |
-| `#` 只有 `#if in_scope` 与 `const #NAME` 两类 | `grep -oh '#[A-Za-z_][A-Za-z0-9_]*' work/hook/all/*.si \| sort -u` |
+| 游戏把自己的数组硬编码交给生成代码 | `grep -n 'raw_cast(<Arr\|#SIMULATION_STATE' data/hook-corpus/all/hook_src_001.si` |
+| `#` 只有 `#if in_scope` 与 `const #NAME` 两类 | `grep -oh '#[A-Za-z_][A-Za-z0-9_]*' data/hook-corpus/all/*.si \| sort -u` |
 | 内建/宏名表在 DLL 的字面量池里 | `tools/decompile/extract_nim_strings.py <dll>` → `mac_*` 组 |
-| extern 调用 = Win64 ABI + `sub rsp,imm16` 影子空间 | 反汇编任一 `work/hook/all/hook_out_*.bin`（U10）；调用目标是 `compile_real.dll` 的导入 thunk，见 `docs/facts.md` |
+| extern 调用 = Win64 ABI + `sub rsp,imm16` 影子空间 | 反汇编任一 `data/hook-corpus/all/hook_out_*.bin`（U10）；调用目标是 `compile_real.dll` 的导入 thunk，见 `docs/facts.md` |

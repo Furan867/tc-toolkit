@@ -34,7 +34,7 @@ cd tc-toolkit/
 # 1. 先有产物（simplexc/build/ 不进 git）
 python simplexc/tools/build.py
 
-# 2. 落基线：清单进 simplexc/tools/baseline/，blob 与 sidecar 落 work/tmp/baseline-blobs/
+# 2. 落基线：清单进 simplexc/tools/baseline/，blob 与 sidecar 落 tmp/baseline-blobs/
 python simplexc/tools/blob_baseline.py --record simplexc/tools/baseline
 ```
 
@@ -68,7 +68,7 @@ sidecar 的 `offset` 坐标系是**机器码起点**（`blob + 8`，`assemble.hh
 
 ## 跨 boot 会变的是什么
 
-- 变：`raw_sha256`，以及 `work/tmp/baseline-blobs/` 里那份 blob 在掩掉区间内的字节
+- 变：`raw_sha256`，以及 `tmp/baseline-blobs/` 里那份 blob 在掩掉区间内的字节
   （基线条目录里存的 blob 是**未归一化**的原始产物；判等时两边各自归一化再逐字节比）。
 - 不变：清单里的 `norm_sha256` / `stubs_sha256` / `blob_len` / `entry` / `stub_count` / `status`。
 

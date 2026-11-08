@@ -46,7 +46,7 @@ Result* compile(Result* out /*rcx*/, NimStr* src /*rdx*/, int flags /*r8d*/);
 ```
 - 导出表只有 3 个符号：`compile` / `NimMain` / `NimDestroyGlobals`。
 - **`flags` 恒为 0**：调用点 `0x14021cff6 xor %r8d,%r8d` → `0x14021d004 call *compile`；
-  `work/hook/manifest.tsv` 9 次调用全为 `0x0`（✅ 两路独立印证；那 9 行来自一次会话、同一份源码）。
+  `tmp/hook/manifest.tsv` 9 次调用全为 `0x0`（✅ 两路独立印证；那 9 行来自一次会话、同一份源码）。
 - 全 exe 只有**一个**调用点（`0x14021d004`，在 `handle_request_compile_and_run` 内，跑在 compile 线程上）。
 - 可脱离游戏进程调用；同一源码在同一 rewrite 模式下产物逐字节确定
   （✅ `manifest.tsv` 002–006 五次同源同 sha；跨进程亦可复现，见 `facts.md`）。
@@ -104,7 +104,7 @@ Result* compile(Result* out /*rcx*/, NimStr* src /*rdx*/, int flags /*r8d*/);
   触发单位 = 一条 sim 请求（单步 / 输入变化 / 关卡测试 / 关卡加载 / 重编译各 1 次）。
 - **程序根 = 顶层语句块**（✅）：空源码 / 只定义函数 → 产物恒 8581 字节（函数被 DCE）；
   顶层写一句 `store(...)` → 产物 +13 字节且立即数落在 `0x215c`。顶层块末尾有隐式 `thread_exit()`。
-- 生成代码的顶层块是长驻主循环（`work/hook/hook_src_001.si:1058`，全文 1182 行）：
+- 生成代码的顶层块是长驻主循环（`tmp/hook/hook_src_001.si:1058`，全文 1182 行）：
   `run_sim: while true { reset_sim(); while true { mode_refresh(); …轮询命令… } … switch 命令 { case run { mode_run(target_cycle) } … } }`。
 - **推论**：entry 语义 = 「一次运行」；每次进入都重新初始化（blob 内数据每次被 memcpy 覆盖）；
   跨请求状态只能放在产物之外（游戏内存 —— 生成源码里本来就是写死的绝对地址）。
@@ -139,8 +139,8 @@ Result* compile(Result* out /*rcx*/, NimStr* src /*rdx*/, int flags /*r8d*/);
 | 来源 | 规模 | 说明 |
 |---|---|---|
 | 官方关卡测试代码 | 92 文件 / 464664 B（454 KB） | **在游戏安装目录**（`$TC_GAME_DIR`，`python libs/tc_common.py` 打印），不在仓库；需拷进 `simplexc/corpus/` 固化 |
-| 转发层抓取的生成源码 | `work/hook/all/`：180 份 `.si`（29 MB 含产物） | **去重后 98 份唯一源码**；最多一份重复 73 次（“地图电路”，切换关卡会重复加载） |
-| 生成源码的参考产物 | 180 份 `.bin`（与 `.si` 同名配对） | ⚠️ **`work/hook/all/` 里没有 manifest**（转发层每次加载都清 `work/hook/`；现存 `manifest.tsv` 只有最近一次会话的 9 行）→ 180 组只有「源码, 产物」，**entry 一个都没留**（entry 只在 manifest 的 `r2` 与 `NNN.entry.txt`，两者都已丢） |
+| 转发层抓取的生成源码 | `data/hook-corpus/all/`：180 份 `.si`（29 MB 含产物） | **去重后 98 份唯一源码**；最多一份重复 73 次（“地图电路”，切换关卡会重复加载） |
+| 生成源码的参考产物 | 180 份 `.bin`（与 `.si` 同名配对） | ⚠️ **`data/hook-corpus/all/` 里没有 manifest**（转发层每次加载都清 `tmp/hook/`；现存 `manifest.tsv` 只有最近一次会话的 9 行）→ 180 组只有「源码, 产物」，**entry 一个都没留**（entry 只在 manifest 的 `r2` 与 `NNN.entry.txt`，两者都已丢） |
 | stdlib 前缀 | 1 份 / 27711 B | 已提取（工作目录 `stdlib_prefix.si`） |
 
 生成源码用到的构造：顶层语句、`load/store`（9.4k 处）、sized int 与强制转换、`Struct/Enum/别名`、
@@ -317,7 +317,7 @@ agent 日常、差分宿主、回归测试全走离线 CLI，不碰游戏；壳�
    自检要求头值等于文件总长。工具链比较时应掩掉 bit62（`value & ~(1<<62)`），
    或明确接受"头值 = 总长 | bit62"。这是我们要改的唯一一处既有约定。
 3. 头 word 里**不放别的东西**（不放 magic/版本）——需要元数据就放 padding，别动头。
-4. **原版编译器的产物 bit62 = 0，我们置 1 —— 这是有意的分歧**（✅ 180 组实测：`work/hook/all/hook_out_*.bin`
+4. **原版编译器的产物 bit62 = 0，我们置 1 —— 这是有意的分歧**（✅ 180 组实测：`data/hook-corpus/all/hook_out_*.bin`
    的头 word 低 32 位 == 文件长度，bit62 全为 0）。理由：原版编译器是 Nim，free 走 Nim 分配器；
    我们用 malloc 分配，若 bit62 = 0，游戏会用 Nim 的 `free` 释放我们的指针 → **跨堆释放会崩**。
    置 1 后游戏不 free，改由我们在下次编译时释放上一块（§2.3 的所有权结论）。此点列入 spike 验收。
@@ -510,7 +510,7 @@ struct 布局与对齐、enum 取值、字符串字面量编码、`$` 写回时�
 ### 7.6 判据体系与调试信息（2026-10-18 重构定）
 
 **现状问题**：前端没有判据步骤；`lower.cc` 175 个顶层函数，仓库**没有方法级最小用例**
-（无 `simplexc/tests/`；只有 `work/tmp/dossier/exp_paren/` 的 11 个实验 `.si` 与 `m3_0_constructs.tsv` 的
+（无 `simplexc/tests/`；只有 `tmp/dossier/exp_paren/` 的 11 个实验 `.si` 与 `m3_0_constructs.tsv` 的
 143 行构造检测表，二者都不是最小用例）；全仓 0 个 `assert`；98 份语料卡在 2–3 个前置阻塞点，
 覆盖率矩阵**无信息量**。
 
@@ -587,9 +587,9 @@ simplexc/
 **并发写者协调**（已定，2026-10-15）：
 
 1. 默认**静态分区**：派活时切分文件集合，同一时刻一个目录只有一个写者；读者不限。
-2. 两把显式锁（放 `work/tmp/locks/`，不入 git）：
+2. 两把显式锁（放 `tmp/locks/`，不入 git）：
    - `game.lock` —— 一切游戏内实验（部署/更新转发层、simctl 驱动、采主频，以及任何动游戏目录或
-     `work/hook`、`work/opt` 的操作）必须持有，同一时刻只有一个持有者；
+     `tmp/hook`、`tmp/opt` 的操作）必须持有，同一时刻只有一个持有者；
    - `ledger.lock` —— `docs/facts.md` / `docs/status.md` 等共享账本。非主导者只写自己的
      `docs/notes/<agent>-<topic>.md`，由主导者折叠进账本。
 3. 锁协议：一个锁 = 一个文件，内容含 owner（agent / run id）、获取时间、用途、预计路径集合；
@@ -609,7 +609,7 @@ simplexc/
 
 ## 9. 里程碑（按能力划分，不写工期）
 
-- **M0 观测设施**：语料固化（`work/hook/all` 180 份 → 去重 98 份 + manifest + 构造打标签）+ 离线参考产物生成
+- **M0 观测设施**：语料固化（`data/hook-corpus/all` 180 份 → 去重 98 份 + manifest + 构造打标签）+ 离线参考产物生成
   + 转发层可切换实现（`flags`/Result 记录已完成）。
 - **M1 spike 最小闭环**：手写 LLVM IR → `-O2` → 我们的装配器 → 游戏里跑通一个空程序。
   验收点：**能取到 `LLVM-C` 的导入库（官方包只有 DLL，可能需要 `gendef`/`dlltool` 造）并用 g++ 链上、
@@ -680,7 +680,7 @@ simplexc/
 |---|---|
 | 导出表 3 个符号 / 调用契约 | 手写 PE 解析脚本；或 `objdump -p compile_real.dll` |
 | Result 5 字段语义 / 成功失败路径 | `objdump -d --start-address=0x14021cf20 --stop-address=0x14021d310 "Turing Complete.exe"` |
-| `flags=0` | `0x14021cff6 xor %r8d,%r8d`；或 `work/hook/manifest.tsv` 的 flags 列 |
+| `flags=0` | `0x14021cff6 xor %r8d,%r8d`；或 `tmp/hook/manifest.tsv` 的 flags 列 |
 | 游戏侧 JIT 流程 | `objdump -d --start-address=0x14021cc60 --stop-address=0x14021cd40` |
 | `out_len` = section 大小、memcpy 长度 | `0x14021cc89 mov %ecx,0x20(%rsp)` / `r9d=0` / `0x14021cce9 memcpy(dest,out[1]+8,out[0])` |
 | 入口寄存器状态（`rdi=entry` / `rsi=dest` / `rbx=Result*`） | 尾跳 `lea (%rsi,%rdi,1),%rax; jmp *%rax` |
@@ -690,8 +690,8 @@ simplexc/
 | 内建清单 | 对前缀做「被调用但未定义」统计 |
 | 指令质量统计 | `objdump -D -b binary -m i386:x86-64` + 计数脚本 |
 | 编译延迟 | 离线编译 419888 B 源码计时（≈2.09 s） |
-| 语料规模 180 份 / 去重 98 份 | `ls work/hook/all/*.si \| xargs md5sum \| awk '{print $1}' \| sort -u \| wc -l` |
-| 180 组「源码, 产物」配对（**无 entry**） | `ls work/hook/all/*.si \| wc -l` 与 `*.bin` 同名配对；`work/hook/manifest.tsv` 只有最近一次会话的 9 行，`all/` 里无 manifest |
-| 参考产物 bit62 = 0 | 读 `work/hook/all/hook_out_*.bin` 头 8 字节：低 32 位 == 文件长度、bit62 为 0 |
+| 语料规模 180 份 / 去重 98 份 | `ls data/hook-corpus/all/*.si \| xargs md5sum \| awk '{print $1}' \| sort -u \| wc -l` |
+| 180 组「源码, 产物」配对（**无 entry**） | `ls data/hook-corpus/all/*.si \| wc -l` 与 `*.bin` 同名配对；`tmp/hook/manifest.tsv` 只有最近一次会话的 9 行，`all/` 里无 manifest |
+| 参考产物 bit62 = 0 | 读 `data/hook-corpus/all/hook_out_*.bin` 头 8 字节：低 32 位 == 文件长度、bit62 为 0 |
 | 游戏版本 | `<steamapps>/appmanifest_1444480.acf`（`python libs/tc_common.py` 给 build_id 与 compile.dll 指纹） |
 | 社区前作 | `github.com/michalusio/TC-si`（MIT） |

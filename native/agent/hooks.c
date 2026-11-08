@@ -120,6 +120,9 @@ int agent_hooks_install(const agent_profile* profile) {
         if (!target->hookable || target->prologue_len < 5) continue;
         const target_hook* spec = find_target(target->name);
         if (spec == NULL) continue;
+        /* pump 的 G0（每帧必调/最小化仍调/挂点安全）还没跑过：画像说 hookable 只代表
+           指令可搬移，不代表这个挂点已被验证。真机验证前不自动装，避免拿游戏当试验。 */
+        if (strcmp(target->name, "pump") == 0) continue;
         HMODULE module = target_module(target->module);
         if (module == NULL) continue;
 

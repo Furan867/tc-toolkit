@@ -13,4 +13,10 @@
 
 int agent_call_sim_do(unsigned char command, long long target);
 
+/* 异步调用：submit 后由 pump 执行；poll 按 id 取 phase；cancel 只对 queued 生效。
+   槽不复用，第一版最多 8 个异步调用。 */
+int agent_call_submit(unsigned char command, long long cycle, uint32_t id);
+int agent_call_poll(uint32_t id, const char** phase, int* rc);
+int agent_call_cancel(uint32_t id);
+
 #endif

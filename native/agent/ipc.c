@@ -31,6 +31,8 @@
 #define IPC_OP_STATUS 3u
 #define IPC_OP_CAPTURE_READ 6u
 #define IPC_OP_CALL 7u
+#define IPC_OP_CALL_POLL 8u
+#define IPC_OP_CALL_CANCEL 9u
 #define IPC_OP_HOOK_INSTALL 4u
 #define IPC_OP_HOOK_DISABLE 5u
 #define IPC_OP_AGENT_STOP 10u
@@ -408,18 +410,67 @@ static int serve_one(HANDLE pipe) {
                          "{\"ok\":false,\"phase\":\"failed\","
                          "\"error\":\"bad_args\"}");
             } else {
-                int rc = agent_call_sim_do((unsigned char)command, cycle);
-                const char* error = NULL;
-                if (rc == AGENT_CALL_NO_PUMP) error = "pump_missing";
-                else if (rc == AGENT_CALL_BUSY) error = "busy";
-                else if (rc == AGENT_CALL_TIMEOUT) error = "timeout";
-                int ok = rc == AGENT_CALL_OK;
+                int async = strstr((char*)payload, "\"async\":true") != NULL;
+                if (async) {
+                    int rc = agent_call_submit((unsigned char)command, cycle, request_id);
+                    const char* error = NULL;
+                    if (rc == AGENT_CALL_NO_PUMP) error = "pump_missing";
+                    else if (rc == AGENT_CALL_BUSY) error = "busy";
+                    snprintf(small, sizeof small,
+                             "{\"ok\":%s,\"phase\":\"%s\",\"call_id\":%u,"
+                             "\"target\":\"sim_do\",\"command\":%lld,"
+                             "\"cycle\":%lld%s%s%s}",
+                             error ? "false" : "true", error ? "failed" : "not_started",
+                             request_id, command, cycle,
+                             error ? ",\"error\":\"" : "", error ? error : "",
+                             error ? "\"" : "");
+                } else {
+                    int rc = agent_call_sim_do((unsigned char)command, cycle);
+                    const char* error = NULL;
+                    if (rc == AGENT_CALL_NO_PUMP) error = "pump_missing";
+                    else if (rc == AGENT_CALL_BUSY) error = "busy";
+                    else if (rc == AGENT_CALL_TIMEOUT) error = "timeout";
+                    int ok = rc == AGENT_CALL_OK;
+                    snprintf(small, sizeof small,
+                             "{\"ok\":%s,\"phase\":\"%s\",\"target\":\"sim_do\","
+                             "\"command\":%lld,\"cycle\":%lld%s%s%s}",
+                             ok ? "true" : "false", ok ? "done" : "failed",
+                             command, cycle, error ? ",\"error\":\"" : "",
+                             error ? error : "", error ? "\"" : "");
+                }
+            }
+        } else if (op == IPC_OP_CALL_POLL || op == IPC_OP_CALL_CANCEL) {
+            long long id = 0;
+            if (!find_json_long((char*)payload, "call_id", &id) &&
+                !find_json_long((char*)payload, "request_id", &id)) {
                 snprintf(small, sizeof small,
-                         "{\"ok\":%s,\"phase\":\"%s\",\"target\":\"sim_do\","
-                         "\"command\":%lld,\"cycle\":%lld%s%s%s}",
-                         ok ? "true" : "false", ok ? "done" : "failed",
-                         command, cycle, error ? ",\"error\":\"" : "",
-                         error ? error : "", error ? "\"" : "");
+                         "{\"ok\":false,\"phase\":\"failed\","
+                         "\"error\":\"bad_args\"}");
+            } else if (op == IPC_OP_CALL_CANCEL) {
+                int canceled = agent_call_cancel((uint32_t)id);
+                snprintf(small, sizeof small,
+                         "{\"ok\":%s,\"call_id\":%lld,\"phase\":\"%s\"%s}",
+                         canceled ? "true" : "false", id,
+                         canceled ? "canceled" : "executing",
+                         canceled ? "" : ",\"error\":\"cannot_cancel\"");
+            } else {
+                const char* phase = "failed";
+                int rc = AGENT_CALL_OK;
+                if (!agent_call_poll((uint32_t)id, &phase, &rc)) {
+                    snprintf(small, sizeof small,
+                             "{\"ok\":false,\"call_id\":%lld,\"phase\":\"failed\","
+                             "\"error\":\"unknown_call\"}", id);
+                } else {
+                    const char* error = NULL;
+                    if (rc == AGENT_CALL_NO_PUMP) error = "pump_missing";
+                    else if (rc == AGENT_CALL_BUSY) error = "busy";
+                    else if (rc == AGENT_CALL_TIMEOUT) error = "timeout";
+                    if (strcmp(phase, "failed") != 0) error = NULL;
+                    snprintf(small, sizeof small,
+                             "{\"ok\":true,\"call_id\":%lld,\"phase\":\"%s\"%s%s%s}",
+                             id, phase, error ? ",\"error\":\"" : "",
+                             error ? error : "", error ? "\"" : "");
+                }
             }
         } else if (op == IPC_OP_PING || op == IPC_OP_HELLO) {
             snprintf(small, sizeof small, "{\"ok\":true,\"pid\":%lu}",

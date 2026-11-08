@@ -2,7 +2,7 @@
   "schema": 2,
   "profile_id": "91b60117cd2d26a940e515d4cac34593341d66574396b273ab54e0d1ece924e4",
   "generated_by": "tools/agent_profile.py",
-  "notes": "签名未核实（设计 §13 Q3）：call_allowed 一律 false，只允许记录调用；RVA 只对 profile_id 这一次构建成立，不回落",
+  "notes": "只有 sim_do 的调用契约做过静态核对；其余 target 只允许记录调用；RVA 只对 profile_id 这一次构建成立，不回落",
   "modules": {
     "Turing Complete.exe": {
       "size_of_image": 103485440,
@@ -83,6 +83,25 @@
       "coff_name_pattern": "^jit__modelZsimulationZjitZjit(_u\\d+)?$",
       "prologue_len": 7,
       "prologue_hex": "5756534883ec30",
+      "hookable": true,
+      "hook_blockers": []
+    },
+    "sim_do": {
+      "module": "Turing Complete.exe",
+      "symbol_source": "coff",
+      "coff_name": "sim_do__modelZsimulationZcompile95thread_u3036",
+      "rva": "0x261850",
+      "call_allowed": true,
+      "note": "仿真控制入口：当前构建静态分析为 (void* model, u8 command, i64 target)；只经主线程 pump 调用，不直接写 commands",
+      "symbol_candidates": [
+        {
+          "coff_name": "sim_do__modelZsimulationZcompile95thread_u3036",
+          "rva": "0x261850"
+        }
+      ],
+      "coff_name_pattern": "^sim_do__modelZsimulationZcompile95thread(_u\\d+)?$",
+      "prologue_len": 5,
+      "prologue_hex": "4154555756",
       "hookable": true,
       "hook_blockers": []
     },

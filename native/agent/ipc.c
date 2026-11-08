@@ -12,6 +12,7 @@
 #include "ipc.h"
 
 #include "agent.h"
+#include "call.h"
 #include "capture.h"
 #include "hooks.h"
 #include "profile.h"
@@ -29,6 +30,7 @@
 #define IPC_OP_PING 2u
 #define IPC_OP_STATUS 3u
 #define IPC_OP_CAPTURE_READ 6u
+#define IPC_OP_CALL 7u
 #define IPC_PIPE_BUFFER (64u * 1024u)
 /* status 的 body 上限：profile_id + 每条 target 的六个字段，16 条加起来约 5 KiB。
    装不下时不发半截 JSON（客户端连「哪段坏了」都看不出来），改发一条明确的错误。 */
@@ -300,16 +302,26 @@ static int serve_one(HANDLE pipe) {
         if (version != IPC_VERSION || total < IPC_HEADER_SIZE || total > IPC_MAX_FRAME) return 0;
 
         uint32_t payload_len = total - IPC_HEADER_SIZE;
-        unsigned char drain[256];
-        while (payload_len != 0) {
-            DWORD chunk = payload_len > sizeof drain ? (DWORD)sizeof drain : payload_len;
-            if (!read_exact(pipe, drain, chunk)) return 0;
-            payload_len -= chunk;
-        }
+        /* call 需要读 command/cycle；其余 op 只丢弃 payload。上限按 4 KiB 处理，
+           超过就直接断连（协议有 max_frame，正常客户端不会发巨型 call）。 */
+        unsigned char payload[4096];
+        if (payload_len >= sizeof payload) return 0;
+        if (payload_len != 0 && !read_exact(pipe, payload, payload_len)) return 0;
+        payload[payload_len] = 0;
 
-        char small[128];
+        char small[256];
         const char* body = small;
-        if (op == IPC_OP_PING || op == IPC_OP_HELLO) {
+        if (op == IPC_OP_CALL) {
+            long command = 0, cycle = 0;
+            const char* p = strstr((char*)payload, "\"command\"");
+            if (p != NULL) command = strtol(p + 10, NULL, 10);
+            p = strstr((char*)payload, "\"cycle\"");
+            if (p != NULL) cycle = strtol(p + 8, NULL, 10);
+            int ok = agent_call_sim_do((unsigned char)command, (long long)cycle);
+            snprintf(small, sizeof small,
+                     "{\"ok\":%s,\"target\":\"sim_do\",\"command\":%ld,\"cycle\":%ld}",
+                     ok ? "true" : "false", command, cycle);
+        } else if (op == IPC_OP_PING || op == IPC_OP_HELLO) {
             snprintf(small, sizeof small, "{\"ok\":true,\"pid\":%lu}",
                      (unsigned long)GetCurrentProcessId());
         } else if (op == IPC_OP_STATUS) {

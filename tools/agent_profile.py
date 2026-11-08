@@ -83,6 +83,7 @@ class TargetSpec:
     note: str             # 同名前缀有多个符号时，凭什么选这一个
     coff_pattern: str | None = None
     export_name: str | None = None
+    call_allowed: bool = False  # 只有签名已核实的底层调用入口才置 true
 
 
 TARGET_SPECS = (
@@ -106,6 +107,14 @@ TARGET_SPECS = (
         module=tc_common.GAME_EXE_NAME,
         coff_pattern=r"^jit__modelZsimulationZjitZjit(_u\d+)?$",
         note="与 simplexc/tools/verify_game_contract.py 的 SYM_JIT 同一条",
+    ),
+    TargetSpec(
+        name="sim_do",
+        module=tc_common.GAME_EXE_NAME,
+        coff_pattern=r"^sim_do__modelZsimulationZcompile95thread(_u\d+)?$",
+        note="仿真控制入口：当前构建静态分析为 (void* model, u8 command, i64 target)；"
+             "只经主线程 pump 调用，不直接写 commands",
+        call_allowed=True,
     ),
     TargetSpec(
         name="pump",
@@ -398,7 +407,7 @@ def resolve_target(spec: TargetSpec, image: ModuleImage, objdump_path: str) -> d
         "symbol_source": symbol_source,
         "coff_name": symbol_name,
         "rva": f"0x{rva:x}",
-        "call_allowed": False,      # 签名未核实（设计 §13 Q3）：只允许记录调用
+        "call_allowed": spec.call_allowed,
         "note": spec.note,
         "symbol_candidates": candidates,
     }
@@ -418,7 +427,7 @@ def build_profile(game_dir: Path) -> dict[str, Any]:
         "schema": SCHEMA,
         "profile_id": game_profile.profile_id(headers),
         "generated_by": "tools/agent_profile.py",
-        "notes": "签名未核实（设计 §13 Q3）：call_allowed 一律 false，只允许记录调用；"
+        "notes": "只有 sim_do 的调用契约做过静态核对；其余 target 只允许记录调用；"
                  "RVA 只对 profile_id 这一次构建成立，不回落",
         "modules": {
             name: {

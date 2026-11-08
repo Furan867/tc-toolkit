@@ -30,7 +30,8 @@
 ## 真机证据
 
 - 默认四 hook（parse/preorder/jit/pump）稳定；`status` 计数验证 `jit` 真机命中 1 次（parse 445、preorder 2、pump 11）；
-  target 逐项 `state=ok/unavailable`，缺 hook 时顶层 `state=partial`。
+  target 逐项 `state=ok/unavailable`，缺 hook 时顶层 `state=partial`；
+  status 也带 capture 的 first/last/dropped/truncated。
 - pump 单装 3 s 319 次命中、同一线程、`dropped=0/truncated=0`；最小化 2 s 仍命中 220 次，
   恢复后继续增长，游戏稳定。
 - `call target=sim_do args=[1,0]` 在默认配置下成功；`args=[0,0]` 也成功；未知 target / 参数个数错误回明确错误码；无 pump 回 `pump_missing`。`async:true` 的 `call_id` 可 `call.poll` 到 done，未取走的调用可 `call.cancel`。

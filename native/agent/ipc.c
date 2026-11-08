@@ -266,7 +266,17 @@ static void build_status_body(char* out, size_t cap) {
         json_raw(&body, agent_hooks_enabled() ? "true" : "false");
         json_raw(&body, ",\"hooks_active\":");
         json_raw(&body, agent_hooks_enabled() ? "true" : "false");
-        json_raw(&body, "}");
+        uint64_t first = 0, last = 0, dropped = 0, truncated = 0;
+        agent_capture_stats(&first, &last, &dropped, &truncated);
+        json_raw(&body, ",\"capture\":{\"first_seq\":");
+        json_uint(&body, first);
+        json_raw(&body, ",\"last_seq\":");
+        json_uint(&body, last);
+        json_raw(&body, ",\"dropped\":");
+        json_uint(&body, dropped);
+        json_raw(&body, ",\"truncated\":");
+        json_uint(&body, truncated);
+        json_raw(&body, "}}");
     }
 
     if (body.overflow) {

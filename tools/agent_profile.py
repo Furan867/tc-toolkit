@@ -109,14 +109,6 @@ TARGET_SPECS = (
         note="与 simplexc/tools/verify_game_contract.py 的 SYM_JIT 同一条",
     ),
     TargetSpec(
-        name="sim_do",
-        module=tc_common.GAME_EXE_NAME,
-        coff_pattern=r"^sim_do__modelZsimulationZcompile95thread(_u\d+)?$",
-        note="仿真控制入口：当前构建静态分析为 (void* model, u8 command, i64 target)；"
-             "只经主线程 pump 调用，不直接写 commands",
-        call_allowed=True,
-    ),
-    TargetSpec(
         name="pump",
         module=GAME_ENGINE_MODULE,
         # ImGui::InvisibleButton：导出入口可直接改写（igEnd 是 jmp thunk，不可 hook）。
@@ -124,6 +116,14 @@ TARGET_SPECS = (
         export_name="igInvisibleButton",
         note="game_engine.dll 导出的 ImGui::InvisibleButton；pump 观察挂点候选，"
              "每帧次数/最小化行为必须 G0 实测后才当控制点用",
+    ),
+    TargetSpec(
+        name="sim_do",
+        module=tc_common.GAME_EXE_NAME,
+        coff_pattern=r"^sim_do__modelZsimulationZcompile95thread(_u\d+)?$",
+        note="仿真控制入口：当前构建静态分析为 (void* model, u8 command, i64 target)；"
+             "只经主线程 pump 调用，不直接写 commands",
+        call_allowed=True,
     ),
 )
 

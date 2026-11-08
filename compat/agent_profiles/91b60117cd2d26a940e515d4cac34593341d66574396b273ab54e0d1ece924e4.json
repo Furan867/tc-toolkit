@@ -86,6 +86,19 @@
       "hookable": true,
       "hook_blockers": []
     },
+    "pump": {
+      "module": "game_engine.dll",
+      "symbol_source": "export",
+      "coff_name": "igInvisibleButton",
+      "rva": "0x21800",
+      "call_allowed": false,
+      "note": "game_engine.dll 导出的 ImGui::InvisibleButton；pump 观察挂点候选，每帧次数/最小化行为必须 G0 实测后才当控制点用",
+      "symbol_candidates": [],
+      "prologue_len": 9,
+      "prologue_hex": "4883ec384889542420",
+      "hookable": true,
+      "hook_blockers": []
+    },
     "sim_do": {
       "module": "Turing Complete.exe",
       "symbol_source": "coff",
@@ -102,19 +115,6 @@
       "coff_name_pattern": "^sim_do__modelZsimulationZcompile95thread(_u\\d+)?$",
       "prologue_len": 5,
       "prologue_hex": "4154555756",
-      "hookable": true,
-      "hook_blockers": []
-    },
-    "pump": {
-      "module": "game_engine.dll",
-      "symbol_source": "export",
-      "coff_name": "igInvisibleButton",
-      "rva": "0x21800",
-      "call_allowed": false,
-      "note": "game_engine.dll 导出的 ImGui::InvisibleButton；pump 观察挂点候选，每帧次数/最小化行为必须 G0 实测后才当控制点用",
-      "symbol_candidates": [],
-      "prologue_len": 9,
-      "prologue_hex": "4883ec384889542420",
       "hookable": true,
       "hook_blockers": []
     }

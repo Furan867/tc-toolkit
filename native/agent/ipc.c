@@ -255,6 +255,7 @@ static void build_status_body(char* out, size_t cap) {
 static void build_capture_body(char* out, size_t cap) {
     if (cap == 0) return;
     out[0] = 0;
+    agent_capture_flush();
     json_buf body = {out, cap, 0, 0};
     agent_capture_entry entries[IPC_CAPTURE_MAX_RECORDS];
     size_t count = agent_capture_read(entries, IPC_CAPTURE_MAX_RECORDS);

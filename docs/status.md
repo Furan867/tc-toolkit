@@ -36,7 +36,8 @@
   （`parse_state` 63、`preorder` 1），`jit` 尚未触发。
 - `hook.disable` 真机验证：disable 后 `last_seq` 停在 448，`hooks_enabled=false`，游戏稳定；
   `hook.install` 可 re-arm，status 回 `hooks_enabled=true`（空闲时 capture 未增长，未证明恢复采样）。
-  pump 最小化/失焦行为仍未测。
+- `capture.read` 真机落盘：`tmp/agent/<pid>_<starttime>/capture.jsonl` 共 448 行，
+  首行 `parse_state`、次行 `preorder`；pump 最小化/失焦行为仍未测。
 - 还没有：capture 落盘、pump 最小化/失焦验证、`jit` 真机命中；
   `simctl` 仍是默认控制路径。
 - 设计开放问题：Steam 启动下 loader 做父进程、pump 挂点、`preorder`/`parse_state`/`jit` 签名、

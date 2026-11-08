@@ -1,25 +1,40 @@
 #include "capture.h"
 
+#include "profile.h"
 #include "ring.h"
 
 #include <windows.h>
 
+#include <stdio.h>
 #include <string.h>
 
 #define CAPTURE_CAPACITY 4096
 #define CAPTURE_SLOT sizeof(agent_capture_entry)
 
 static forward_ring* g_ring;
+static char g_capture_path[MAX_PATH];
 
-int agent_capture_init(void) {
+int agent_capture_init(const char* cfg) {
     if (g_ring != NULL) return 0;
     g_ring = forward_ring_create(CAPTURE_CAPACITY, CAPTURE_SLOT);
+    g_capture_path[0] = '\0';
+    if (cfg != NULL && cfg[0] != '\0') {
+        const char* slash = strrchr(cfg, '\\');
+        if (slash != NULL) {
+            size_t dir_len = (size_t)(slash - cfg) + 1;
+            if (dir_len + sizeof "capture.jsonl" <= sizeof g_capture_path) {
+                memcpy(g_capture_path, cfg, dir_len);
+                memcpy(g_capture_path + dir_len, "capture.jsonl", sizeof "capture.jsonl");
+            }
+        }
+    }
     return g_ring == NULL ? 1 : 0;
 }
 
 void agent_capture_shutdown(void) {
     forward_ring_destroy(g_ring);
     g_ring = NULL;
+    g_capture_path[0] = '\0';
 }
 
 void agent_capture_record(uint32_t target_index) {
@@ -60,4 +75,32 @@ void agent_capture_stats(uint64_t* first_seq, uint64_t* last_seq, uint64_t* drop
     if (last_seq != NULL) *last_seq = st.last_seq;
     if (dropped != NULL) *dropped = st.dropped;
     if (truncated != NULL) *truncated = st.truncated;
+}
+
+void agent_capture_flush(void) {
+    if (g_ring == NULL || g_capture_path[0] == '\0') return;
+    agent_capture_entry entries[CAPTURE_CAPACITY];
+    size_t n = agent_capture_read(entries, CAPTURE_CAPACITY);
+    uint64_t first_seq = 0;
+    agent_capture_stats(&first_seq, NULL, NULL, NULL);
+    HANDLE file = CreateFileA(g_capture_path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return;
+    const agent_profile* profile = agent_profile_current();
+    for (size_t i = 0; i < n; ++i) {
+        const char* name = "unknown";
+        if (profile != NULL && entries[i].target_index < profile->target_count)
+            name = profile->targets[entries[i].target_index].name;
+        char line[256];
+        int len = snprintf(line, sizeof line,
+                           "{\"seq\":%llu,\"tid\":%lu,\"qpc\":%llu,"
+                           "\"target\":\"%s\",\"phase\":\"entry\","
+                           "\"args\":[],\"result\":null,\"truncated\":false}\n",
+                           (unsigned long long)(first_seq + i), (unsigned long)entries[i].tid,
+                           (unsigned long long)entries[i].qpc, name);
+        if (len <= 0 || (size_t)len >= sizeof line) continue;
+        DWORD wrote = 0;
+        (void)WriteFile(file, line, (DWORD)len, &wrote, NULL);
+    }
+    CloseHandle(file);
 }

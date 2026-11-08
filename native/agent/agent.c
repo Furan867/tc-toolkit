@@ -104,7 +104,7 @@ int agent_start(const char* cfg) {
         InterlockedExchange(&g_running, 0);
         return rc;
     }
-    (void)agent_capture_init();
+    (void)agent_capture_init(cfg);
     (void)agent_pump_init();
     if (agent_profile_current() != NULL) {
         (void)agent_hooks_install(agent_profile_current());

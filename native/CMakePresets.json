@@ -1,0 +1,20 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "mingw",
+      "displayName": "w64devkit (MinGW-w64 GCC) + Ninja",
+      "description": "工具链从 PATH 找（MinGW-w64 GCC，见 ../cmake/toolchain-mingw-w64devkit.cmake），产物落 native/build/",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "toolchainFile": "${sourceDir}/../cmake/toolchain-mingw-w64devkit.cmake"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "mingw",
+      "configurePreset": "mingw",
+      "description": "不指定 targets = CMake 的 ALL 组（tc_agent.dll + tc_loader.exe）"
+    }
+  ]
+}

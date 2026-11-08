@@ -1,0 +1,45 @@
+# native/ 的构建定义：目前只出两个骨架产物 —— tc_agent.dll（游戏进程内）与 tc_loader.exe（注入方）。
+#
+# 为什么单独一份而不是挂进 simplexc：设计上 `native/CMakeLists.txt` 是 native 侧目标的**唯一**
+# 定义处（docs/specs/2026-11-08-game-hook-control-infrastructure.md §4），simplexc 以后用
+# `add_subdirectory(native)` 复用；那一步还没落地，所以现在自己 `project()` 一份、能单独配置。
+#
+# 用法（在仓库根）：
+#   cmake -S native -B native/build -G Ninja \
+#         -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchain-mingw-w64devkit.cmake
+#   cmake --build native/build
+# 或 `cmake --preset mingw && cmake --build --preset mingw`（在 native/ 里跑）。
+#
+# 工具链是 MinGW-w64 GCC（w64devkit，从 PATH 找）—— 与 simplexc 同一份 toolchain 文件，不走 MSVC。
+cmake_minimum_required(VERSION 3.21)
+
+project(tc_native LANGUAGES C)
+
+# C11 写死在全局：本目录没有第二套标准要照顾。`_REQUIRED ON` 让不支持的编译器在 configure 期
+# 就失败，而不是悄悄退到更老的标准；`_EXTENSIONS OFF` 关掉 GNU 那套扩展。
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+# `-Werror` 与 `-Wall` 一起挂：告警修干净之后它才是「下次不许新增告警」的判据 —— 骨架阶段铺好，
+# 后面写 hook / IPC 时新告警当场编不过。
+add_compile_options(-Wall -Werror)
+
+# 产物落 `<构建目录>/`（约定 = native/build，见上面的用法）：Ninja 单配置默认就是这里，
+# 显式写出来是因为「产物在 native/build/」是约定的一部分，不该依赖生成器默认值。
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+# ---------------------------------------------------------------- tc_agent.dll
+# 游戏进程内的 agent 壳（spec §5.3/§6）：DllMain 只保存 HINSTANCE / 关线程通知 / 清全局，
+# 真正的初始化由导出的 `agent_start` 触发。
+add_library(tc_agent SHARED agent/agent.c)
+# 产物名是 tc_agent.dll（不是 libtc_agent.dll）：loader 与部署脚本按这个名字找它。
+set_target_properties(tc_agent PROPERTIES
+  PREFIX ""
+  OUTPUT_NAME "tc_agent")
+target_include_directories(tc_agent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent")
+
+# ---------------------------------------------------------------- tc_loader.exe
+# 注入方（spec §5.1）：native 侧**唯一**允许写目标进程 / 改线程上下文的地方。
+add_executable(tc_loader loader/loader.c)
+set_target_properties(tc_loader PROPERTIES OUTPUT_NAME "tc_loader")

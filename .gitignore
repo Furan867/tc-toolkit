@@ -22,6 +22,9 @@
 /hotspot/consumer/compile_commands.json
 /hotspot/config.ini
 
+# native：agent/loader 的构建产物
+/native/build/
+
 # 各层通用的系统 / Python 垃圾
 **/__pycache__/
 **/*.pyc

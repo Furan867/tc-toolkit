@@ -1,9 +1,9 @@
 #!python3
 """壳的失败路径 / 熔断 / 回退 / 超时的**离线判据**（一条命令跑完，入库版）。
 
-判据语义与 `work/tmp/hook_test/harness.py`（一次性前身）一致；相对它的改动只有三处：
-工作目录统一到 `work/tmp/hook_offline/`、每个 case 返回结构化结果（供
-`simplexc/tools/check.py` 汇总）、替身改写器由本文件自己落盘（不再依赖 work/tmp 里的散件）。
+判据语义与 `tmp/hook_test/harness.py`（一次性前身）一致；相对它的改动只有三处：
+工作目录统一到 `tmp/hook_offline/`、每个 case 返回结构化结果（供
+`simplexc/tools/check.py` 汇总）、替身改写器由本文件自己落盘（不再依赖 tmp/ 里的散件）。
 
 跑什么
 ------
@@ -74,8 +74,8 @@
 摘要）：两份 dll 用**不同形状**的目标编（单文件 C vs C+C++ 链核心），`refcmp` 判的是
 两者在 reference 模式下转发给 `compile_real.dll` 的产物，与这个标志无关。
 
-⚠ 不碰 `work/hook/` 与 `work/opt/`：路径宏全部 `-D` 到 `work/tmp/hook_offline/` 下。
-`HOOK_LOG_DIR`（hook.log 所在的目录，工作区壳的默认值是 OUT_DIR = `work/hook/`）也 `-D`
+⚠ 不碰 `tmp/hook/` 与 `tmp/opt/`：路径宏全部 `-D` 到 `tmp/hook_offline/` 下。
+`HOOK_LOG_DIR`（hook.log 所在的目录，工作区壳的默认值是 OUT_DIR = `tmp/hook/`）也 `-D`
 到 case 的 `opt/` —— `snapshot()` 就是从那里读日志的。
 
 用法
@@ -83,7 +83,7 @@
     python simplexc/tools/hook_offline.py                 # 先 build，再每个 case 一个子进程
     python simplexc/tools/hook_offline.py --list
     python simplexc/tools/hook_offline.py --case ours-nosrc
-    python simplexc/tools/hook_offline.py --json work/tmp/hook_offline/last.json
+    python simplexc/tools/hook_offline.py --json tmp/hook_offline/last.json
 
 退出码 0 = 全过。
 """
@@ -111,9 +111,10 @@ ROOT = os.path.dirname(SIMPLEXC)                       # tc-toolkit/
 # 静态检查器（pyright）只认这种，`sys.path` 里塞 <repo>/tools 它解析不到。
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
+from libs import paths  # noqa: E402
 from libs.tc_common import game_dir  # noqa: E402
 
-WORK = os.path.join(ROOT, "work", "tmp", "hook_offline")
+WORK = os.path.join(paths.tmp_dir(), "hook_offline")
 BIN = os.path.join(WORK, "bin")                        # 两份壳 + compile_real.dll 同居一处
 RESULT_DIR = os.path.join(WORK, "results")
 STUB = os.path.join(WORK, "tools", "rewrite_stub.py")
@@ -160,7 +161,7 @@ STUB_SOURCE = '''#!python3
 """转发层离线判据的**替身改写器**（由 `simplexc/tools/hook_offline.py` 落盘）。
 
 为什么不用真的 `tools/optimize_image.py`：它会 `import hook_log`，而 `hook_log.PATH`
-是按自身位置算的 —— 写死在 `work/opt/hook.log`。离线判据不该往那份活日志里掺行
+是按自身位置算的 —— 写死在 `tmp/opt/hook.log`。离线判据不该往那份活日志里掺行
 （bench_rewrite 靠数它的新行），所以测试构建把 OPT_SCRIPT 指到这个替身：它只做
 「等长搬运」（raw → opt，逐字节相同），不碰任何共享状态。
 
@@ -245,7 +246,7 @@ def baseline_source_text():
     text = baseline_source_bytes().decode("utf-8")
     # 为什么是这 5 个：CMake 里那份路径宏只要挡 OUT_DIR / OPT_DIR / OPT_INI / OPT_SCRIPT（HOOK_LOG_DIR
     # 在基线源里本来就带 #ifndef），第 5 个 OURS_BLOB 是基线壳自己的路径宏（没有 -D）。挡不住的
-    # 后果：那份 dll 按写死的默认值往 work/hook/ 的活数据里写（加载时还会清空它）。
+    # 后果：那份 dll 按写死的默认值往 tmp/hook/ 的活数据里写（加载时还会清空它）。
     names = {"OUT_DIR", "OPT_DIR", "OPT_SCRIPT", "OPT_INI", "OURS_BLOB"}
     out, wrapped = [], 0
     for ln in text.split("\n"):
@@ -1041,7 +1042,7 @@ def _write_json(path, payload):
 def main(argv=None):
     utf8_stdout()
     ap = argparse.ArgumentParser(
-        description="壳的离线判据：失败/回退/超时 + reference 不回归（工作目录 work/tmp/hook_offline/）")
+        description="壳的离线判据：失败/回退/超时 + reference 不回归（工作目录 tmp/hook_offline/）")
     ap.add_argument("--list", action="store_true", help="列出 case 名")
     ap.add_argument("--case", default=None, help="只跑一个 case（本进程内）")
     ap.add_argument("--json", default=None, help="把结构化结果写到这个 JSON")

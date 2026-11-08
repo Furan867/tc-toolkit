@@ -35,7 +35,6 @@ def demangle_symbol_loose(sym: str):
 DLL = tc_common.game_dll()
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # 仓库根（tools/decompile/ 的上两级）
 OUTROOT = os.path.join(_ROOT, "recovered", "compiler-src")
-WORK = os.path.join(_ROOT, "work")
 
 out = subprocess.run(
     [tc_common.tool("nm"), DLL],

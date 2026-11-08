@@ -1,7 +1,7 @@
 #!python3
 """按模块 / 函数名 / 地址查询符号表。
 
-数据源（均在 work/ 下，由 nm 与 pdata_bounds.py 生成）:
+数据源（均在 data/ 下，由 nm 与 pdata_bounds.py 生成）:
     symbols_raw.txt        nm 输出（函数名 + 地址）
     function_bounds.tsv    .pdata 函数边界（用于给出函数体大小）
 
@@ -24,7 +24,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-WORK = os.path.join(ROOT, "work")
+DATA = os.path.join(ROOT, "data")
 
 # 复用 nim_demangle.py 的 demangle 实现（不执行其写文件部分）
 _DEMANGLER = os.path.join(HERE, "nim_demangle.py")
@@ -40,7 +40,7 @@ def load_demangler():
 
 def load_bounds(exe_hint=None):
     """地址(VA) -> (end, size)"""
-    path = os.path.join(WORK, "function_bounds.tsv")
+    path = os.path.join(DATA, "function_bounds.tsv")
     out = {}
     if not os.path.isfile(path):
         return out
@@ -61,7 +61,7 @@ def load_bounds(exe_hint=None):
 
 def load_symbols(demangle):
     """产出 (module, funcname, addr)。funcname 用 demangle 后的可读名。"""
-    path = os.path.join(WORK, "symbols_raw.txt")
+    path = os.path.join(DATA, "symbols_raw.txt")
     if not os.path.isfile(path):
         print(f"错误: 找不到 {path}，请先重取符号表", file=sys.stderr)
         sys.exit(1)

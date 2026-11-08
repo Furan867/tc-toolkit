@@ -157,7 +157,7 @@ std::string ty_key(const Ty& ty) {
 }
 
 /* `size(x)` 的单位是**位**（`docs/facts/semantics.md` 的泛型一条）。整型给的是**声明位宽**
- * （实测 `U5`→5、`U33`→33、`U40`→40，复现见 `work/tmp/fix2/notes2.md` 阶段 B），不是
+ * （实测 `U5`→5、`U33`→33、`U40`→40），不是
  * `storage_bytes*8`（那会给 8/64/64）。其余种类与 `storage_bytes` 同一处。Enum 是例外（U-L5：
  * 只有 1/2 字节两档，而它的存储宽度是 1 个机器字），所以它在这里报掉，不静默给一个错的 64。 */
 int size_bits(const Ty& ty, Span span) {

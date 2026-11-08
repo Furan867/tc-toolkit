@@ -345,7 +345,7 @@ OwnedModule build_module(const Frontend& fe, std::string source_name) {
   OwnedModule out;
   /* 顶层未知行（`decls.cc:479-484` 记进 `top_unsupported`）以前只写不读：那行既不进声明表、也不进
    * 解析器，于是「这不是 simplex 能认的一行」没有任何痕迹，文件照出 blob（P5）。98 份语料里
-   * **0 份**走到这里（`work/tmp/s3/notes-p145.md`），所以改成显式失败：责任 = 未实现（分不清是
+   * **0 份**走到这里，所以改成显式失败：责任 = 未实现（分不清是
    * 用户拼错还是我们没接的顶层构造）、阶段 = 语法（声明扫描属前端）、span = 行号 + 原文。 */
   if (!fe.top_unsupported.empty()) {
     const std::pair<int, std::string>& first = fe.top_unsupported.front();

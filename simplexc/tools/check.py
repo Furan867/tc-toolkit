@@ -34,7 +34,7 @@
     python simplexc/tools/check.py                       # 全部步骤
     python simplexc/tools/check.py --list
     python simplexc/tools/check.py --only corpus --only hook_offline
-    python simplexc/tools/check.py --json work/tmp/check/last.json
+    python simplexc/tools/check.py --json tmp/check/last.json
 """
 from __future__ import annotations
 
@@ -54,7 +54,12 @@ from collections import OrderedDict
 HERE = os.path.dirname(os.path.abspath(__file__))
 SIMPLEXC = os.path.dirname(HERE)
 ROOT = os.path.dirname(SIMPLEXC)                       # tc-toolkit/
-WORK = os.path.join(ROOT, "work", "tmp", "check")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from libs import paths  # noqa: E402
+
+WORK = os.path.join(paths.tmp_dir(), "check")
 
 CORPUS = os.path.join(HERE, "recompile_corpus.py")
 SELFTEST = os.path.join(HERE, "host", "selftest.py")
@@ -62,7 +67,7 @@ HOOK_OFFLINE = os.path.join(HERE, "hook_offline.py")
 PROBE = os.path.join(HERE, "probe_006.py")
 BLOB_BASELINE = os.path.join(HERE, "blob_baseline.py")
 BASELINE_DIR = os.path.join(HERE, "baseline")
-BASELINE_BLOBS = os.path.join(ROOT, "work", "tmp", "baseline-blobs")
+BASELINE_BLOBS = os.path.join(paths.tmp_dir(), "baseline-blobs")
 
 CORPUS_SRC = os.path.join("simplexc", "corpus", "src", "006.si")
 CORPUS_BIN = os.path.join("simplexc", "corpus", "ref", "006.bin")
@@ -273,7 +278,7 @@ def step_lower_equiv(ctx):
 def step_blob_baseline(ctx):
     """重构（`lower/` → `sema/` + `codegen/`）的硬判据：每份语料的装配产物在重构前后等价。
 
-    缺产物目录是 SKIP 不是 FAIL：`work/tmp/baseline-blobs/` 体积大不进 git，别的机器 / 别的
+    缺产物目录是 SKIP 不是 FAIL：`tmp/baseline-blobs/` 体积大不进 git，别的机器 / 别的
     worktree 本来就没有 —— 那说明这台机器还没 record，不是重构把产物改坏了。判等清单在 git 里。
     """
     record_hint = f"python simplexc/tools/blob_baseline.py --record {rel(BASELINE_DIR)}"

@@ -556,7 +556,7 @@ void require_stub_imports(const Image& image,
 
 void Trace::attach(uc_engine* uc) {
     uc_ = uc;
-    // begin=1, end=0 = 「所有地址」（与 `work/tmp/unicorn_sdk/bench.cc` 同一个写法）。
+    // begin=1, end=0 = 「所有地址」。
     check(uc_hook_add(uc, &code_hook_, UC_HOOK_CODE, reinterpret_cast<void*>(&Trace::code_hook), this,
                       1, 0),
           "Trace: 挂 code hook");

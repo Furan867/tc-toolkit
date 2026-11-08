@@ -18,11 +18,11 @@
 
 生成物所在：
 
-    work/hook/  转发层捕获：hook_src_NNN.si / hook_out_NNN.bin / manifest.tsv（每次加载清空）
-    work/opt/   转发层工作区：NNN.raw.bin / NNN.opt.bin（**改写后**、真正写回游戏的那份）
+    tmp/hook/   转发层捕获：hook_src_NNN.si / hook_out_NNN.bin / manifest.tsv（每次加载清空）
+    tmp/opt/    转发层工作区：NNN.raw.bin / NNN.opt.bin（**改写后**、真正写回游戏的那份）
 
-产物落在哪一边取决于这一趟走没走改写器：走了 → `work/opt/NNN.opt.bin`；没走
-（`impl=ours`，我们自己的产物不过改写器）→ `work/hook/hook_out_NNN.bin`。所以
+产物落在哪一边取决于这一趟走没走改写器：走了 → `tmp/opt/NNN.opt.bin`；没走
+（`impl=ours`，我们自己的产物不过改写器）→ `tmp/hook/hook_out_NNN.bin`。所以
 「编号 → 产物」必须两条腿都看，只认 `opt.bin` 会让那几趟从编号序列里消失，监听程序
 于是把这一趟标成上一轮的编号（M4 实测：#009 的 ours 轮被标成 #008）。
 """
@@ -87,8 +87,8 @@ def _name3(num: str | None) -> str | None:
 def product_path(num: str | None) -> Path | None:
     """这一趟**真正写回游戏**的那份机器码的路径；没有产物返回 None。
 
-    改写过的产物优先（`work/opt/NNN.opt.bin` —— 改写器最后才落盘的那份）；没有它时
-    退回转发层捕获 `work/hook/hook_out_NNN.bin`：那正是「没过改写器」的产物的落点
+    改写过的产物优先（`tmp/opt/NNN.opt.bin` —— 改写器最后才落盘的那份）；没有它时
+    退回转发层捕获 `tmp/hook/hook_out_NNN.bin`：那正是「没过改写器」的产物的落点
     （`done_rounds` 里终态是 `impl` 的那趟，或改写器中途放弃），游戏跑的都是这一份。
     """
     name = _name3(num)
@@ -218,7 +218,7 @@ def compile_points() -> list[Product]:
 
 
 def scan_captures(seen: set[str]) -> list[str]:
-    """新出现的**转发层捕获**编号（`work/hook/hook_out_NNN.bin`）；首次调用的返回值要丢弃。
+    """新出现的**转发层捕获**编号（`tmp/hook/hook_out_NNN.bin`）；首次调用的返回值要丢弃。
 
     它只用来发现「编译发生了」：转发层刚落盘、改写子进程还没跑完，这时没有可报的
     身份。一次编译会先后落 `hook_src_NNN.si` 与 `hook_out_NNN.bin`，只认后者，
@@ -228,8 +228,8 @@ def scan_captures(seen: set[str]) -> list[str]:
 
 
 def hook_log_path() -> Path:
-    """`hook.log` 的路径 —— **唯一来源是 `hook_log.PATH`**（下一批把它从 `work/opt/`
-    挪到 `work/hook/` 时只改那一处，这里自动跟着走）。"""
+    """`hook.log` 的路径 —— **唯一来源是 `hook_log.PATH`**（它从 `opt/`
+    挪到 `hook/` 时只改那一处，这里自动跟着走）。"""
     return Path(hook_log.PATH)
 
 

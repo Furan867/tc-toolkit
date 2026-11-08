@@ -18,8 +18,8 @@ r"""stdlib 全量编译的尺子：现在能编到第几行、卡在哪类构造
 ----
     python simplexc/tools/stdlib_check.py                   # 进度表（默认编 corpus/stdlib_prefix.si）
     python simplexc/tools/stdlib_check.py --json            # 同上，机器读（纯 ASCII，中文转义）
-    python simplexc/tools/stdlib_check.py --json > work/tmp/stdlib_check/prev.json
-    python simplexc/tools/stdlib_check.py --compare work/tmp/stdlib_check/prev.json   # 推进了几行
+    python simplexc/tools/stdlib_check.py --json > tmp/stdlib_check/prev.json
+    python simplexc/tools/stdlib_check.py --compare tmp/stdlib_check/prev.json   # 推进了几行
 
 `--compare` 只读旧结果的 `reach_line`；没有旧结果就跳过，不算失败。
 `--json` 的内容与进度表相同，但纯 ASCII（中文转义成 \uXXXX），这样 `json.load(open(path))`

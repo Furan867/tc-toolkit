@@ -24,7 +24,7 @@ E 为什么恒报 UNKNOWN：这是「全程序没有任何一处读头 word」�
 定位方式（每条断言的「定位」行都会写出实际用的那一招）
 ------------------------------------------------------
 1. PE 头 / 节表 / 导出表 / COFF 符号表 / `.pdata` 全部本脚本自己解析（纯 Python），
-   不复用 `work/symbols/*`（那些是上一次会话的快照，Steam 更新后必然过时）。
+   不复用 `data/symbols/*`（那些是上一次会话的快照，Steam 更新后必然过时）。
 2. 函数地址 = COFF 符号名正则匹配；函数长度 = `.pdata` 的 RUNTIME_FUNCTION 条目
    （没有对应条目时退化成「同一节里下一个函数符号」并在输出里注明）。
 3. 函数体内的指令模式：`objdump -d --start-address/--stop-address` **只反汇编那一段**
@@ -1027,7 +1027,7 @@ def print_report(ctx, version, results):
     print(f"buildid    : {version['buildid'] or '未读到'}   (appmanifest: {version['acf']}"
           + (f", LastUpdated {version['last_updated']}" if version['last_updated'] else "") + ")")
     print(f"符号表     : {version['func_symbols']} 个函数符号 / {version['pdata_entries']} 条 .pdata 条目"
-          f"（本脚本自己解析 PE，不用 work/symbols 快照）")
+          f"（本脚本自己解析 PE，不用 data/symbols 快照）")
     print(f"objdump    : {version['objdump']}")
     print()
     for r in results:

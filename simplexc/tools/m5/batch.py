@@ -64,9 +64,10 @@ REF_DIR = os.path.join(SIMPLEXC, "corpus", "ref")
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 # 游戏目录的定义只在 `libs/tc_common.py` 的 `game_dir()` 一处（环境变量 → Steam 库 → 安装目录）。
+from libs import paths  # noqa: E402
 from libs.tc_common import GAME_REAL_DLL_NAME, game_dir  # noqa: E402
 
-DEFAULT_OUT_DIR = os.path.join(ROOT, "work", "tmp", "m5batch")
+DEFAULT_OUT_DIR = os.path.join(paths.tmp_dir(), "m5batch")
 MAX_JOBS = 12                     # difftrace README 的实测：16 路只比 12 路快 7%，多占 1.75 GB
 
 # M5 stdlib：拼在每份语料之前一起编译的固定前缀（从 compile_real.dll 原样提取，见
@@ -557,15 +558,15 @@ def write_report(rows, summary, path, args, total, order):
     w("")
     w("## 复现一份\n")
     w("```\n"
-      "simplexc/build/simplexc_cli.exe --src simplexc/corpus/src/<id>.si --out work/tmp/m5batch/blobs/<id>.bin\n"
+      "simplexc/build/simplexc_cli.exe --src simplexc/corpus/src/<id>.si --out tmp/m5batch/blobs/<id>.bin\n"
       "simplexc/build/difftrace.exe run --src simplexc/corpus/src/<id>.si --bin simplexc/corpus/ref/<id>.bin "
       f"--target {args.ticks} --seed {args.seed} --dll-dir <游戏目录> "
-      "--save work/tmp/m5batch/seq/<id>.ref.seq --json\n"
-      "simplexc/build/difftrace.exe run --src simplexc/corpus/src/<id>.si --bin work/tmp/m5batch/blobs/<id>.bin "
+      "--save tmp/m5batch/seq/<id>.ref.seq --json\n"
+      "simplexc/build/difftrace.exe run --src simplexc/corpus/src/<id>.si --bin tmp/m5batch/blobs/<id>.bin "
       f"--target {args.ticks} --seed {args.seed} --dll-dir <游戏目录> "
-      "--save work/tmp/m5batch/seq/<id>.ours.seq --json\n"
-      "simplexc/build/difftrace.exe diff --state work/tmp/m5batch/seq/<id>.ref.seq "
-      "work/tmp/m5batch/seq/<id>.ours.seq --src simplexc/corpus/src/<id>.si --classify --json\n"
+      "--save tmp/m5batch/seq/<id>.ours.seq --json\n"
+      "simplexc/build/difftrace.exe diff --state tmp/m5batch/seq/<id>.ref.seq "
+      "tmp/m5batch/seq/<id>.ours.seq --src simplexc/corpus/src/<id>.si --classify --json\n"
       "```\n")
     try:
         with open(path, "w", encoding="utf-8", newline="\n") as f:

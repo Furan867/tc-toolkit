@@ -7,14 +7,14 @@
 
 用法
 ----
-    python tools/decompile/pdata_bounds.py                      # 生成 work/function_bounds.tsv
-    python tools/decompile/pdata_bounds.py --symbols work/symbols_raw.txt   # 附带函数名
+    python tools/decompile/pdata_bounds.py                      # 生成 data/function_bounds.tsv
+    python tools/decompile/pdata_bounds.py --symbols data/symbols_raw.txt   # 附带函数名
     python tools/decompile/pdata_bounds.py --lookup wrap_sleep  # 查函数边界 + 打印 objdump 命令
     python tools/decompile/pdata_bounds.py --exe "X:\\path\\to.exe"         # 指定其它二进制
 
 输出
 ----
-work/function_bounds.tsv，列为:
+data/function_bounds.tsv，列为:
     start_va <TAB> end_va <TAB> size <TAB> name
 地址为 16 位小写十六进制（与 nm 输出格式一致，便于 join）。
 名列为 "-" 表示未提供符号表。
@@ -34,7 +34,7 @@ if ROOT not in sys.path:
 from libs import tc_common  # noqa: E402
 
 DEFAULT_EXE = str(tc_common.game_exe())
-DEFAULT_OUT = os.path.join(ROOT, "work", "function_bounds.tsv")
+DEFAULT_OUT = os.path.join(ROOT, "data", "function_bounds.tsv")
 
 
 def parse_pe(path):

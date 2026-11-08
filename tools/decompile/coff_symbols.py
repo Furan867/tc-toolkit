@@ -11,7 +11,7 @@ if _ROOT not in sys.path:
 from libs import tc_common  # noqa: E402
 
 EXE = tc_common.game_exe()
-OUTDIR = os.path.join(_ROOT, "work")
+OUTDIR = os.path.join(_ROOT, "data")
 
 with open(EXE, "rb") as f:
     data = f.read()

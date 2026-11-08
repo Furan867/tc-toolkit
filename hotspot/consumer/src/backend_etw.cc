@@ -41,7 +41,7 @@ std::string etw_fail_log_path()
     if (override_path != nullptr && *override_path != '\0') {
         return override_path;
     }
-    return "work/tmp/etw_fail.log";
+    return "tmp/etw_fail.log";
 }
 
 std::string format_etw_fail_line(std::string_view timestamp, std::string_view what,

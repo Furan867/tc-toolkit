@@ -25,7 +25,7 @@ if _ROOT not in sys.path:
 from libs import tc_common  # noqa: E402
 
 EXE = tc_common.game_exe()
-WORK = os.path.join(_ROOT, "work")
+DATA = os.path.join(_ROOT, "data")
 OUTROOT = os.path.join(_ROOT, "recovered", "src")
 
 # ---------- 1. module list from string table ----------
@@ -96,7 +96,7 @@ functions = defaultdict(set)   # module -> set of (proc, addr)
 vars_by_module = defaultdict(set)
 unmatched = []
 
-with open(os.path.join(WORK, "symbols_raw.txt"), encoding="utf-8", errors="replace") as f:
+with open(os.path.join(DATA, "symbols_raw.txt"), encoding="utf-8", errors="replace") as f:
     for line in f:
         parts = line.split()
         if len(parts) < 3:
@@ -151,7 +151,7 @@ with open(os.path.join(OUTROOT, "_TREE.txt"), "w", encoding="utf-8") as f:
         nvars = len(vars_by_module.get(module, set()))
         f.write(f"{module}\t{nprocs} procs, {nvars} vars\n")
 
-with open(os.path.join(WORK, "unmatched_symbols.txt"), "w", encoding="utf-8") as f:
+with open(os.path.join(DATA, "unmatched_symbols.txt"), "w", encoding="utf-8") as f:
     for name, addr in unmatched:
         f.write(f"{name}\t{addr}\n")
 

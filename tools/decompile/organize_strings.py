@@ -3,9 +3,9 @@ import os
 import re
 import shutil
 
-WORK = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "work")
-SRC = os.path.join(WORK, "exe_strings.txt")
-OUT = os.path.join(WORK, "strings")
+DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data")
+SRC = os.path.join(DATA, "exe_strings.txt")
+OUT = os.path.join(DATA, "strings")
 
 NOISE_PREFIXES = (
     ".text", ".rdata", ".pdata", ".xdata", ".bss", ".data", ".CRT",

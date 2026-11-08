@@ -5,7 +5,7 @@
 // 唯二的写法差异来自语言本身：
 //   * Python dict → std::map、set → std::set（迭代顺序变确定；只在「集合」用途处出现，不影响输出）；
 //   * Python `\w` 是 Unicode 感知的，这里用 ASCII（语料里代码位置的标识符全是 ASCII，
-//     见 `work/tmp/ast` 的调查：mask 后的 code 行里没有非 ASCII 字节）。
+//     mask 后的 code 行里没有非 ASCII 字节）。
 //
 // 本层只回答四件事（与原型一致）：
 //   1. 有哪些声明（type / const / var / def / 带标签的块 / 顶层 #if），各自占哪几行；

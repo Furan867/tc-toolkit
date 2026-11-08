@@ -18,7 +18,7 @@
 → blob 偏移」只能靠 W1 另吐的 anchors 重映射。这条链路断了就报错，不猜。
 
 用法：
-    python hotspot/tools/make_sidecar.py --blob work/hook/x.bin --obj build/module.obj \\
+    python hotspot/tools/make_sidecar.py --blob tmp/hook/x.bin --obj build/module.obj \\
         --elements build/el.tsv --offsets build/offsets.json --out sidecar.json
 """
 

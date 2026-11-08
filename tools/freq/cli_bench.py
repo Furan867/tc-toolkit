@@ -35,9 +35,9 @@
           -t/--compile-timeout  -n/--dry-run
           --variant compiler:rewrite（可重复）  --json FILE
 
-结果同时写到 `work/freq/bench_<时间戳>.tsv`（含每个采样点原始值）；`--json` 另出一份
+结果同时写到 `data/freq/bench_<时间戳>.tsv`（含每个采样点原始值）；`--json` 另出一份
 `schema=1` 的机器读报告。opt.ini 会停在**最后一个变体**，原文件备份在
-`work/tmp/opt.ini.bak`。
+`tmp/opt.ini.bak`。
 """
 from __future__ import annotations
 
@@ -69,9 +69,9 @@ _USAGE = """\
           -t/--compile-timeout  -n/--dry-run
           --variant compiler:rewrite（可重复）  --json FILE
 
-结果同时写到 `work/freq/bench_<时间戳>.tsv`（含每个采样点原始值）；`--json` 另出一份
+结果同时写到 `data/freq/bench_<时间戳>.tsv`（含每个采样点原始值）；`--json` 另出一份
 `schema=1` 的机器读报告。opt.ini 会停在**最后一个变体**，原文件备份在
-`work/tmp/opt.ini.bak`。
+`tmp/opt.ini.bak`。
 """
 
 

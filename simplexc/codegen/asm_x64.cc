@@ -1,6 +1,6 @@
 /* codegen/asm_x64.cc —— 7 个白名单助记符 → 机器码。
  *
- * 每张表旁边的注释都指向**参考产物里的一串字节**（片段与定位命令见 `work/tmp/asmx64/notes.md`）。
+ * 每张表旁边的注释都指向**参考产物里的一串字节**。
  * 为什么必须这样：这一层的唯一判据是「与参考逐字节相同」，手册上的等价编码（`mov rcx,32` 写成
  * `48 c7 c1 20 00 00 00` 也对）会让判据失效 —— 等价不等于相同。
  *
@@ -241,7 +241,7 @@ Result encode_mov(const std::vector<std::string>& ops, const std::vector<Slot>& 
 
     /* `$name` 是源里的局部变量 → 一次 rsp 相对访存（存/取各一条 mov）。
      * 这一形态**没有参考字节**：参考把局部变量提升成 vreg，`mov $result,rax` 落成
-     * `48 89 c3` + `48 89 dd`（a1 0x2190），从不发访存。见 work/tmp/asmx64/notes.md 的「未对齐」。 */
+     * `48 89 c3` + `48 89 dd`（a1 0x2190），从不发访存。 */
     if (dst.kind == Kind::kSlot && src.kind == Kind::kReg) {
         if (src.reg->width != Width::k64) {
             return fail("写 $槽只做 64 位寄存器（'" + ops[1] + "'）");

@@ -85,7 +85,7 @@ def deploy():
         return 1
     print("✅ work/compile_hook.dll → compile.dll")
     print("\n部署完成。现在启动游戏、切换或编辑一次电路，")
-    print("源码会写到 work/hook/hook_src_NNN.si，产物写到 work/hook/hook_out_NNN.bin。")
+    print("源码会写到 tmp/hook/hook_src_NNN.si，产物写到 tmp/hook/hook_out_NNN.bin。")
     return 0
 
 

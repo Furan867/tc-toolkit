@@ -1,11 +1,11 @@
 /* codegen/asm_x64.hh —— stdlib `asm x86_64 { … }` 块的**编码器**（纯函数，不进编译流水线）。
  *
- * 边界：只做 `work/tmp/res-asm/report.md` §6 数出来的活代码白名单 —— 7 个助记符
+ * 边界：只做实测数出来的活代码白名单 —— 7 个助记符
  * （`mov` / `idiv` / `shl` / `or` / `rdtsc` / `rep movsb` / `rep stosb`），
  * 没有内存操作数（`[ … ]`）、没有标签、没有 `define`、没有 os 标签。其余一切报错，不猜。
  *
  * 为什么是「重新汇编」而不是原样粘字节：参考编译器把块里的**寄存器名当可变源变量**，
- * 进分配器后 SSA 化并插 version glue（`work/tmp/res-asm/report.md` §3.1 的实测：
+ * 进分配器后 SSA 化并插 version glue（实测：
  * `mov rcx,32` 前后多出 `mov rdx,rcx` / `mov rbx,rdx`）。所以能一次编完的只是**单条指令**，
  * glue 与寄存器分配是调用方的事 —— 本模块因此只对「一条源指令」负责。
  *

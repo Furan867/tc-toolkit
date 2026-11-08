@@ -255,7 +255,7 @@ struct HirGlobal {
 
 /* 一个外部符号（源码的 `kernel32.'Name'(…)`）。**没有 DLL 维度**：参考既不校验库名、也不把
  * 它烘进产物（11 处声明里 4 个名字不是 kernel32 导出），`kernel32` 只当「这是库」用，
- * 符号名就是宿主 `<blob>.stubs` sidecar 里的 `symbol` 列（`work/tmp/res-k32/report.md` §1）。
+ * 符号名就是宿主 `<blob>.stubs` sidecar 里的 `symbol` 列。
  *
  * 两种形态的差别在**签名对不上**的那几个名字上：
  *   · `Direct`：源码签名就是宿主原型（`Sleep(DWORD)`），调用点按 `params` 转好、直接 call。

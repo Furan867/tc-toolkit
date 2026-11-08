@@ -55,6 +55,7 @@ REPO = os.path.dirname(SIMPLEXC)
 # 把**仓库根**塞进 sys.path 再走 `libs.` 前缀 —— 与 hook_offline.py 同一拼法。
 if REPO not in sys.path:
     sys.path.insert(0, REPO)
+from libs import paths  # noqa: E402
 from libs.tc_common import llvm_root, tool  # noqa: E402
 
 BUILD = os.path.join(SIMPLEXC, "build")
@@ -68,7 +69,7 @@ CLANG = str(llvm_root() / "bin" / "clang.exe")
 TCBLOB = os.path.join(BUILD, "tcblob.exe")
 ENTRY_SHIM = os.path.join(BUILD, "objs", "entry_shim.o")
 RT_MIN = os.path.join(BUILD, "objs", "rt_min.o")
-WORK = os.path.join(REPO, "work", "tmp", "m15")
+WORK = os.path.join(paths.tmp_dir(), "m15")
 RESULTS = os.path.join(SIMPLEXC, "probe", "results")
 OBJDUMP = tool("objdump")
 
@@ -371,7 +372,7 @@ def main(argv=None):
                          "hot=把每周期计数器拿到寄存器（语义等价，见 006_equiv.c）")
     ap.add_argument("--ticks", type=int, default=10, help="逐 tick 比较的 tick 数（≥10）")
     ap.add_argument("--rounds", type=int, default=5, help="吞吐量测轮数（取中位数）")
-    ap.add_argument("--outdir", default=None, help="中间产物目录（默认 work/tmp/m15）")
+    ap.add_argument("--outdir", default=None, help="中间产物目录（默认 tmp/m15）")
     ap.add_argument("--results", default=RESULTS)
     ap.add_argument("--no-throughput", action="store_true")
     ap.add_argument("--quiet", action="store_true")

@@ -515,7 +515,7 @@ void Codegen::lower_stmt(const sema::HNode& st) {
         case sema::HKind::Return: s_Return(st); break;
         case sema::HKind::Asm: s_Asm(st); break;
         case sema::HKind::Switch: s_Switch(st); break;
-        /* 裸块 = 一层作用域（实测 `work/tmp/bareblock/b01_scope.si`）：`lower_block` 自带
+        /* 裸块 = 一层作用域：`lower_block` 自带
          * scope push/pop，正是要的语义。 */
         case sema::HKind::Block: lower_block(st); break;
         default:
@@ -1398,7 +1398,7 @@ V Codegen::builtin_clz(const sema::HNode& node) {
 }
 
 V Codegen::builtin_ror(const sema::HNode& node) {
-    /* `ror` 在参考里**两条路不一致**（实测：`work/tmp/fixsmall/ror_probe.py` 读 ui_buffer 里
+    /* `ror` 在参考里**两条路不一致**（实测：读 ui_buffer 里
      * 参考渲染出的字符串，`ror_cmp.py` 再与我们的产物逐值对照）：
      *
      * · 两个操作数都是常量时参考在**编译期折叠**，折的是「按源类型符号性扩成 64 位的值与
@@ -1501,7 +1501,7 @@ V Codegen::empty_array(const TyRef& arr_ty, int line) {
 V Codegen::builtin_random(const sema::HNode& node) {
     /* `random` 定义在前缀里（`simplexc/corpus/stdlib_prefix.si`:1464–1495），98 份语料里 32 份在用，
      * 但它只要「一个 8 字节全局 + 4 行算术」——不必把前缀整体搬进来。
-     * 实测（器材 `work/tmp/randomtask/probe_seq.py`）：三步 xorshift 是**顺序赋值**，再乘常数
+     * 实测：三步 xorshift 是**顺序赋值**，再乘常数
      * `0x2545F4914F6CDD1`（只有 15 位，别换成教科书的 16 位那个）；返回新 state 的全 64 位；
      * `random(n) = U64(state) % U64(n)`；种子就是前缀的 `var global_seed = Seed 1`，与源码写
      * `global_seed = Seed (…)` 的是**同一份**全局。 */
@@ -1819,7 +1819,7 @@ LLVMValueRef Codegen::ensure_prefix_fn(const std::string& name, const TyRef& ret
 
 /* ================================================================ asm 块
 
-   参考把块里的指令**重新汇编**（`work/tmp/res-asm/report.md` §3.1）：寄存器名当可变源变量、
+   参考把块里的指令**重新汇编**：寄存器名当可变源变量、
    名字操作数换成值、不在白名单里的助记符直接编译错。这里实现同一件事的最小子集：
 
      · 寄存器/立即数形态的指令 → `asm_x64::encode` 拿字节，以 `.byte` 写进内联汇编文本
@@ -2130,7 +2130,7 @@ V Codegen::template_expr(const sema::HNode& node) {
 
     /* 参考的每个 def 只有**一份帧**（非重入），所以同一模板里对**同一个 def** 的多次调用共用同一块
        结果缓冲：后一次调用连内容带头里的长度一起覆写前一次的，于是**每一段都渲染出最后一次调用的
-       结果**（实测 `work/tmp/uibuf/probe_ui.py`：A/S/W 例如此；T/U/V/Z 例说明两个不同 def 之间不串，
+       结果**（实测：A/S/W 例如此；T/U/V/Z 例说明两个不同 def 之间不串，
        B/E/F/G/H 例说明字面量与变量不串）。调用**已经**求过值了，这里只把前一段的值改成后一段的。 */
     std::map<std::string, std::size_t> last_same_callee;
     for (std::size_t i = 0; i < parts.size(); ++i) {
@@ -2473,7 +2473,7 @@ V Codegen::composite_literal(const sema::HNode& node) {
     /* HIR 的 kid 顺序 = **声明序**，每个字段一个 kid（没写的是零值 `Const`），所以 `kids[i]`
      * 恒对应 `ty->fields[i]` —— 不再需要「按字段名匹配、补零」那一趟。
      *
-     * 但**求值与拼接的先后**是源码书写序（求值有副作用时看得见，实验见 `work/tmp/ul4/`），
+     * 但**求值与拼接的先后**是源码书写序（求值有副作用时看得见），
      * 而书写序在 HIR 里只剩每个 kid 的 span 行号（前端不填 `col`，见 `span.hh`）。所以按行号
      * 稳定排序：字段各占一行时正好还原书写序；同一行里几个字段的先后恢复不出来，退回声明序
      * —— 这种退回**只在同一行内声明序倒置时**与旧路径不同，sema 那边已经把它改成报错

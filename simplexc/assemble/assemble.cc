@@ -458,7 +458,7 @@ AsmResult assemble(const std::vector<ObjectFile>& objs,
                        `lea table(%rip) ; movslq (%rt,%ri,4) ; add %rt`，表在 `.text` 内、零重定位。
                        真出了 ADDR64 就说明有指针常量被摊成了绝对表（LLVM 用「节符号 + 偏置」的
                        8 字节写法，如 `@.rdata + 0x38`）：这里补进去的只是 **blob 内偏移**，运行期
-                       没有基址可加，产物装得出但跑不了（142 踩过，见 `work/tmp/rel/notes.md`）。
+                       没有基址可加，产物装得出但跑不了（142 踩过）。
                        留着它只为「装得出来、偏移填对」，好让症状落到运行期而不是卡在装配。 */
                     const uint64_t value = target + r64(payload.data() + site);
                     write_le64(payload.data() + site, value);

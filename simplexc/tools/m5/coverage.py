@@ -20,8 +20,8 @@
 不计入差分回退率，但差异本身照旧记在 `extern_detail` 列里（审计用）。
 
 产物：
-  · `--tsv`（默认 `work/tmp/m5/coverage.tsv`，不进 git）—— 机器可读，每份一行；
-  · `--summary-json`（默认 `work/tmp/m5/coverage.summary.json`）—— 汇总数字与失败分类；
+  · `--tsv`（默认 `tmp/m5/coverage.tsv`，不进 git）—— 机器可读，每份一行；
+  · `--summary-json`（默认 `tmp/m5/coverage.summary.json`）—— 汇总数字与失败分类；
   · `--report`（默认 `docs/notes/2026-10-18-m5-coverage.md`）—— 人读：覆盖表 + 汇总 + 失败最小复现。
 
 checkpoint：每 `--batch` 份就重写一次上面三个文件（不是跑完才写），所以中断也留下已完成的部分；
@@ -59,6 +59,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)                                 # simplexc/tools/
 SIMPLEXC = os.path.dirname(TOOLS)                             # simplexc/
 ROOT = os.path.dirname(SIMPLEXC)                              # tc-toolkit/
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from libs import paths  # noqa: E402
 
 SELFTEST = os.path.join(TOOLS, "host", "selftest.py")
 MANIFEST = os.path.join(SIMPLEXC, "corpus", "manifest.tsv")
@@ -69,7 +73,7 @@ RV32IM_SRC = os.path.join("simplexc", "corpus", "rv32im", "rv32im.si")
 RV32IM_BIN = os.path.join("simplexc", "corpus", "rv32im", "rv32im.bin")
 RV32IM_CAPTURE = os.path.join(SIMPLEXC, "corpus", "rv32im", "manifest-capture.tsv")
 
-DEFAULT_OUT_DIR = os.path.join(ROOT, "work", "tmp", "m5")
+DEFAULT_OUT_DIR = os.path.join(paths.tmp_dir(), "m5")
 DEFAULT_TSV = os.path.join(DEFAULT_OUT_DIR, "coverage.tsv")
 DEFAULT_SUMMARY = os.path.join(DEFAULT_OUT_DIR, "coverage.summary.json")
 DEFAULT_REPORT = os.path.join(ROOT, "docs", "notes", "2026-10-18-m5-coverage.md")
@@ -632,20 +636,20 @@ def repro_commands(row, args):
     """失败最小复现：装配失败给 CLI 一条；差分失败给两条宿主 + 一条比对（日志留在 --out-dir/logs/）。"""
     lines = []
     if row["status"] in (STATUS_CLI_FAIL, STATUS_CLI_TIMEOUT):
-        lines.append(f"simplexc/build/simplexc_cli.exe --src {row['src']} --out work/tmp/m5/out/{row['id']}.bin")
+        lines.append(f"simplexc/build/simplexc_cli.exe --src {row['src']} --out tmp/m5/out/{row['id']}.bin")
     elif row["status"] in (STATUS_DIFF, STATUS_EXTERN_ONLY, STATUS_HOST_FAIL, STATUS_HOST_TIMEOUT):
         src = row["src"]
         lines.append(f"python simplexc/tools/host/host.py --src {src} --bin {row['ref_path']} "
                      f"--entry {row['ref_entry_s']} --ticks {args.ticks} --seed-reset-data {args.seed} "
-                     f"--out work/tmp/m5/logs/{row['id']}.ref.jsonl --quiet")
-        lines.append(f"python simplexc/tools/host/host.py --src {src} --bin work/tmp/m5/out/{row['id']}.bin "
+                     f"--out tmp/m5/logs/{row['id']}.ref.jsonl --quiet")
+        lines.append(f"python simplexc/tools/host/host.py --src {src} --bin tmp/m5/out/{row['id']}.bin "
                      f"--entry {row['entry']} --ticks {args.ticks} --seed-reset-data {args.seed} "
-                     f"--out work/tmp/m5/logs/{row['id']}.ours.jsonl --quiet")
+                     f"--out tmp/m5/logs/{row['id']}.ours.jsonl --quiet")
         lines.append(f'python -c "import importlib.util as u,json;s=u.spec_from_file_location(\'s\','
                      f'\'simplexc/tools/host/selftest.py\');m=u.module_from_spec(s);s.loader.exec_module(m);'
                      f'L=lambda p:[json.loads(x) for x in open(p,encoding=\'utf-8\')];'
-                     f'print(*m.compare(L(\'work/tmp/m5/logs/{row["id"]}.ref.jsonl\'),'
-                     f'L(\'work/tmp/m5/logs/{row["id"]}.ours.jsonl\')),sep=\'\\n\')"')
+                     f'print(*m.compare(L(\'tmp/m5/logs/{row["id"]}.ref.jsonl\'),'
+                     f'L(\'tmp/m5/logs/{row["id"]}.ours.jsonl\')),sep=\'\\n\')"')
     return lines
 
 
@@ -664,7 +668,7 @@ def write_report(rows, summary, path, args, targets):
       f"**{args.ticks} tick**，两边都灌 `--seed-reset-data {args.seed}`，逐 tick 比段哈希/页/extern"
       "（宿主与比对逻辑复用 `simplexc/tools/host/selftest.py`）。\n")
     w("重跑：`python simplexc/tools/m5/coverage.py`（覆盖本文件）· "
-      "机器可读：`work/tmp/m5/coverage.tsv`（不进 git）\n")
+      "机器可读：`tmp/m5/coverage.tsv`（不进 git）\n")
 
     w("## 汇总（口径 = 98 份语料）\n")
     w("| 指标 | 值 |")
@@ -754,7 +758,7 @@ def write_report(rows, summary, path, args, targets):
 
     w("## 覆盖表（每份一行）\n")
     w("`差异 tick` = `selftest.compare` 报出的差异涉及多少个 tick；它自己会在 ~8 条处收口，"
-      "所以差异明细看 `work/tmp/m5/logs/<id>.{ref,ours}.jsonl`。\n")
+      "所以差异明细看 `tmp/m5/logs/<id>.{ref,ours}.jsonl`。\n")
     w("| id | 装配 | blob B | entry | 差异 tick | 状态 | 失败类别 | 说明 |")
     w("| --- | --- | --- | --- | --- | --- | --- | --- |")
     for r in corpus:
@@ -1005,7 +1009,7 @@ def main(argv=None):
                     help=f"默认 manifest 模式 {rel(DEFAULT_SUMMARY)} · 目录模式 <out-dir>/{SURVEY_SUMMARY}")
     ap.add_argument("--report", default=None,
                     help=f"默认 manifest 模式 {rel(DEFAULT_REPORT)} · 目录模式 <out-dir>/{SURVEY_REPORT}"
-                         "（默认值就落在 work/tmp 下 —— 不显式给就不会盖掉仓库里那 98 份的报告）")
+                         "（默认值就落在 tmp/ 下 —— 不显式给就不会盖掉仓库里那 98 份的报告）")
     ap.add_argument("--batch", type=int, default=10, help="每跑完这么多份就落盘一次")
     ap.add_argument("--resume", action="store_true", help="从已有 TSV 里跳过已完成的 id")
     ap.add_argument("--no-baseline", action="store_true", help="不跑 rv32im 基准行")

@@ -1,8 +1,11 @@
-"""`work/` 目录的唯一解析点：谁要 `work/` 下的路径都从这里拿。
+"""`tmp/` 与 `data/` 的唯一解析点：谁要这两棵树下的路径都从这里拿。
 
-`work/` 下的布局是 Python 服务、freq 工具、hotspot 与 C 侧转发层共用的约定；
-散着写 `Path(...) / "work" / ...` 时，迁一次目录就要全仓找一遍（`hook.log` 从
-`work/opt/` 迁到 `work/hook/` 就吃过这个亏）。所以路径只在这里算，别处一律引用。
+布局是 Python 服务、freq 工具、hotspot 与 C 侧转发层共用的约定；散着拼路径时，
+迁一次目录就要全仓找一遍（`hook.log` 从 `opt/` 迁到 `hook/`、整棵树从 `work/`
+拆成 `tmp/` + `data/` 都吃过这个亏）。所以路径只在这里算，别处一律引用。
+
+两棵树的分界是**能不能删**：`tmp/` 下是可随时清掉的当次产物（转发层捕获、改写器
+工作区、run 日志），`data/` 下是跨会话保留的数据（语料、主频采样、符号表）。
 
 本模块**只依赖 `pathlib`** —— 它被 `libs/` 内外几乎所有模块 import，引别的
 `libs`/`tools` 模块会成环。
@@ -13,27 +16,37 @@
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-WORK = REPO_ROOT / "work"
+TMP = REPO_ROOT / "tmp"
+DATA = REPO_ROOT / "data"
 
 
 def hook_dir() -> Path:
     """转发层捕获（`hook_src_NNN.si` / `hook_out_NNN.bin` / `manifest.tsv`）与 `hook.log`。"""
-    return WORK / "hook"
+    return TMP / "hook"
 
 
 def opt_dir() -> Path:
     """改写器工作区（`NNN.raw.bin` / `NNN.opt.bin`）—— 改写前与改写后的中间产物。"""
-    return WORK / "opt"
+    return TMP / "opt"
 
 
 def freq_dir() -> Path:
     """主频采样数据 —— 跨会话保留，别当临时目录清。"""
-    return WORK / "freq"
+    return DATA / "freq"
 
 
 def tmp_dir() -> Path:
     """可随时删的临时文件（run 日志、配置备份、一次性探查脚本）。"""
-    return WORK / "tmp"
+    return TMP
+
+
+def hook_corpus_dir() -> Path:
+    """固化下来的编译 hook 捕获语料，按来源分子目录（`all` / `1` / `error-level` / `sb`）。
+
+    与 `hook_dir()` 的区别：那里是「这一趟加载刚抓下来的、会被下次加载清空」，
+    这里是跨会话保留的参考产物，判据与重编译都拿它当输入。
+    """
+    return DATA / "hook-corpus"
 
 
 def hook_log_candidates() -> tuple[Path, Path]:

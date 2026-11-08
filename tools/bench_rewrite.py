@@ -12,7 +12,7 @@
     py tools/bench_rewrite.py -n                     # 只打印计划
     py tools/bench_rewrite.py --variant ref:off --variant ours:off --json out.json
 
-结果同时写到 `work/freq/bench_<时间戳>.tsv`；`--json` 另出一份 `schema=1` 报告。
+结果同时写到 `data/freq/bench_<时间戳>.tsv`；`--json` 另出一份 `schema=1` 报告。
 """
 from __future__ import annotations
 

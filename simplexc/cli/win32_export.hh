@@ -3,7 +3,7 @@
  * 为什么不能只看 `kernel32`：`extern windows_x64 kernel32` 那个 DLL 名既不校验也不烘进产物，
  * 而里面的名字有相当一部分不是 kernel32 的导出 —— `_write` 在 CRT、`memcpy` 在 CRT，
  * `_virtual_alloc` / `_virtual_free` / `_get_system_time_precise_as_file_time` 三个模块里都没有
- * （实测见 `work/tmp/res-k32/report.md`）。绑定因此只能按**名字**去找，找的顺序定死在这一处。
+ * 绑定因此只能按**名字**去找，找的顺序定死在这一处。
  *
  * 顺序 kernel32 → ucrtbase → msvcrt：kernel32 排第一是为了让原本就解析得到的符号
  * （`ExitThread` / `Sleep` / `ExitProcess` …）落点不变；`memcpy` / `_write` / `memset` 这两个

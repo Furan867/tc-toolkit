@@ -69,12 +69,12 @@ add_library(simplexc_strict_flags INTERFACE)
 target_compile_options(simplexc_strict_flags INTERFACE ${SIMPLEXC_STRICT_COMPILE_OPTIONS})
 target_link_libraries(simplexc_strict_flags INTERFACE simplexc_flags)
 
-# 本文件在 `simplexc/` 下，仓库根是上一级。凡是「相对仓库根」的路径（build/、work/、源文件表）
+# 本文件在 `simplexc/` 下，仓库根是上一级。凡是「相对仓库根」的路径（build/、tmp/、data/、源文件表）
 # 都从 SIMPLEXC_ROOT 派生，所以它们不必随本文件的位置改。
 #
 # 源文件也一律写成 `${SIMPLEXC_ROOT}/<仓库根相对路径>`：相对路径是按本文件所在目录算的，
 # 裸写 `simplexc/…` 会指到 `simplexc/simplexc/…`（不存在的路径）。
-# ABSOLUTE 是为了把末尾的 `..` 吃掉：这个值会原样编进 DLL 当 `TC_TOOLKIT_ROOT`（`simplexc/..\work\hook`
+# ABSOLUTE 是为了把末尾的 `..` 吃掉：这个值会原样编进 DLL 当 `TC_TOOLKIT_ROOT`（`simplexc/..\tmp\hook`
 # 能跑，但它同时出现在 hook.log 与 opt.ini 的对照里，不该带一段 `..`）。
 get_filename_component(SIMPLEXC_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(SIMPLEXC_DIR "${SIMPLEXC_ROOT}/simplexc")
@@ -469,17 +469,17 @@ add_custom_command(TARGET asm_x64_selftest POST_BUILD
 # ---------------------------------------------------------------- 离线判据的两份壳（hook_offline.py）
 #
 # 判据要编**测试用**的壳：核心与产品 `hook` 相同，但路径宏（OUT_DIR / OPT_DIR / OPT_INI /
-# OPT_SCRIPT）指向 work/tmp/hook_offline/ —— 判据不能往 work/hook/ 的活数据里掺行，所以不能
+# OPT_SCRIPT）指向 tmp/hook_offline/ —— 判据不能往 tmp/hook/ 的活数据里掺行，所以不能
 # 直接用 `hook`。这些宏是构建定义的一部分，因此写在这里；判据只传「工作目录在哪」这一个值，
 # 它不再自带一份编译命令行。
-set(SIMPLEXC_HOOK_OFFLINE_WORK "${SIMPLEXC_ROOT}/work/tmp/hook_offline" CACHE PATH
+set(SIMPLEXC_HOOK_OFFLINE_WORK "${SIMPLEXC_ROOT}/tmp/hook_offline" CACHE PATH
   "hook_offline 的工作目录（目录布局由 hook_offline.py 决定，它每次 configure 都会传进来）")
 set(SIMPLEXC_HOOK_OFFLINE_BIN "${SIMPLEXC_HOOK_OFFLINE_WORK}/bin")
 # 基线壳源码：hook_offline.py 从 git 历史里取出那份「改动前」的壳并落盘，不在工作区里。
 set(SIMPLEXC_HOOK_BASE_SRC "${SIMPLEXC_HOOK_OFFLINE_WORK}/compile_hook_base.c")
 set_source_files_properties("${SIMPLEXC_HOOK_BASE_SRC}" PROPERTIES GENERATED TRUE)
 
-# 路径宏的值：`work/<variant>/{out,opt,ini,opt.ini}` 与替身改写器，逐条与 hook_offline.py 的
+# 路径宏的值：`tmp/<variant>/{out,opt,ini,opt.ini}` 与替身改写器，逐条与 hook_offline.py 的
 # vdirs()/STUB 对应。
 function(simplexc_hook_offline_defs variant target)
   set(_v "${SIMPLEXC_HOOK_OFFLINE_WORK}/${variant}")

@@ -13,7 +13,7 @@ sidecar 的行按来源文件绑定（file + 文件内行），比较前按 offs
 
 用法：
     python hotspot/tools/g2_check.py --sidecar sidecar.json --obj build/module.obj \\
-        --offsets build/offsets.json --blob work/hook/x.bin [--limit 20]
+        --offsets build/offsets.json --blob tmp/hook/x.bin [--limit 20]
 """
 
 from __future__ import annotations

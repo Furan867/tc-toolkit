@@ -1,8 +1,8 @@
 #!python3
-"""`work/hook/hook.log` 的唯一读写实现（Python 侧）。
+"""`tmp/hook/hook.log` 的唯一读写实现（Python 侧）。
 
-路径为什么不是常量：`hook.log` 于 2026-10-18 从 `work/opt/` 迁到 `work/hook/`（freq
-设计 §7 决策 4），而 C 侧的新壳是**另一趟部署** —— 过渡期里旧壳仍写 `work/opt/hook.log`。
+路径为什么不是常量：`hook.log` 于 2026-10-18 从 `opt/` 迁到 `hook/`（freq
+设计 §7 决策 4），而 C 侧的新壳是**另一趟部署** —— 过渡期里旧壳仍写 `opt/hook.log`。
 所以生效路径由 `resolve()` 决定（规则见它自己的 docstring），`hook_log.PATH` 取到的就是
 它的结果。读写都走这一个入口：`impl`（转发层）与 `opt`（改写器）两行落在两个文件里，
 归属就会静默错位。

@@ -13,7 +13,7 @@
 
 用法
 ----
-    python simplexc/tools/gen_addrs.py --src work/hook/hook_src_040.si -o work/tmp/equiv/addrs.h
+    python simplexc/tools/gen_addrs.py --src tmp/hook/hook_src_040.si -o tmp/equiv/addrs.h
 
 判据：头里的 11 个值与源码逐字一致；换一份源码进去得到的就是那一份的地址。
 """
@@ -121,7 +121,7 @@ def render_header(entries, src_path, src_sha):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="从捕获的 .si 提取本会话的 11 个绝对地址 → C 头")
-    ap.add_argument("--src", required=True, help="捕获的源码（例如 work/hook/hook_src_040.si）")
+    ap.add_argument("--src", required=True, help="捕获的源码（例如 tmp/hook/hook_src_040.si）")
     ap.add_argument("-o", "--out", required=True, help="写出的 C 头路径（等价物 #include 它）")
     a = ap.parse_args(argv)
 

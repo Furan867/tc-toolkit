@@ -17,7 +17,7 @@
  * 且不落盘 —— 两条路给出同一个产物这条断言本身就是判据，不成立的话 stubs 的偏移也不再可信。
  *
  * 这条断言**只证明确定性**（同一套链跑两遍 = 同一个产物），不证明语义等价：跨路径的等价性
- * 由 `work/tmp/s2c/dual.py`（同源双跑，75/75）与 `blob_baseline --verify`（98 份语料比参考产物）
+ * 由 `blob_baseline --verify`（98 份语料比参考产物）
  * 承担。旧 lowering 删掉之后这里就没有「第二条路径」可比了，别把这条断言读成那个意思。
  *
  * 用法：core_selftest --src <file.si> --out <blob>   （同时写 <blob>.entry、<blob>.stubs）

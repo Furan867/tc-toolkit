@@ -33,7 +33,7 @@ from libs import paths, tc_common  # noqa: E402
 GAME = str(tc_common.game_dir())
 DLL = os.path.join(GAME, tc_common.GAME_DLL_NAME)
 # 部署转发层期间，上面的 compile.dll 就是转发层 —— 它会把我们自己的调用记成
-# 「捕获」写进 work/hook/，而那里是游戏真实捕获的地方（profile_by_image 默认
+# 「捕获」写进 tmp/hook/，而那里是游戏真实捕获的地方（profile_by_image 默认
 # 取最新一对）。所以离线编译**优先用原始 DLL**；未部署时它不存在，退回上面那个。
 DLL_REAL = os.path.join(GAME, tc_common.GAME_REAL_DLL_NAME)
 
@@ -129,7 +129,7 @@ def main():
                     help="显式调用 NimMain()（默认不调，见 load_dll 注释）")
     ap.add_argument("--hook", action="store_true",
                     help="强制加载转发层 compile.dll（验证「转发层→子进程→写回」这条管路；"
-                         "注意转发层加载时会清空 work/hook/）")
+                         "注意转发层加载时会清空 tmp/hook/）")
     args = ap.parse_args()
 
     dll = load_dll(call_nimmain=args.nimmain, prefer_real=not args.hook)
@@ -173,7 +173,7 @@ def main():
     out_len, out_ptr = struct.unpack_from("<qQ", raw, 0)
     if out_ptr and 0 < out_len < 64 * 1024 * 1024:
         content = ctypes.string_at(out_ptr, out_len)
-        dest = os.path.join(paths.WORK, "compile_out.bin")
+        dest = os.path.join(paths.tmp_dir(), "compile_out.bin")
         try:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with open(dest, "wb") as f:

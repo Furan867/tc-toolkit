@@ -21,7 +21,7 @@
     python simplexc/tools/blob_baseline.py --verify simplexc/tools/baseline
 
 `--record` 把清单写进 `<DIR>/corpus-baseline_<YYYY-MM-DD>.tsv`，blob 与 sidecar 落 `--blobs`
-（默认 `work/tmp/baseline-blobs/`，体积大不进 git）；`--verify` 用**同形**的清单与产物目录重跑
+（默认 `tmp/baseline-blobs/`，体积大不进 git）；`--verify` 用**同形**的清单与产物目录重跑
 98 份、逐份比 6 个字段，差异报「文件 / 字段 / 期望 vs 实际 / 首个差异字节区间」。
 
 退出码：0 = 98 份全一致；1 = 有差异（或基线外新增 / 本轮缺失）；2 = 参数或环境（缺 CLI、
@@ -42,13 +42,18 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 SIMPLEXC = os.path.dirname(HERE)
 ROOT = os.path.dirname(SIMPLEXC)                        # tc-toolkit/
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from libs import paths  # noqa: E402
+
 CORPUS = os.path.join(SIMPLEXC, "corpus")
 MANIFEST = os.path.join(CORPUS, "manifest.tsv")           # 名字会撞上面的 --manifest 参数，故全大写
 CLI = os.path.join(SIMPLEXC, "build", "simplexc_cli.exe")
 
 BASELINE_GLOB = "corpus-baseline_*.tsv"
-DEFAULT_BLOBS = os.path.join(ROOT, "work", "tmp", "baseline-blobs")
-DEFAULT_WORKDIR = os.path.join(ROOT, "work", "tmp", "blob_baseline", "run")
+DEFAULT_BLOBS = os.path.join(paths.tmp_dir(), "baseline-blobs")
+DEFAULT_WORKDIR = os.path.join(paths.tmp_dir(), "blob_baseline", "run")
 
 HEADER_LEN = 8          # blob[0:8] 是头 word（len | 1<<62），机器码从 +8 起
 STUB_IMM_OFF = 2        # 代码桩 `48 B8 <imm64> FF E0`：变的是从桩内 +2 起的 imm64
@@ -422,11 +427,11 @@ def main(argv=None):
                        help="跑全部语料，清单写进 DIR（corpus-baseline_<日期>.tsv），产物落 --blobs")
     group.add_argument("--verify", metavar="DIR", help="重跑并与 DIR 里的基线清单逐份比")
     ap.add_argument("--blobs", default=None,
-                    help="产物目录（默认 work/tmp/baseline-blobs/，体积大不进 git）")
+                    help="产物目录（默认 tmp/baseline-blobs/，体积大不进 git）")
     ap.add_argument("--manifest", default=None,
                     help="基线清单文件（默认 <DIR>/corpus-baseline_<日期>.tsv；verify 取 DIR 里唯一那份）")
     ap.add_argument("--workdir", default=DEFAULT_WORKDIR,
-                    help="--verify 重编产物的落地目录（默认 work/tmp/blob_baseline/run/）")
+                    help="--verify 重编产物的落地目录（默认 tmp/blob_baseline/run/）")
     args = ap.parse_args(argv)
     blobs = args.blobs or DEFAULT_BLOBS
 

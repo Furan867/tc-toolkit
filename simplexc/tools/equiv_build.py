@@ -31,8 +31,8 @@
 
 用法
 ----
-    python simplexc/tools/equiv_build.py --src work/hook/hook_src_040.si \
-        --bin work/hook/hook_out_040.bin --entry 0x212F --workdir work/tmp/equiv --mark
+    python simplexc/tools/equiv_build.py --src tmp/hook/hook_src_040.si \
+        --bin tmp/hook/hook_out_040.bin --entry 0x212F --workdir tmp/equiv --mark
 
 `--entry` 可省：省略时从 `--bin` 同目录的 `manifest.tsv` 查（corpus 那套表叫 `entry` 列，
 捕获那套表里是 `r2` 列 —— 同一件事：产物内锚点偏移）。地址变了这条命令一个参数都不用改。
@@ -56,6 +56,7 @@ REPO = os.path.dirname(SIMPLEXC)
 # 把**仓库根**塞进 sys.path 再走 `libs.` 前缀 —— 与 hook_offline.py 同一拼法。
 if REPO not in sys.path:
     sys.path.insert(0, REPO)
+from libs import paths  # noqa: E402
 from libs.tc_common import llvm_root, tool  # noqa: E402
 
 BUILD = os.path.join(SIMPLEXC, "build")
@@ -78,7 +79,7 @@ PAGE_WHITELIST: dict[str, str] = {}
 
 # 标记版在宿主里应当被记下的三个调用（顺序即写入路径）
 MARK_SYMBOLS = ("CreateFileA", "WriteFile", "CloseHandle")
-MARK_LOG = os.path.join(REPO, "work", "tmp", "equiv", "equiv_cc_and.log")
+MARK_LOG = os.path.join(paths.tmp_dir(), "equiv", "equiv_cc_and.log")
 
 
 def _load(path, name):
@@ -325,12 +326,12 @@ def static_metrics(blob_path, tag, outdir):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="同会话闭环：捕获源码 → 地址头 → clang → 装配 → 与参考产物逐 tick 对账")
-    ap.add_argument("--src", required=True, help="捕获的源码（例如 work/hook/hook_src_040.si）")
-    ap.add_argument("--bin", required=True, help="同一份源码的参考产物（例如 work/hook/hook_out_040.bin）")
+    ap.add_argument("--src", required=True, help="捕获的源码（例如 tmp/hook/hook_src_040.si）")
+    ap.add_argument("--bin", required=True, help="同一份源码的参考产物（例如 tmp/hook/hook_out_040.bin）")
     ap.add_argument("--entry", default=None,
                     help="参考产物的入口偏移（省略时从 --bin 同目录 manifest.tsv 查）")
-    ap.add_argument("--workdir", default=os.path.join(REPO, "work", "tmp", "equiv"),
-                    help="中间产物与结果目录（默认 work/tmp/equiv）")
+    ap.add_argument("--workdir", default=os.path.join(paths.tmp_dir(), "equiv"),
+                    help="中间产物与结果目录（默认 tmp/equiv）")
     ap.add_argument("--ticks", type=int, default=10, help="逐 tick 比较的 tick 数（≥10）")
     ap.add_argument("--mark", action="store_true",
                     help="额外编一份 -DTC_MARK 的（.marked，供游戏内验证；不参与逐 tick 比较）")

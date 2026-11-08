@@ -1,9 +1,8 @@
 /* codegen/asm_x64_selftest.cc —— `asm_x64` 编码器的判据入口（不在产品路径）。
  *
  * 判什么：每条源指令 → 一串**写死的字节**。期望值的来源分两类，用例名后缀写清楚：
- *   · `ref` = 参考编译器产物里量到的字节。出处是 `work/tmp/asmx64/{a1_copy,a2_clear,
- *     a3_breakpoint,t4_named_params}.*`，偏移写在用例的 `why` 里（定位命令见
- *     `work/tmp/asmx64/notes.md`）。这类期望**不许改** —— 它就是「与参考逐字节相同」的定义。
+ *   · `ref` = 参考编译器产物里量到的字节，偏移写在用例的 `why` 里。
+ *     这类期望**不许改** —— 它就是「与参考逐字节相同」的定义。
  *   · `own` = 参考从未发过的形态（`$name` 槽访问），字节按本模块的口径自定，
  *     只在「口径没被无意改掉」这个意义上成立（见 notes.md 的「未对齐」一节）。
  * 反面用例（白名单外的 `nop`、未解析的形参名、缺槽、立即数越界）必须**失败**并且
@@ -66,7 +65,7 @@ const std::vector<ax::Slot> kResultSlot = {{"result", -8}};
  * 产物里看那几个字节还在不在。 */
 const std::vector<OkCase>& ok_cases() {
     static const std::vector<OkCase> cases = {
-        /* ---- get_cycle_count（work/tmp/asmx64/a1_copy.bin 0x2175..0x2193） ---- */
+        /* ---- get_cycle_count ---- */
         {"1  mov rcx,32（ref a1@0x217f）", inst("mov", {"rcx", "32"}), {}, {0xB9, 0x20, 0x00, 0x00, 0x00},
          "参考发 32 位形式，不是 48 c7 c1 20 00 00 00"},
         {"2  rdtsc（ref a1@0x217a）", inst("rdtsc", {}), {}, {0x0F, 0x31}, ""},

@@ -56,7 +56,7 @@ if overlay_size > 0:
     print(overlay[:256])
     # save overlay
     out = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                       "work", "overlay.bin")
+                       "data", "overlay.bin")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "wb") as f:
         f.write(overlay)

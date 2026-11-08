@@ -832,7 +832,7 @@ void Analyzer::run(const ModuleSource& src) {
     make_types(src);
     /* `extern <约定> <库>`：只记库名。签名不在声明里（`stdlib_prefix.si:251` 只写
      * `extern windows_x64 kernel32`），所以每个名字的签名在 `extern_sigs()` 那张显式表里 ——
-     * 表外的名字报「未支持的外部符号」，不推通用规则（`work/tmp/res-k32/report.md` §1 末）。 */
+     * 表外的名字报「未支持的外部符号」，不推通用规则。 */
     for (const std::string& lib : src.extern_libs) mod_->extern_libs.insert(lib);
     scan_scope_names(src); /* 里面把顶层 def（重载表）与根体嵌套 def 登记进 `Module` */
     make_top_level(src.top_vars);
@@ -1108,7 +1108,7 @@ TyRef Analyzer::unify(const TyRef& a, const TyRef& b, int line) {
 /* `lower.cc` 的 `arith_ty`：整型**字面量**取窄的那一侧的位宽（字面量多态）。
  * 规则不按运算符分叉：参考实测 `U32 x >> 32` / `U32 x << 32` 的移位量按 W=32 取模、
  * `U32 x * 65537` 截回 32 位 —— 三者的结果类型都必须是 `U32` 而不是 `Int(64)`
- * （见 `work/tmp/sbmips/findings.tsv`）。只给 `+` 是当时没逐 op 验时的收窄，不是参考分叉。 */
+ * 只给 `+` 是当时没逐 op 验时的收窄，不是参考分叉。 */
 TyRef Analyzer::arith_ty(const HNode& a, const HNode& b, int line) {
     if (is_int(*a.ty) && is_int(*b.ty) && a.ty->bits != b.ty->bits) {
         const bool narrow_is_a = a.ty->bits < b.ty->bits;
@@ -1993,7 +1993,7 @@ HNode Analyzer::call_prefix(const std::string& name, const CallExpr& node) {
  *   · `Bool` → `def str(input: Bool)` 的 `true`/`false`。
  *
  * 为什么 `Bool` 不并进整数那条：`Bool` 与 `U1` 在算术语义上等价但渲染不同（`types.hh` 的
- * `is_bool` 就是为这件事留的）。实测参考（`work/tmp/rt3/probe_str.py`）：`str(false)` 的产物里
+ * `is_bool` 就是为这件事留的）。实测参考：`str(false)` 的产物里
  * 有 ASCII `false`，而 `str(0)` / `str(U3 0)` / `str(U8 7)` 的产物一个字母都没有 —— 所以
  * 028 的差异是**我们**在拼前缀时把 `str(U3)` 挑成了 `str(Bool)`，不是「Bool 该写 0」。
  *
@@ -2023,7 +2023,7 @@ HNode Analyzer::call_formatter(const std::string& name, const CallExpr& node) {
  * 为什么是**一张表**而不是一条归一化规则：`stdlib_prefix.si` 里 9 个唯一名字有 4 个根本不是
  * kernel32 导出（`_write` 在 ucrtbase，`_virtual_alloc`/`_virtual_free`/
  * `_get_system_time_precise_as_file_time` 一个显式库里都没有）—— 参考编译器其实自带一层运行时
- * 符号，归一化的规则本体没见过（`work/tmp/res-k32/report.md` §1）。所以只登记实测过的 7 个名字，
+ * 符号，归一化的规则本体没见过。所以只登记实测过的 7 个名字，
  * **表外的名字一律报「未支持的外部符号 <名>」**，不按「去下划线 + 忽略大小写」去猜。
  *
  * 形参类型按**宿主原型**收：`DWORD`/`UINT` 是 32 位、`SIZE_T` 是 64 位，宽窄差别在调用点由
@@ -3227,7 +3227,7 @@ void Analyzer::break_stmt(HNode& parent, const BreakStmt& st) {
 
 /* ---------------------------------------------------------------- asm 块
 
-   一行的切法 = 参考指令表的形状（`work/tmp/res-asm/report.md` §3.2）：**一个助记符 +
+   一行的切法 = 参考指令表的形状：**一个助记符 +
    逗号分隔的操作数**；`rep movsb` / `rep stosb` 在参考的指令表里是**一条**，所以两个词合成
    一个助记符。切分放在 sema 而不是前端：「哪些词是助记符」是语义，而前端只负责按行原样存。
 

@@ -1,4 +1,4 @@
-/* equiv_cc_and.c —— `work/hook/hook_src_040.si`（**元件工坊里的与门**，4 个组件）的 C 等价物。
+/* equiv_cc_and.c —— `tmp/hook/hook_src_040.si`（**元件工坊里的与门**，4 个组件）的 C 等价物。
  *
  * 用途
  * ----
@@ -118,7 +118,7 @@ static void sleep_ms(u64 ms) { Sleep((u32)ms); }       /* `1.ms()` = 10^6 ns →
  * 游戏内拿到的是有效句柄，这三个调用就是一次普通的追加写。
  * 路径用相对路径：离线宿主跑时 cwd = 仓库根；游戏内跑时会落到游戏目录旁边，
  * 那里只是留一行痕迹，不影响验证（真需要换位置用 `-D MARK_PATH=...`）。 */
-#define MARK_PATH "work/tmp/equiv/equiv_cc_and.log"
+#define MARK_PATH "tmp/equiv/equiv_cc_and.log"
 #define MARK_ACCESS     0x00000004u                    /* FILE_APPEND_DATA */
 #define MARK_SHARE      0x00000001u                    /* FILE_SHARE_READ */
 #define MARK_OPEN_ALWAYS 4u

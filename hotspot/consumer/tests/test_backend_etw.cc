@@ -141,16 +141,16 @@ TEST_CASE(etw_decode_short_payload_is_dropped)
           ProfileDecode::short_payload);
 }
 
-TEST_CASE(etw_fail_log_path_defaults_under_work_tmp)
+TEST_CASE(etw_fail_log_path_defaults_under_tmp)
 {
     set_fail_log_override("");
-    CHECK_EQ(hotspot::etw_fail_log_path(), std::string("work/tmp/etw_fail.log"));
+    CHECK_EQ(hotspot::etw_fail_log_path(), std::string("tmp/etw_fail.log"));
 }
 
 TEST_CASE(etw_fail_log_path_follows_env_override)
 {
-    set_fail_log_override("work/tmp/custom/etw_fail.log");
-    CHECK_EQ(hotspot::etw_fail_log_path(), std::string("work/tmp/custom/etw_fail.log"));
+    set_fail_log_override("tmp/custom/etw_fail.log");
+    CHECK_EQ(hotspot::etw_fail_log_path(), std::string("tmp/custom/etw_fail.log"));
     set_fail_log_override("");
 }
 

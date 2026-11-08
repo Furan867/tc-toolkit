@@ -33,7 +33,7 @@
 `ecx` 的值后面还要用（还有别的移位读 cl、或别的指令读 ecx）、中途有跳转/调用、
 或中途有 objdump 解不出的字节 —— 任何一条都放弃这一处，绝不冒险。
 
-short 模式的重定位面（探查 work/tmp/probe_jmp.py，2026-10-05 实测）：
+short 模式的重定位面（探查 tmp/probe_jmp.py，2026-10-05 实测）：
 - 相对跳转/调用**全部 rel32**：E9（jmp）/ E8（call）disp 在 +1，0F 8x（jcc）disp
   在 +2。没有 rel8（无 ±127 越界问题）；
 - 寄存器间接 call（`41 ff d6` 一类，14 条）不是相对寻址，**不动**；
@@ -68,10 +68,10 @@ Result[2]），否则游戏跳进指令中间：实测主频掉到 0.566（≈5.
 
 诊断
 ----
-- `work/opt/hook.log` 的 `opt` 行（键表见 libs/hook_log.py）：这一趟的字节数 /
+- `tmp/hook/hook.log` 的 `opt` 行（键表见 libs/hook_log.py）：这一趟的字节数 /
   sha256 / **实际执行**的模式 / 改写处数。**这行是「子进程真的跑过」的唯一证据** ——
   恒等改写时 opt 与 raw 逐字节相同，光看产物分不出「跑了但没改」和「压根没跑」。
-- 明细写 stderr（转发层把它引到 work/opt/opt_stderr.log）。
+- 明细写 stderr（转发层把它引到 tmp/opt/opt_stderr.log）。
 """
 from __future__ import annotations
 
@@ -298,7 +298,7 @@ def jump_targets(insns) -> set[int]:
 def find_cse(insns, exclude=()) -> list[tuple[int, int, int]]:
     """找可安全删除的「重复装载」：`mov <reg>,<imm> ... mov <reg>,<imm>`（同 reg 同值）。
 
-    删第二条要六个条件全过（前五个与 `work/tmp/check_cse.py` 一致，第六条是本实现补的）：
+    删第二条要六个条件全过（前五个与 `tmp/check_cse.py` 一致，第六条是本实现补的）：
       1) 中间没写该寄存器族（写同族任一处都算）—— 写了就得重装；
       2) 中间没有跳转/调用/返回 —— **顺序流必须连续**，否则区间可能来自别的路径，
          那时寄存器值不保证还等于第一条装载的值（`check_cse.py` 漏了这条）；

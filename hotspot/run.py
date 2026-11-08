@@ -2,7 +2,7 @@
 
 只做编排：每个阶段调用现成的可执行文件/脚本，不复制它们的逻辑。
 
-不给 `--src` 就用 `work/hook` 里最近一次编译 hook 的源；仿真没在跑时自己点运行，
+不给 `--src` 就用 `tmp/hook` 里最近一次编译 hook 的源；仿真没在跑时自己点运行，
 只在「是我们启动的」情况下才在结束时停（原本在跑的电路不去动）。
 `--artifact` + `--sidecar` 能拿现成产物跳过编译，拿它做同一份产物的重采/重算。
 config 里 `sampler.backend` 是 etw 且当前不是管理员时，先 UAC 提权重启自己（见 maybe_relaunch）；
@@ -126,7 +126,7 @@ def log_block(label: str, body: str) -> None:
 
 
 def _log_path(opts: argparse.Namespace) -> Path:
-    """日志路径：`--log-file` 优先，否则 `work/tmp/run_<时间戳>.log`。
+    """日志路径：`--log-file` 优先，否则 `tmp/run_<时间戳>.log`。
 
     同一秒内跑两次不能糊进一个文件：那样两次运行的输出交错，谁都读不出来。
     """
@@ -503,12 +503,12 @@ def _pick_hook_src(opts: argparse.Namespace) -> Path:
     if product is None:
         raise StageError(
             "preflight",
-            "work/hook 里没有可用的 hook 产物：要 impl=ours 的 "
+            "tmp/hook 里没有可用的 hook 产物：要 impl=ours 的 "
             "hook_out_*.bin + hook_src_*.si，或者直接给 --src",
         )
     opts.hook_num = product.num
     if product.stdlib:
-        opts.stdlib = paths.hook_dir() / "all/stdlib_prefix.si"
+        opts.stdlib = paths.hook_corpus_dir() / "all/stdlib_prefix.si"
     print(f"→ 用 hook 产物 {product.num}")
     return product.src
 
@@ -756,10 +756,10 @@ def _clean_targets(opts: argparse.Namespace) -> list[tuple[str, Path]]:
 
 
 def clean_command(opts: argparse.Namespace) -> int:
-    """`clean` 子命令：删 sidecar 缓存与 work/tmp/hotspot_run。
+    """`clean` 子命令：删 sidecar 缓存与 tmp/hotspot_run。
 
     runs 里是报表，删了只能重新采样才能再造，所以默认不碰、只跟 `--runs` 走。
-    work/hook 里是输入（hook 产物），永远不在清理范围。
+    tmp/hook 里是输入（hook 产物），永远不在清理范围。
     """
     targets = _clean_targets(opts)
     for label, path in targets:
@@ -796,18 +796,18 @@ def clean_command(opts: argparse.Namespace) -> int:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="一条命令跑完热点分析（默认取 work/hook 里最近一次编译 hook 的源）",
+        description="一条命令跑完热点分析（默认取 tmp/hook 里最近一次编译 hook 的源）",
     )
     parser.add_argument(
         "command",
         nargs="?",
         choices=["clean"],
-        help="clean：删 sidecar 缓存与 work/tmp/hotspot_run（不跑分析）",
+        help="clean：删 sidecar 缓存与 tmp/hotspot_run（不跑分析）",
     )
     parser.add_argument(
         "-s",
         "--src",
-        help="源文件 .si（不给就取 work/hook 里最近一次编译 hook 的源）",
+        help="源文件 .si（不给就取 tmp/hook 里最近一次编译 hook 的源）",
     )
     parser.add_argument("-l", "--stdlib", help="stdlib 前缀 .si（复现 hook 产物时用）")
     parser.add_argument(
@@ -855,7 +855,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "-L",
         LOG_FILE_OPTION,
         dest="log_file",
-        help="内部用：日志文件路径（默认 work/tmp/run_<时间戳>.log；提权重启时原样给子进程）",
+        help="内部用：日志文件路径（默认 tmp/run_<时间戳>.log；提权重启时原样给子进程）",
     )
     parser.add_argument(
         "-r",

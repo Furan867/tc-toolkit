@@ -26,7 +26,7 @@ SPEC.loader.exec_module(run)
 
 
 def setUpModule() -> None:
-    """默认日志目录换成临时目录：调 main() 的用例不该往仓库 work/tmp 里写日志。"""
+    """默认日志目录换成临时目录：调 main() 的用例不该往仓库 tmp/ 里写日志。"""
     temp = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(temp.cleanup)
     patcher = mock.patch.object(run, "LOG_DIR", Path(temp.name))
@@ -485,15 +485,15 @@ class SidecarCacheTest(unittest.TestCase):
 
 
 class CleanTargetsTest(unittest.TestCase):
-    """不 patch 路径：验 clean 默认指向的位置，且工作输入 work/hook 不在里面。"""
+    """不 patch 路径：验 clean 默认指向的位置，且工作输入 tmp/hook 不在里面。"""
 
-    def test_targets_are_cache_work_tmp_and_runs(self):
+    def test_targets_are_cache_tmp_and_runs(self):
         self.assertEqual(
             run.SIDECAR_CACHE, run.ROOT / "hotspot/workspace/cache/sidecar"
         )
-        self.assertEqual(run.WORK_TMP, run.ROOT / "work/tmp/hotspot_run")
+        self.assertEqual(run.WORK_TMP, run.ROOT / "tmp/hotspot_run")
         self.assertEqual(run.RUNS_DIR, run.ROOT / "hotspot/workspace/runs")
-        hook = run.ROOT / "work/hook"
+        hook = run.ROOT / "tmp/hook"
         for path in (run.SIDECAR_CACHE, run.WORK_TMP, run.RUNS_DIR):
             self.assertNotIn(hook, path.parents)
             self.assertNotEqual(path, hook)
@@ -507,7 +507,7 @@ class CleanTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.tmp = Path(temp.name)
         self.cache = self.tmp / "cache/sidecar"
-        self.work_tmp = self.tmp / "work/tmp/hotspot_run"
+        self.work_tmp = self.tmp / "tmp/hotspot_run"
         self.runs = self.tmp / "runs"
         for name, value in (
             ("SIDECAR_CACHE", self.cache),
@@ -967,7 +967,7 @@ class _FixedNow:
 
 
 class LogPathTest(unittest.TestCase):
-    """默认路径 `work/tmp/run_<时间戳>.log`；`--log-file` 是内部参数，给什么用什么。"""
+    """默认路径 `tmp/run_<时间戳>.log`；`--log-file` 是内部参数，给什么用什么。"""
 
     def test_log_file_defaults_to_none(self):
         self.assertIsNone(run.parse_args(["--src", "x.si"]).log_file)
@@ -984,10 +984,10 @@ class LogPathTest(unittest.TestCase):
     def test_explicit_path_wins_and_resolves_against_root(self):
         with mock.patch.object(run, "datetime", _FixedNow):
             path = run._log_path(
-                run.parse_args([run.LOG_FILE_OPTION, "work/x.log"])
+                run.parse_args([run.LOG_FILE_OPTION, "tmp/x.log"])
             )
 
-        self.assertEqual(path, run.ROOT / "work/x.log")
+        self.assertEqual(path, run.ROOT / "tmp/x.log")
 
     def test_second_run_in_the_same_second_gets_its_own_file(self):
         # 同名就追加会把两次运行糊成一个文件，谁也读不出来

@@ -97,11 +97,11 @@ session_name = "hs"
 keep_etl = true
 
 [lock]
-dir = "work/tmp/locks"
+dir = "tmp/locks"
 
 [paths]
 workspace = "hotspot/workspace"
-artifacts = "work/hook"
+artifacts = "tmp/hook"
 
 [freq]
 command = "python tools/read_freq.py --samples 1"

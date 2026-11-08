@@ -102,17 +102,17 @@
  * 占位 `"."`（进程当前目录），不能 `#error`。
  *
  * `OUT_DIR` / `OPT_DIR` / `OPT_INI` / `OPT_SCRIPT` / `HOOK_LOG_DIR` 仍然可以被 `-D` 覆盖：
- * 离线判据（simplexc/tools/hook_offline.py）靠它把工作目录隔离到 work/tmp/hook_offline/，
+ * 离线判据（simplexc/tools/hook_offline.py）靠它把工作目录隔离到 tmp/hook_offline/，
  * 不能碰活数据 —— 转发层加载时会清空 OUT_DIR / OPT_DIR（见 forward_purge_*），测试构建若共用
- * 真路径就会把游戏抓到的捕获和 work/hook/hook.log 一起洗掉。 */
+ * 真路径就会把游戏抓到的捕获和 tmp/hook/hook.log 一起洗掉。 */
 #ifndef TC_TOOLKIT_ROOT
 #define TC_TOOLKIT_ROOT "."
 #endif
 #ifndef OUT_DIR
-#define OUT_DIR  TC_TOOLKIT_ROOT "\\work\\hook"
+#define OUT_DIR  TC_TOOLKIT_ROOT "\\tmp\\hook"
 #endif
 
-/* hook.log 的目录：默认就落在捕获目录（OUT_DIR = work/hook）里。
+/* hook.log 的目录：默认就落在捕获目录（OUT_DIR = tmp/hook）里。
  *
  * 为什么单列一个宏：离线判据（simplexc/tools/hook_offline.py）从 case 的 opt/ 下读
  * 日志，得把它 -D 到那里的同一个位置；正式构建一个 -D 都不给，于是取默认值。 */
@@ -122,7 +122,7 @@
 
 /* 产物改写器（MVP：把产物交给外部 Python 走一趟，再**就地**写回原缓冲） */
 #ifndef OPT_DIR
-#define OPT_DIR     TC_TOOLKIT_ROOT "\\work\\opt"
+#define OPT_DIR     TC_TOOLKIT_ROOT "\\tmp\\opt"
 #endif
 #ifndef OPT_PROJ
 #define OPT_PROJ    TC_TOOLKIT_ROOT
@@ -177,8 +177,8 @@ static void hook_paths_init(void) {
     GetPrivateProfileStringA("opt", "toolkit_root", "", root, sizeof(root), OPT_INI);
     if (root[0]) {
         lstrcpynA(g_paths.proj, root, MAX_PATH);
-        path_join(out_dir, MAX_PATH, root, "work\\hook");
-        path_join(tmp_dir, MAX_PATH, root, "work\\opt");
+        path_join(out_dir, MAX_PATH, root, "tmp\\hook");
+        path_join(tmp_dir, MAX_PATH, root, "tmp\\opt");
         /* 这里的默认值必须与 `OPT_SCRIPT` 宏同值 —— 否则 `toolkit_root` 一配就分叉：
            转发层去起一个不存在的脚本，改写器静默放弃（只能从 `hook.log` 的 error 行看出来）。 */
         path_join(script, MAX_PATH, root, "tools\\perf_opt\\rewrite.py");

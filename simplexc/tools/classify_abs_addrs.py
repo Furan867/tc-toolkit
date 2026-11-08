@@ -1,7 +1,7 @@
 #!python3
 """判据工具：产物里的绝对地址（`movabs r64,imm64`）落在哪个模块里。
 
-为什么需要它：离线重编译的产物与 work/hook/all 里游戏内捕获的参考产物**逐字节不相同**，
+为什么需要它：离线重编译的产物与 data/hook-corpus/all 里游戏内捕获的参考产物**逐字节不相同**，
 差异全部落在这些立即数上。要么证明「差的就是同一个模块镜像的加载基址」（→ 两边语义等价），
 要么承认产物不可复现 —— 这是判据，不能只写在笔记里。
 
@@ -11,7 +11,7 @@ boot 内跨进程恒定 → 跨 boot 逐字节不可复现；把基址归一化�
 
 用法：
     python simplexc/tools/classify_abs_addrs.py --bin simplexc/corpus/ref/005.bin
-    python simplexc/tools/classify_abs_addrs.py --pair simplexc/corpus/ref/005.bin work/hook/all/hook_out_005.bin
+    python simplexc/tools/classify_abs_addrs.py --pair simplexc/corpus/ref/005.bin data/hook-corpus/all/hook_out_005.bin
     python simplexc/tools/classify_abs_addrs.py --all
 
 ⚠ 依赖活的进程映射：VirtualQuery 只能命中「本 boot 里加载过 compile_real.dll」的那些地址。
@@ -46,12 +46,13 @@ T = _load_by_path(os.path.join(REPO, "tools", "try_compile_dll.py"), "try_compil
 
 if REPO not in sys.path:
     sys.path.insert(0, REPO)
+from libs import paths  # noqa: E402
 from libs.tc_common import GAME_REAL_DLL_NAME, game_dir  # noqa: E402
 
 GAME = str(game_dir())
 DLL_REAL = os.path.join(GAME, GAME_REAL_DLL_NAME)
 DEFAULT_OURS = os.path.join(SIMPLEXC, "corpus", "ref")
-DEFAULT_REFS = os.path.join(REPO, "work", "hook", "all")
+DEFAULT_REFS = os.path.join(paths.hook_corpus_dir(), "all")
 
 IMAGE_LO, IMAGE_HI = 0x7F0000000000, 0x800000000000
 ALLOC_GRANULARITY = 0x10000          # 镜像基址按 64K 对齐

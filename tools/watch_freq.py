@@ -10,7 +10,7 @@
     py tools/watch_freq.py -v               # 总结里附上逐段明细
 
 读哪里：**只看退出时那份总结**（终端上就是，另外还落一份无色的
-`work/freq/freq_summary.txt`）。逐事件的 `work/freq/freq_log.tsv` 只给脚本用。
+`data/freq/freq_summary.txt`）。逐事件的 `data/freq/freq_log.tsv` 只给脚本用。
 """
 from __future__ import annotations
 

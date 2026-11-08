@@ -23,9 +23,9 @@ struct Config {
     int suspend_probe_rounds = 40;
     std::string etw_session_name = "hotspot";
     bool etw_keep_etl = false;
-    std::string lock_dir = "work/tmp/locks";
+    std::string lock_dir = "tmp/locks";
     std::string workspace = "hotspot/workspace";
-    std::string artifacts = "work/hook";
+    std::string artifacts = "tmp/hook";
     std::string freq_command = "python tools/read_freq.py --samples 1";
     double freq_timeout_sec = 5.0;
 };

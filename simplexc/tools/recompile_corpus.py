@@ -1,7 +1,7 @@
 #!python3
-"""M0 语料固化：把 work/hook/all 的 180 份捕获去重成 98 份唯一源码，离线重编译出含 entry 的 manifest。
+"""M0 语料固化：把 data/hook-corpus/all 的 180 份捕获去重成 98 份唯一源码，离线重编译出含 entry 的 manifest。
 
-为什么要离线重编译：转发层每次加载都会清空 work/hook/，180 组捕获只剩「源码, 产物」两两配对，
+为什么要离线重编译：转发层每次加载都会清空 tmp/hook/，180 组捕获只剩「源码, 产物」两两配对，
 manifest（现存那份只有一次会话的 9 行）与 `NNN.entry.txt` 都已丢，entry 一个都没留下。
 离线编译同一 boot 内确定（同进程重复调用逐字节相同），所以可以用它把 entry 补回来。
 
@@ -57,9 +57,10 @@ T = _load_by_path(os.path.join(REPO, "tools", "try_compile_dll.py"), "try_compil
 
 if REPO not in sys.path:
     sys.path.insert(0, REPO)
+from libs import paths  # noqa: E402
 from libs.tc_common import GAME_REAL_DLL_NAME, game_dir  # noqa: E402
 
-CAPTURE_DIR = os.path.join(REPO, "work", "hook", "all")
+CAPTURE_DIR = os.path.join(paths.hook_corpus_dir(), "all")
 CORPUS = os.path.join(SIMPLEXC, "corpus")
 SRC_DIR = os.path.join(CORPUS, "src")
 REF_DIR = os.path.join(CORPUS, "ref")

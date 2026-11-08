@@ -1,7 +1,7 @@
 # 设计：游戏内 hook / 控制基础设施
 
 - 日期：2026-11-08
-- 状态：**v2，已按分层/运行时审查修订；未实现**
+- 状态：**v2，核心已落地（loader/agent/forward/IPC/hook/pump/call）；拓扑与 guard 仍不在范围**
 - 范围：只做加载、hook、游戏线程执行、原始观察和底层调用。拓扑模型、liveness/guard pass、编译器优化不在本文。
 - 相关：`docs/specs/2026-11-05-toolkit-architecture.md`。
 

@@ -21,7 +21,8 @@
   `hooks_enabled`。
 - `pump`：`game_engine!igInvisibleButton`；默认安装；每帧 `agent_pump_tick` 取一条任务；
   pump 本身不写 capture（避免 2000/s 刷满 ring）。
-- `call`：IPC 线程 post 到 pump 队列，主线程执行；当前只开放 `sim_do(command, cycle)`。
+- `call`：IPC 线程 post 到 pump 队列，主线程执行；当前只开放 `sim_do(command, cycle)`；
+  `async:true` 走 `call_id` + `call.poll`/`call.cancel`，同步路径保留。
 - `capture`：4096 条固定 ring，`capture.read` 返回快照，并截断重写到
   `tmp/agent/<pid>_<starttime>/capture.jsonl`；每行含 `seq/tid/qpc/target/phase/args/result/truncated`。
 - `compat/agent_profiles/91b60117….json`：当前构建的 target RVA/prologue；`--check` 通过。

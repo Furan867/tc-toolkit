@@ -8,6 +8,7 @@
 
 #include "capture.h"
 #include "hooks.h"
+#include "pump.h"
 #include "ipc.h"
 #include "profile.h"
 
@@ -104,6 +105,7 @@ int agent_start(const char* cfg) {
         return rc;
     }
     (void)agent_capture_init();
+    (void)agent_pump_init();
     if (agent_profile_current() != NULL) {
         (void)agent_hooks_install(agent_profile_current());
     }

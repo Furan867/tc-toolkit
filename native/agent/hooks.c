@@ -6,6 +6,7 @@
 
 #include "capture.h"
 #include "hook.h"
+#include "pump.h"
 
 #include <windows.h>
 
@@ -63,6 +64,7 @@ static pump_fn g_pump_original;
 static unsigned char detour_pump(const char* id, const void* size, int flags) {
     atomic_fetch_add_explicit(&g_counts[3], 1, memory_order_relaxed);
     agent_capture_record(3);
+    agent_pump_tick();
     return g_pump_original(id, size, flags);
 }
 

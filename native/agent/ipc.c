@@ -197,8 +197,12 @@ static void json_hex_bytes(json_buf* out, const unsigned char* bytes, size_t cou
     json_raw(out, "\"");
 }
 
-/* status：进程 state + 画像 id + target 表（spec §9）。三层状态不混用 —— `state` 只说
-agent 起没起、画像能不能用；逐 target 的 ok/unavailable 要等真装了 hook 才有意义，现在没有。 */
+/* target 是否可用：call-only target（sim_do）没装 hook 也算 ok；其余必须真的装上。 */
+static int target_available(const agent_target* target) {
+    return target->call_allowed || agent_hooks_installed(target->name);
+}
+
+/* status：进程 state + 画像 id + target 表（spec §9）。 */
 static void build_status_body(char* out, size_t cap) {
     if (cap == 0) return;
     out[0] = '\0';
@@ -215,7 +219,15 @@ static void build_status_body(char* out, size_t cap) {
         json_string(&body, agent_profile_reason(agent_profile_state()));
         json_raw(&body, "}");
     } else {
-        json_raw(&body, ",\"state\":\"loaded\",\"profile_id\":");
+        int partial = 0;
+        for (size_t i = 0; i < profile->target_count; ++i) {
+            if (!target_available(&profile->targets[i])) {
+                partial = 1;
+                break;
+            }
+        }
+        json_raw(&body, partial ? ",\"state\":\"partial\",\"profile_id\":"
+                                : ",\"state\":\"loaded\",\"profile_id\":");
         json_string(&body, profile->profile_id);
         json_raw(&body, ",\"targets\":[");
         for (size_t i = 0; i < profile->target_count; ++i) {
@@ -239,6 +251,8 @@ static void build_status_body(char* out, size_t cap) {
             json_raw(&body, agent_hooks_installed(target->name) ? "true" : "false");
             json_raw(&body, ",\"count\":");
             json_uint(&body, agent_hooks_count(target->name));
+            json_raw(&body, ",\"state\":");
+            json_string(&body, target_available(target) ? "ok" : "unavailable");
             json_raw(&body, "}");
         }
         json_raw(&body, "],\"hooks\":[");

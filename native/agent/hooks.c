@@ -25,13 +25,13 @@ typedef struct {
 static installed_hook g_hooks[MAX_INSTALLED];
 static size_t g_hook_count;
 static atomic_ullong g_counts[MAX_INSTALLED];
-static atomic_bool g_enabled[MAX_INSTALLED];
+static volatile LONG g_enabled[MAX_INSTALLED];
 
 /* parse_state(NimStr* src, int a, int b, out*) —— 当前构建：rcx/edx/r8d/r9。 */
 typedef void (*parse_state_fn)(const void*, int, int, void*);
 static parse_state_fn g_parse_state_original;
 static void detour_parse_state(const void* src, int a, int b, void* out) {
-    if (!atomic_load_explicit(&g_enabled[0], memory_order_relaxed)) {
+    if (g_enabled[0] == 0) {
         g_parse_state_original(src, a, b, out);
         return;
     }
@@ -46,7 +46,7 @@ typedef void (*preorder_fn)(void*, void*, void*, void*, void*, void*, void*, voi
 static preorder_fn g_preorder_original;
 static void detour_preorder(void* a1, void* a2, void* a3, void* a4,
                             void* a5, void* a6, void* a7, void* a8) {
-    if (!atomic_load_explicit(&g_enabled[1], memory_order_relaxed)) {
+    if (g_enabled[1] == 0) {
         g_preorder_original(a1, a2, a3, a4, a5, a6, a7, a8);
         return;
     }
@@ -59,7 +59,7 @@ static void detour_preorder(void* a1, void* a2, void* a3, void* a4,
 typedef void (*jit_fn)(void*, int);
 static jit_fn g_jit_original;
 static void detour_jit(void* out, int entry_off) {
-    if (!atomic_load_explicit(&g_enabled[2], memory_order_relaxed)) {
+    if (g_enabled[2] == 0) {
         g_jit_original(out, entry_off);
         return;
     }
@@ -75,7 +75,7 @@ static void detour_jit(void* out, int entry_off) {
 typedef unsigned char (*pump_fn)(const char*, const void*, int);
 static pump_fn g_pump_original;
 static unsigned char detour_pump(const char* id, const void* size, int flags) {
-    if (!atomic_load_explicit(&g_enabled[3], memory_order_relaxed)) {
+    if (g_enabled[3] == 0) {
         return g_pump_original(id, size, flags);
     }
     atomic_fetch_add_explicit(&g_counts[3], 1, memory_order_relaxed);
@@ -170,7 +170,7 @@ int agent_hooks_install(const agent_profile* profile) {
         slot->name[sizeof slot->name - 1] = '\0';
         slot->hook = hook;
         atomic_store_explicit(&g_counts[spec->count_index], 0, memory_order_relaxed);
-        atomic_store_explicit(&g_enabled[spec->count_index], 1, memory_order_relaxed);
+        InterlockedExchange(&g_enabled[spec->count_index], 1);
         g_hook_count += 1;
     }
     return (int)g_hook_count;
@@ -184,16 +184,16 @@ size_t agent_hooks_names(const char** names, size_t max) {
 
 void agent_hooks_disable(void) {
     for (size_t i = 0; i < MAX_INSTALLED; ++i)
-        atomic_store_explicit(&g_enabled[i], 0, memory_order_relaxed);
+        InterlockedExchange(&g_enabled[i], 0);
 }
 
 void agent_hooks_enable(void) {
     for (size_t i = 0; i < g_hook_count; ++i)
-        atomic_store_explicit(&g_enabled[i], 1, memory_order_relaxed);
+        InterlockedExchange(&g_enabled[i], 1);
 }
 
 int agent_hooks_enabled(void) {
     for (size_t i = 0; i < g_hook_count; ++i)
-        if (atomic_load_explicit(&g_enabled[i], memory_order_relaxed)) return 1;
+        if (g_enabled[i] != 0) return 1;
     return 0;
 }

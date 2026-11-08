@@ -290,6 +290,8 @@ static int parse_target(cursor* c, agent_target* target) {
         } else if (strcmp(key, "hookable") == 0) {
             if (!capture_bool(c, &target->hookable)) return 0;
             have_hookable = 1;
+        } else if (strcmp(key, "call_allowed") == 0) {
+            if (!capture_bool(c, &target->call_allowed)) return 0;
         } else if (!skip_value(c, 2)) {
             return 0;
         }

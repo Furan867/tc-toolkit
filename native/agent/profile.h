@@ -48,6 +48,7 @@ typedef struct {
     unsigned char prologue[AGENT_PROFILE_PROLOGUE_MAX];
     size_t prologue_len;
     int hookable;
+    int call_allowed;
 } agent_target;
 
 typedef struct {

@@ -33,6 +33,7 @@
 #define IPC_OP_CALL 7u
 #define IPC_OP_HOOK_INSTALL 4u
 #define IPC_OP_HOOK_DISABLE 5u
+#define IPC_OP_AGENT_STOP 10u
 #define IPC_PIPE_BUFFER (64u * 1024u)
 /* status 的 body 上限：profile_id + 每条 target 的六个字段，16 条加起来约 5 KiB。
    装不下时不发半截 JSON（客户端连「哪段坏了」都看不出来），改发一条明确的错误。 */
@@ -230,6 +231,8 @@ static void build_status_body(char* out, size_t cap) {
             json_hex_bytes(&body, target->prologue, target->prologue_len);
             json_raw(&body, ",\"hookable\":");
             json_raw(&body, target->hookable ? "true" : "false");
+            json_raw(&body, ",\"call_allowed\":");
+            json_raw(&body, target->call_allowed ? "true" : "false");
             json_raw(&body, "}");
         }
         json_raw(&body, "],\"hooks\":[");
@@ -240,6 +243,8 @@ static void build_status_body(char* out, size_t cap) {
             json_string(&body, names[i]);
         }
         json_raw(&body, "],\"hooks_enabled\":");
+        json_raw(&body, agent_hooks_enabled() ? "true" : "false");
+        json_raw(&body, ",\"hooks_active\":");
         json_raw(&body, agent_hooks_enabled() ? "true" : "false");
         json_raw(&body, "}");
     }
@@ -291,7 +296,68 @@ static void build_capture_body(char* out, size_t cap) {
     }
 }
 
-/* 一次连接内的请求循环。请求体不解析；未知 op 回错误 JSON，不崩。 */
+
+/* call 的请求体是 JSON；这里只找几个固定键，不引入 JSON 库。返回 key 后的冒号位置。 */
+static const char* find_key(const char* json, const char* key) {
+    char pattern[64];
+    int n = snprintf(pattern, sizeof pattern, "\"%s\"", key);
+    if (n <= 0 || (size_t)n >= sizeof pattern) return NULL;
+    const char* p = strstr(json, pattern);
+    if (p == NULL) return NULL;
+    p = strchr(p + n, ':');
+    return p == NULL ? NULL : p + 1;
+}
+
+static const char* skip_json_space(const char* p) {
+    while (p != NULL && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) ++p;
+    return p;
+}
+
+static int find_json_string(const char* json, const char* key, char* out, size_t cap) {
+    const char* p = skip_json_space(find_key(json, key));
+    if (p == NULL || *p != '"') return 0;
+    ++p;
+    size_t used = 0;
+    while (*p != '\0' && *p != '"') {
+        if (used + 1 >= cap) return 0;
+        out[used++] = *p++;
+    }
+    if (*p != '"') return 0;
+    out[used] = '\0';
+    return 1;
+}
+
+static int find_json_long(const char* json, const char* key, long long* out) {
+    const char* p = skip_json_space(find_key(json, key));
+    if (p == NULL) return 0;
+    char* end = NULL;
+    long long value = strtoll(p, &end, 10);
+    if (end == p) return 0;
+    *out = value;
+    return 1;
+}
+
+static int find_json_args(const char* json, long long* first, long long* second) {
+    const char* p = find_key(json, "args");
+    if (p == NULL) return 0;
+    p = strchr(p, '[');
+    if (p == NULL) return 0;
+    ++p;
+    for (int i = 0; i < 2; ++i) {
+        p = skip_json_space(p);
+        char* end = NULL;
+        long long value = strtoll(p, &end, 10);
+        if (end == p) return 0;
+        if (i == 0) *first = value;
+        else *second = value;
+        p = skip_json_space(end);
+        if (i == 0 && *p != ',') return 0;
+        if (i == 0) ++p;
+    }
+    return 1;
+}
+
+/* 一次连接内的请求循环。未知 op 回错误 JSON，不崩。 */
 static int serve_one(HANDLE pipe) {
     /* status 的 body 只在这条线程上用（8 KiB），不占全局也不每次堆分配。 */
     char status[IPC_STATUS_BODY];
@@ -317,15 +383,34 @@ static int serve_one(HANDLE pipe) {
         char small[256];
         const char* body = small;
         if (op == IPC_OP_CALL) {
-            long command = 0, cycle = 0;
-            const char* p = strstr((char*)payload, "\"command\"");
-            if (p != NULL) command = strtol(p + 10, NULL, 10);
-            p = strstr((char*)payload, "\"cycle\"");
-            if (p != NULL) cycle = strtol(p + 8, NULL, 10);
-            int ok = agent_call_sim_do((unsigned char)command, (long long)cycle);
-            snprintf(small, sizeof small,
-                     "{\"ok\":%s,\"target\":\"sim_do\",\"command\":%ld,\"cycle\":%ld}",
-                     ok ? "true" : "false", command, cycle);
+            char target[AGENT_PROFILE_NAME_MAX];
+            long long command = 0;
+            long long cycle = 0;
+            int have_target = find_json_string((char*)payload, "target", target,
+                                               sizeof target);
+            int have_args = find_json_args((char*)payload, &command, &cycle);
+            if (!have_args) {
+                int have_command = find_json_long((char*)payload, "command", &command);
+                int have_cycle = find_json_long((char*)payload, "cycle", &cycle);
+                if (!have_command || !have_cycle) have_args = 0;
+                else have_args = 1;
+            }
+            if (!have_target || strcmp(target, "sim_do") != 0) {
+                snprintf(small, sizeof small,
+                         "{\"ok\":false,\"phase\":\"failed\","
+                         "\"error\":\"unsupported_target\"}");
+            } else if (!have_args) {
+                snprintf(small, sizeof small,
+                         "{\"ok\":false,\"phase\":\"failed\","
+                         "\"error\":\"bad_args\"}");
+            } else {
+                int ok = agent_call_sim_do((unsigned char)command, cycle);
+                snprintf(small, sizeof small,
+                         "{\"ok\":%s,\"phase\":\"%s\",\"target\":\"sim_do\","
+                         "\"command\":%lld,\"cycle\":%lld%s}",
+                         ok ? "true" : "false", ok ? "done" : "failed",
+                         command, cycle, ok ? "" : ",\"error\":\"call_failed\"");
+            }
         } else if (op == IPC_OP_PING || op == IPC_OP_HELLO) {
             snprintf(small, sizeof small, "{\"ok\":true,\"pid\":%lu}",
                      (unsigned long)GetCurrentProcessId());
@@ -338,6 +423,10 @@ static int serve_one(HANDLE pipe) {
         } else if (op == IPC_OP_HOOK_DISABLE) {
             agent_hooks_disable();
             snprintf(small, sizeof small, "{\"ok\":true,\"disabled\":true}");
+        } else if (op == IPC_OP_AGENT_STOP) {
+            agent_hooks_disable();
+            agent_capture_flush();
+            snprintf(small, sizeof small, "{\"ok\":true,\"stopped\":true}");
         } else if (op == IPC_OP_CAPTURE_READ) {
             char capture[IPC_CAPTURE_BODY];
             build_capture_body(capture, sizeof capture);

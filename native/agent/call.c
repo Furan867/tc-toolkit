@@ -34,7 +34,7 @@ int agent_call_sim_do(unsigned char command, long long target) {
             break;
         }
     }
-    if (spec == NULL) return 0;
+    if (spec == NULL || !spec->call_allowed) return 0;
 
     HMODULE module = NULL;
     if (spec->module[0] != '\0' && strcmp(spec->module, AGENT_PROFILE_EXE_MODULE) != 0) {

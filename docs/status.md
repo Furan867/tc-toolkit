@@ -3,51 +3,48 @@
 # 状态
 
 在追：**游戏内 hook / 控制基础设施**（不抢前台、不猜地址、可停用）。
-设计 `docs/specs/2026-11-08-game-hook-control-infrastructure.md`（v2，已提交 `8a9680f`）。
+设计 `docs/specs/2026-11-08-game-hook-control-infrastructure.md`（v2，`8a9680f`）。
 
 ## 已落地
 
-- 设计 v2：`native/loader` 注入、`native/agent` 业务壳、`native/forward` 通用 hook 机制、
-  `libs/game_ipc` transport；明确 `compile.dll` 转发层独立，不做 `game_engine` 代理。
-- `libs/game_ipc.py`：帧编解码、request id、版本、超时/断线/busy/协议不匹配；真管道与
-  socketpair 离线用例 34 条通过（`python -m unittest libs/test_game_ipc.py`）。
-- `native/loader`：`--exe` / `--pid` 注入；注入后按目标模块基址 + 本地导出 RVA 远端调用
-  `agent_start`，`--inject-only` 可只注入；专用空目标 `tc_test_target` 已跑通两条路径。
+- 分层：`native/loader` 唯一写目标进程；`native/agent` 业务壳；`native/forward` 通用
+  inline hook + ring；`libs/game_ipc.py` 帧协议/请求 id/超时；`compile.dll` 转发层独立。
+- `native/loader`：`--exe` 挂起注入 / `--pid` 暂停线程注入；注入后按目标模块基址 + 本地导出
+  RVA 远端调 `agent_start`；成功后同目录写 `agent.pipe` / `agent.profile`。
 - `native/agent`：`DllMain` 只存 `HINSTANCE` / `DisableThreadLibraryCalls` / 清全局；
-  `agent_start` 读 `agent.profile`、解析 target 表、按 EXE 画像校验后安装三个观察 hook、
-  写面包屑并起本地 ping/status 管道；detour 把命中写入 capture ring；IPC `capture.read` 已能取快照。
-  `status` 返回 profile/RVA/prologue/hookable/hooks。
-- `native/CMakeLists.txt`：C11 + `-Wall -Werror`，产物 `native/build/`；`tc_loader --help` rc=0，
-  `tc_agent.dll` 导出 `agent_start/agent_stop`。
-- `native/forward/hook.[ch]`：通用 inline hook 机制（5 字节 rel32 → 近地址 stub → 绝对跳），
-  `tc_hook_test` 离线通过。
-- `native/forward/ring.[ch]`：有界记录环（drop-oldest、seq/gap/truncated），`tc_ring_test` 通过。
-- `compat/agent_profiles/91b60117….json`：当前构建的 `parse_state`/`preorder`/`jit` RVA 与
-  prologue；`python tools/agent_profile.py --check` 通过。`preorder` 取 `process_request` 直接调用的
-  `preorder__modelZsimulationZpreorder_u8749`（不是 compile_thread/u31266 重载）。
+  `agent_start` 读画像、校验 EXE 身份、安装可 hook target、起 ping/status/capture IPC。
+- hook target 表在画像里，只接受名字：`parse_state`、`preorder`、`jit`、`pump`；
+  `sim_do` 是 call 目标，不安装 hook。prologue 由画像提供，不在运行时反汇编。
+- `native/forward`：5 字节 rel32 → 近地址 stub → `jmp [rip+0]`；`tc_hook_test` /
+  `tc_ring_test` 离线通过。
+- `hook.disable` / `hook.install`：只 disarm/re-arm detour，不恢复入口字节；`status` 回
+  `hooks_enabled`。
+- `pump`：`game_engine!igInvisibleButton`；默认安装；每帧 `agent_pump_tick` 取一条任务；
+  pump 本身不写 capture（避免 2000/s 刷满 ring）。
+- `call`：IPC 线程 post 到 pump 队列，主线程执行；当前只开放 `sim_do(command, cycle)`。
+- `capture`：4096 条固定 ring，`capture.read` 返回快照，并截断重写到
+  `tmp/agent/<pid>_<starttime>/capture.jsonl`；每行含 `seq/tid/qpc/target/phase/args/result/truncated`。
+- `compat/agent_profiles/91b60117….json`：当前构建的 target RVA/prologue；`--check` 通过。
 
-## 当前
+## 真机证据
 
-- 分支 `feat/game-hook-control`；设计已在 main。
-- pump target 用 `game_engine!igInvisibleButton`（`igEnd` 是 jmp thunk，不可 hook），
-  pump 主线程队列已就位（post/tick），`call` 已接 `sim_do`；
-  G0 用 `TC_AGENT_HOOKS=pump` 单装验证：3 s 内 319 次命中、同一线程、
-  `dropped=0/truncated=0`，游戏未崩；最小化 2 s 仍命中 220 次，恢复后继续增长，游戏稳定。
-  默认四 hook 真机也稳定：2 s 内 448 条 capture（`parse_state` 63、`preorder` 1），`jit` 尚未触发。
-- `hook.disable` 真机验证：disable 后 `last_seq` 停在 448，`hooks_enabled=false`，游戏稳定；
-  `hook.install` 可 re-arm，status 回 `hooks_enabled=true`（空闲时 capture 未增长，未证明恢复采样）。
-- `capture.read` 真机落盘：`tmp/agent/<pid>_<starttime>/capture.jsonl` 共 448 行，
-  首行 `parse_state`、次行 `preorder`。
-- 还没有：pump 失焦行为（窗口未最小化时切走）与 `jit` 真机命中；
-  `simctl` 仍是默认控制路径。
-- 设计开放问题：Steam 启动下 loader 做父进程、pump 挂点、`preorder`/`parse_state`/`jit` 签名、
-  prologue 可搬移性、单 owner 管道。未验证前不承诺真机控制。
+- 默认四 hook（parse/preorder/jit/pump）稳定；2 s 448 条 capture（parse 63、preorder 1），
+  `jit` 尚未触发。
+- pump 单装 3 s 319 次命中、同一线程、`dropped=0/truncated=0`；最小化 2 s 仍命中 220 次，
+  恢复后继续增长，游戏稳定。
+- `call sim_do(1,0)` 在默认配置下成功；`call sim_do(0,0)` 也成功。
+- `hook.disable` 后 `last_seq` 停在 448，`hooks_enabled=false`，游戏稳定；`hook.install`
+  re-arm 后 status 回 true（空闲时 capture 未增长，未证明恢复采样）。
+- `capture.read` 落盘 448 行；首行 parse_state、次行 preorder。
 
-## 下一步
+## 未验证 / 下一步
 
-- 把 `tools/agent_profile.py` 生成的 target 表接进 agent：profile 校验 + hook.install。
-- 先 `preorder`/`parse_state`，再做 pump；每步先 G0/G1。
-- capture 的 ring 落盘/agent 策略还没接。
+- `jit` 真机命中：需要一次真实编译/电路快照；当前只在启动阶段看到 `preorder`，没有 `jit`。
+- pump 失焦但未最小化时的调用行为。
+- `capture` 落盘目前由 `capture.read` 触发截断重写，不是后台周期写；ring 满时旧记录会被
+  drop-oldest 覆盖，落盘是最后快照。
+- `simctl` 仍是默认控制路径；拓扑模型 / liveness / guard 等基础设施稳定后再单独设计。
+- 分支 `feat/game-hook-control` 未推送。
 
 ## 其它线
 

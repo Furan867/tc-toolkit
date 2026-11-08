@@ -79,7 +79,6 @@ static unsigned char detour_pump(const char* id, const void* size, int flags) {
         return g_pump_original(id, size, flags);
     }
     atomic_fetch_add_explicit(&g_counts[3], 1, memory_order_relaxed);
-    agent_capture_record(3);
     agent_pump_tick();
     return g_pump_original(id, size, flags);
 }
@@ -139,12 +138,10 @@ int agent_hooks_install(const agent_profile* profile) {
         if (!target->hookable || target->prologue_len < 5) continue;
         const target_hook* spec = find_target(target->name);
         if (spec == NULL) continue;
-        /* 未指定 TC_AGENT_HOOKS 时，pump 的 G0 未过不自动装；指定了就只装列出的 name
-           （G0 用 TC_AGENT_HOOKS=pump 单装一个挂点）。 */
+        /* 未指定 TC_AGENT_HOOKS 时装全部可 hook target（G0 已过，pump 默认启用）；
+           指定了就只装列出的 name（G0 用 TC_AGENT_HOOKS=pump 单装一个挂点）。 */
         const char* filter = getenv("TC_AGENT_HOOKS");
-        if (filter == NULL || filter[0] == 0) {
-            if (strcmp(target->name, "pump") == 0) continue;
-        } else if (strstr(filter, target->name) == NULL) {
+        if (filter != NULL && filter[0] != 0 && strstr(filter, target->name) == NULL) {
             continue;
         }
         HMODULE module = target_module(target->module);

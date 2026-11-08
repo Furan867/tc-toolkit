@@ -190,6 +190,11 @@ void agent_hooks_disable(void) {
         atomic_store_explicit(&g_enabled[i], 0, memory_order_relaxed);
 }
 
+void agent_hooks_enable(void) {
+    for (size_t i = 0; i < g_hook_count; ++i)
+        atomic_store_explicit(&g_enabled[i], 1, memory_order_relaxed);
+}
+
 int agent_hooks_enabled(void) {
     for (size_t i = 0; i < g_hook_count; ++i)
         if (atomic_load_explicit(&g_enabled[i], memory_order_relaxed)) return 1;

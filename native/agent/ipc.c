@@ -31,6 +31,7 @@
 #define IPC_OP_STATUS 3u
 #define IPC_OP_CAPTURE_READ 6u
 #define IPC_OP_CALL 7u
+#define IPC_OP_HOOK_INSTALL 4u
 #define IPC_OP_HOOK_DISABLE 5u
 #define IPC_PIPE_BUFFER (64u * 1024u)
 /* status 的 body 上限：profile_id + 每条 target 的六个字段，16 条加起来约 5 KiB。
@@ -330,6 +331,9 @@ static int serve_one(HANDLE pipe) {
         } else if (op == IPC_OP_STATUS) {
             build_status_body(status, sizeof status);
             body = status;
+        } else if (op == IPC_OP_HOOK_INSTALL) {
+            agent_hooks_enable();
+            snprintf(small, sizeof small, "{\"ok\":true,\"enabled\":true}");
         } else if (op == IPC_OP_HOOK_DISABLE) {
             agent_hooks_disable();
             snprintf(small, sizeof small, "{\"ok\":true,\"disabled\":true}");

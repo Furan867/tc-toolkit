@@ -21,6 +21,7 @@ size_t agent_hooks_names(const char** names, size_t max);
 
 /* 停用观察，不恢复入口字节（disarm）：detour 直接转发原函数。仍算已安装。 */
 void agent_hooks_disable(void);
+void agent_hooks_enable(void);
 int agent_hooks_enabled(void);
 
 #endif

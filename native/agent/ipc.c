@@ -31,6 +31,7 @@
 #define IPC_OP_STATUS 3u
 #define IPC_OP_CAPTURE_READ 6u
 #define IPC_OP_CALL 7u
+#define IPC_OP_HOOK_DISABLE 5u
 #define IPC_PIPE_BUFFER (64u * 1024u)
 /* status 的 body 上限：profile_id + 每条 target 的六个字段，16 条加起来约 5 KiB。
    装不下时不发半截 JSON（客户端连「哪段坏了」都看不出来），改发一条明确的错误。 */
@@ -237,7 +238,9 @@ static void build_status_body(char* out, size_t cap) {
             if (i != 0) json_raw(&body, ",");
             json_string(&body, names[i]);
         }
-        json_raw(&body, "]}");
+        json_raw(&body, "],\"hooks_enabled\":");
+        json_raw(&body, agent_hooks_enabled() ? "true" : "false");
+        json_raw(&body, "}");
     }
 
     if (body.overflow) {
@@ -327,6 +330,9 @@ static int serve_one(HANDLE pipe) {
         } else if (op == IPC_OP_STATUS) {
             build_status_body(status, sizeof status);
             body = status;
+        } else if (op == IPC_OP_HOOK_DISABLE) {
+            agent_hooks_disable();
+            snprintf(small, sizeof small, "{\"ok\":true,\"disabled\":true}");
         } else if (op == IPC_OP_CAPTURE_READ) {
             char capture[IPC_CAPTURE_BODY];
             build_capture_body(capture, sizeof capture);

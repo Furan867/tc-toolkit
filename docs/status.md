@@ -33,9 +33,11 @@
   pump 主线程队列已就位（post/tick），`call` 已接 `sim_do`；
   G0 用 `TC_AGENT_HOOKS=pump` 单装验证：3 s 内 319 次命中、同一线程、
   `dropped=0/truncated=0`，游戏未崩。默认三 hook 真机也稳定：2 s 内 448 条 capture
-  （`parse_state` 63、`preorder` 1），`jit` 尚未触发。pump 最小化/失焦行为仍未测。
-- 还没有：`hook.disable`/`hook.install` IPC、capture 落盘、pump 最小化/失焦验证、
-  `jit` 真机命中；`simctl` 仍是默认控制路径。
+  （`parse_state` 63、`preorder` 1），`jit` 尚未触发。
+- `hook.disable` 真机验证：disable 后 `last_seq` 停在 448，`hooks_enabled=false`，游戏稳定。
+  pump 最小化/失焦行为仍未测。
+- 还没有：`hook.install` IPC、capture 落盘、pump 最小化/失焦验证、`jit` 真机命中；
+  `simctl` 仍是默认控制路径。
 - 设计开放问题：Steam 启动下 loader 做父进程、pump 挂点、`preorder`/`parse_state`/`jit` 签名、
   prologue 可搬移性、单 owner 管道。未验证前不承诺真机控制。
 

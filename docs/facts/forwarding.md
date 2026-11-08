@@ -124,7 +124,7 @@ LLVM-C 落 `simplexc/.deps/llvm`（`fetch_llvm.py` 默认解到这里、压缩�
 
 ### 清空语义
 `tmp/hook/` 与 `tmp/opt/` 同为转发层工作区、编号同出 `g_seq`，**每次加载一起清空**
-（各清哪些扩展名见 `compile_hook.c` 的 `purge_captures` / `purge_workdir`）；
+（各清哪些扩展名见 `native/forward/forward.c` 的 `forward_purge_captures` / `forward_purge_tmp`）；
 `data/freq/` 是采样数据，跨会话保留。
 验证：静态核对（`compile_hook.c`）+ 实测（连续两次加载，`manifest.tsv` 都从 001 重新开始）
 最后验证：2026-10-13

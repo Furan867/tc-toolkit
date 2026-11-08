@@ -51,8 +51,8 @@
 ## 目录约定
 
 ```
-tmp/hook/      捕获的源码(.si) 与产物(.bin)   ← 同号即一对；manifest.tsv 为每次调用的结构化记录
-tmp/opt/       转发层工作区：NNN.raw.bin / NNN.opt.bin / hook.log（唯一记录型日志）+ opt_stderr.log
+tmp/hook/      捕获的源码(.si) 与产物(.bin) + manifest.tsv + hook.log（唯一记录型日志）
+tmp/opt/       转发层工作区：NNN.raw.bin / NNN.opt.bin / opt_stderr.log
 tmp/           其余一次性中间产物（run 日志、判据中间物）
 data/hook-corpus/  捕获的语料（all/ 等），跨会话保留
 data/freq/     主频采样：freq_log.tsv（事件）与 freq_summary.txt（给人读）

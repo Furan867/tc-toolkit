@@ -20,7 +20,7 @@
 **非目标**
 
 - 不改游戏侧行为：转发层照样通过 `compile.dll` 名字被加载，产物语义不变。**例外只有两处**：`rewrite=` 从 `cfg` 行搬到 `impl` 行；`cfg` 事件删除。
-- `work/` 已于 2026-11-08 拆成 `tmp/`（一次性）与 `data/`（跨会话保留），`hotspot/workspace/` 不动。
+- 不动 `hotspot/workspace/` 的布局（产品的 run 记录留在它自己目录里）。
 - 不引入 `pip install`、不引入生成式代码。Python 侧只用自己的类型与常量声明契约。
 
 ## 2. 现状（迁移前，已由 §7 解决；保留作背景）
@@ -245,7 +245,7 @@ typedef struct {
 
 迁移前的行号已随改动失效，这里只列"去哪儿找什么"（可用符号名 grep）：
 
-- `native/compile/compile_hook.c`：`OPT_SCRIPT` 宏、`toolkit_paths_init`、`ensure_real`、`hook_log`、`dump`、`purge_captures` / `purge_workdir`、`manifest_line`、`compile()` 里的注册表遍历与 `rewrite=` 拼接
+- `native/compile/compile_hook.c`：`OPT_SCRIPT` 宏、`toolkit_paths_init`、`ensure_real`、`hook_log`、`dump`、`forward_purge_captures` / `forward_purge_tmp`、`manifest_line`、`compile()` 里的注册表遍历与 `rewrite=` 拼接
 - `native/compile/processor.h`、`processor_rewrite.c`、`paths.h`、`native_internal.h`：处理器接口、处理器实现（原 `optimize_inplace` 的逻辑）、`g_paths` 结构、两个 TU 共享的 `SEP`/`PY_EXE`/`OPT_TIMEOUT` 与 `hook_log`/`write_file` 声明
 - `tools/perf_opt/{cli,build,deploy,config,rewrite}.py`：5 个子命令与分发、构建转调、部署/还原/状态、opt.ini 模板、改写器薄入口
 - `simplexc/CMakeLists.txt`：`hook` 与 `hook_offline_new` 两个 target 的源文件表与 `target_include_directories`；configure 期 `import tc_common` 的探针；`compile_commands` target 的两处拷贝
@@ -273,7 +273,7 @@ typedef struct {
 | 10 | `e26478b` | 改写器进 `perf_opt/optimizer/`，四模式输出与基线逐字节相同 |
 | 11 | `1ab9fb9` | `native/forward/` 静态库，路径由壳注入 |
 | 12 | `c73582a` | `native/backend/`：`compiler_backend` 两份实现，`is_ref` 双分支消失 |
-| 13 | 未提交（2026-11-08） | `work/` → `tmp/` + `data/`：`libs/paths.py` 拆成两棵树（`hook_corpus_dir()` 新增），转发层清空范围改为 `tmp/hook` / `tmp/opt`，逆向脚本产物落 `data/` |
+| 13 | `a4af55a`（代码）+ `91bd202`（文档） | `work/` → `tmp/` + `data/`：`libs/paths.py` 拆成两棵树（`hook_corpus_dir()` 新增），转发层清空范围改为 `tmp/hook` / `tmp/opt`，逆向脚本产物落 `data/` |
 
 当前布局与 §3 的差异：`native/` 现为 `forward/`（机制）+ `compile/`（服务：`compile_hook.c`、`paths.h`、`processor.h`、`native_internal.h`、`processor_rewrite.c`）+ `backend/`（`backend.h`、`simplexc.c`、`ref.c`）；`tools/perf_opt/` 含 `cli/build/deploy/config/rewrite/format_si` 与 `optimizer/`（`core.py`、`analyze.py`）。
 

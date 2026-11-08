@@ -1,5 +1,5 @@
 # 白名单模式：根级默认全忽略，只放行下面显式列出的条目。
-# 被 /* 顺带挡住的（无需规则，列此备查）：recovered/、work/、build/、.cache/、
+# 被 /* 顺带挡住的（无需规则，列此备查）：recovered/、work/、tmp/、data/、build/、.cache/、
 # .ruff_cache/、.vscode/、opt.ini、compile_commands.json
 /*
 !/.gitignore

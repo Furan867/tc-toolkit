@@ -30,7 +30,7 @@ simplexc/     自研编译器（**接口权威 = docs/specs/2026-10-15-simplexc-
   tools/     语料重编译、地址分类、判据入口、差分宿主等脚本    corpus/ 98 份语料 + manifest（ref/ 不进 git）
              M3 的靶子固定为 corpus/rv32im/（RV32IM 电路的源码 + 参考产物快照，见该目录 README）
   dossier/   语义档案：访存宽度、div 符号、UL 各档（加载存储 / 窄化 / 提升截断 / 移位除法）、M3 构造表
-  work/      本机中间产物（不进 git）
+  work/      旧布局遗留（无写者，勿用）
   build/     编译产物：compile_hook.dll / simplexc_cli.exe / objs/ / shell/ / cmake/（不进 git）
 tmp/          一次性中间产物，可随时删
   hook/         转发层捕获：hook_src_NNN.si ↔ hook_out_NNN.bin（同号即一对）+ manifest.tsv + hook.log
@@ -38,11 +38,12 @@ tmp/          一次性中间产物，可随时删
 data/         跨会话保留，别当临时目录清
   hook-corpus/  捕获的语料（all/ 等子目录），classify_abs_addrs / recompile_corpus 读它
   freq/         主频采样：freq_log.tsv（事件）与 freq_summary.txt（给人读）
-  symbols/      符号表（手工 nm 输出，find_sym 读）
+  symbols/      符号表（手工 nm 输出）
+  function_bounds.tsv  函数边界（pdata_bounds 生成，find_sym 读）
 recovered/    反编译产物（不进 git，可由 tools/decompile/ 重新生成）
 ```
 
-`tmp/hook/` 与 `tmp/opt/` 在**转发层加载时**清空（`native/compile/compile_hook.c` 的 `purge_captures` / `purge_workdir`）；
+`tmp/hook/` 与 `tmp/opt/` 在**转发层加载时**清空（`native/forward/forward.c` 的 `forward_purge_captures` / `forward_purge_tmp`）；
 `data/` 跨会话保留。
 
 `work/` 是 2026-11-08 之前的旧布局，已拆成 `tmp/` + `data/`；里面若还有旧文件，是迁移前的遗留，不要当现役路径用。

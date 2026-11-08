@@ -55,3 +55,22 @@ def hook_log_candidates() -> tuple[Path, Path]:
     两个都在时按 mtime 选边 —— 规则见 `libs/hook_log.resolve()`。
     """
     return hook_dir() / "hook.log", opt_dir() / "hook.log"
+
+
+def agent_root() -> Path:
+    """所有 agent 加载实例的根：`tmp/agent/`，每个实例一个 `<pid>_<starttime>` 子目录。"""
+    return TMP / "agent"
+
+
+def agent_dir(pid: int, start_time: int) -> Path:
+    """一次 agent 加载的目录：`tmp/agent/<pid>_<starttime>/`。
+
+    带进程启动时间是因为 PID 会被复用：只有 `(pid, starttime)` 才唯一确定一次加载，
+    单靠 PID 会连到上一局留下的管道上。
+    """
+    return agent_root() / f"{pid}_{start_time}"
+
+
+def agent_pipe_file(pid: int, start_time: int) -> Path:
+    """loader 写管道名的唯一位置（`agent.pipe`）；客户端从这里发现管道，别处不拼。"""
+    return agent_dir(pid, start_time) / "agent.pipe"

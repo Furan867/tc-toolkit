@@ -4,7 +4,7 @@ C 侧代码。**按子目录分层，依赖方向单向**（`agent/` 与 `loader
 
 | 目录 | 是什么 | 依赖 |
 |---|---|---|
-| `forward/` | 转发**机制**：在自身模块旁找原实现、调用编号、捕获落盘、追加日志、SHA-256、读配置、加载时清理 | 只有 Windows API |
+| `forward/` | 转发**机制**：在自身模块旁找原实现、调用编号、捕获落盘、追加日志、SHA-256、读配置、加载时清理；hook 机制（`hook.[ch]`）与记录环（`ring.[ch]`） | 只有 Windows API |
 | `compile/` | compile **服务**：Result 形状、锚点、manifest、处理器注册表、`DllMain`、导出函数 | `forward` |
 | `backend/` | **实现**：`simplexc.c`（进程内调 C++ 核心）、`ref.c`（转交真实 dll） | `forward` + `backend.h` |
 
@@ -35,6 +35,8 @@ C 侧代码。**按子目录分层，依赖方向单向**（`agent/` 与 `loader
 
 `native/forward/hook.[ch]` 只有 inline hook 机制：目标入口 5 字节 rel32 → 近地址 stub → 绝对跳 detour；trampoline 拷贝画像已核实的 prologue，再绝对跳回 `target+prologue_len`。不做运行时反汇编；prologue 含 RIP 相对/分支就必须由画像判 unavailable。离线判据 `native/build/tc_hook_test.exe`（自建可执行页，不碰游戏）。
 
+`native/forward/ring.[ch]` 只有**记录环**：容量固定、内存有界、满环丢最旧、seq 由本层发号，载荷是不透明字节（字段含义归 agent，本层不认识）。写方是游戏线程（自旋有上限，抢不到锁就丢这一条并计入 `dropped`，不阻塞回调）；读方是 IPC 线程（可以等），`forward_ring_read` 拷一份不消费的快照。离线判据 `native/build/tc_ring_test.exe`（纯内存，不碰游戏、不装 hook）。
+
 验收（不需要启动游戏）：
 
 ```text
@@ -46,4 +48,6 @@ native/build/tc_loader.exe --help                              # rc=0
 objdump -p native/build/tc_agent.dll | grep agent_             # agent_start / agent_stop
 objdump -p native/build/tc_agent.dll | grep 'DLL Name'         # 只有系统库，无前台/按键 API
 native/build/tc_hook_test.exe                                  # hook_test OK
+cmake --build native/build --target tc_ring_test               # ring 机制离线判据
+native/build/tc_ring_test.exe                                  # ring_test OK
 ```

@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "profile_id": "91b60117cd2d26a940e515d4cac34593341d66574396b273ab54e0d1ece924e4",
+  "generated_by": "tools/agent_profile.py",
+  "notes": "签名未核实（设计 §13 Q3）：call_allowed 一律 false，只允许记录调用；RVA 只对 profile_id 这一次构建成立，不回落",
+  "modules": {
+    "Turing Complete.exe": {
+      "size_of_image": 103485440,
+      "time_date_stamp": 1789372109,
+      "checksum": 9788461
+    },
+    "compile_real.dll": {
+      "size_of_image": 1531904,
+      "time_date_stamp": 1787913857,
+      "checksum": 1802313
+    },
+    "game_engine.dll": {
+      "size_of_image": 2207744,
+      "time_date_stamp": 1788262094,
+      "checksum": 0
+    }
+  },
+  "targets": {
+    "parse_state": {
+      "module": "Turing Complete.exe",
+      "coff_name": "parse_state__modelZsave95mongerZsave95monger_u74",
+      "coff_name_pattern": "^parse_state__modelZsave95mongerZsave95monger(_u\\d+)?$",
+      "rva": "0xe26c0",
+      "call_allowed": false,
+      "note": "全 exe 只有这一个 `parse_state`（存档解析），无同名歧义",
+      "symbol_candidates": [
+        {
+          "coff_name": "parse_state__modelZsave95mongerZsave95monger_u74",
+          "rva": "0xe26c0"
+        }
+      ],
+      "prologue_len": 6,
+      "prologue_hex": "415741564155",
+      "hookable": true,
+      "hook_blockers": []
+    },
+    "preorder": {
+      "module": "Turing Complete.exe",
+      "coff_name": "preorder__modelZsimulationZpreorder_u8749",
+      "coff_name_pattern": "^preorder__modelZsimulationZpreorder_u8749$",
+      "rva": "0x180d00",
+      "call_allowed": false,
+      "note": "process_request kind0 的直接目标；u3523/u31266 是别的入口/重载，不在 frontend → 电路快照这条链路",
+      "symbol_candidates": [
+        {
+          "coff_name": "preorder__modelZsimulationZcompile95thread_u3523",
+          "rva": "0x261a20"
+        },
+        {
+          "coff_name": "preorder__modelZsimulationZpreorder_u31266",
+          "rva": "0x1886b0"
+        },
+        {
+          "coff_name": "preorder__modelZsimulationZpreorder_u8749",
+          "rva": "0x180d00"
+        }
+      ],
+      "prologue_len": 7,
+      "prologue_hex": "4157b878150000",
+      "hookable": true,
+      "hook_blockers": []
+    },
+    "jit": {
+      "module": "Turing Complete.exe",
+      "coff_name": "jit__modelZsimulationZjitZjit_u1807",
+      "coff_name_pattern": "^jit__modelZsimulationZjitZjit(_u\\d+)?$",
+      "rva": "0x21cc60",
+      "call_allowed": false,
+      "note": "与 simplexc/tools/verify_game_contract.py 的 SYM_JIT 同一条",
+      "symbol_candidates": [
+        {
+          "coff_name": "jit__modelZsimulationZjitZjit_u1807",
+          "rva": "0x21cc60"
+        }
+      ],
+      "prologue_len": 7,
+      "prologue_hex": "5756534883ec30",
+      "hookable": true,
+      "hook_blockers": []
+    }
+  }
+}

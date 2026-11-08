@@ -31,7 +31,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
 # ---------------------------------------------------------------- native_forward（机制）
 # 通用 hook 机制：只有机制，不含 preorder/sim_do 等业务 target 名。
-add_library(native_forward STATIC forward/forward.c forward/hook.c)
+add_library(native_forward STATIC forward/forward.c forward/hook.c forward/ring.c)
 target_include_directories(native_forward PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/forward")
 
 # ---------------------------------------------------------------- tc_agent.dll
@@ -58,3 +58,7 @@ set_target_properties(tc_test_target PROPERTIES OUTPUT_NAME "tc_test_target")
 # ---------------------------------------------------------------- hook 机制离线判据
 add_executable(tc_hook_test EXCLUDE_FROM_ALL tests/hook_test.c)
 target_link_libraries(tc_hook_test PRIVATE native_forward)
+
+# ---------------------------------------------------------------- ring 机制离线判据
+add_executable(tc_ring_test EXCLUDE_FROM_ALL tests/ring_test.c)
+target_link_libraries(tc_ring_test PRIVATE native_forward)

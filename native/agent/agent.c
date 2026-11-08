@@ -117,8 +117,10 @@ int agent_start(const char* cfg) {
 }
 
 void agent_stop(void) {
-    /* 不在这里释放 capture ring：detour 仍可能命中；v1 不硬卸载。
-       agent.stop IPC 目前只 disable + flush，IPC 继续可达，方便重新 status。 */
+    /* 先 disarm，再 flush；不释放 capture ring，因为 detour 仍可能命中（v1 不硬卸载）。
+       IPC 单独停，agent.stop IPC 只做 disable + flush，保持 status 仍可达。 */
+    agent_hooks_disable();
+    agent_capture_flush();
     ipc_stop();
     InterlockedExchange(&g_running, 0);
 }

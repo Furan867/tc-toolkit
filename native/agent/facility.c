@@ -40,13 +40,6 @@ typedef enum {
  * 越界的 point_index 会被 dispatch 拒掉，那就成了「装上了但没人处理」）。 */
 #define TC_FACILITY_MAX_POINTS 64
 
-/* 进程里只能有一份设施。进程内的静态标志拦不住第二个 dll 实例 —— 那是另一份静态区；两个 pump
- * 叠起来时帧 tick 从 1800 次/秒涨到几十万次/秒，UI 再也回不来（docs/pitfalls.md）。
- *
- * 名字带 pid：`Local\` 只隔离到会话，不带 pid 会让同一会话里的**两个游戏进程**互相误伤。
- * loader 侧（loader.c 的 TC_FACILITY_MUTEX_NAME_FMT）按同一个格式串打开它，两处必须逐字一致。 */
-#define TC_FACILITY_MUTEX_NAME_FMT "Local\\tc_facility_%lu"
-
 typedef enum {
     TC_PHASE_IDLE = 0,        /* 没启动，也没有可用的点表 */
     TC_PHASE_REGISTERING = 1, /* 正在 reg()：只登记，不装 */
@@ -69,9 +62,6 @@ typedef struct {
 
 static facility_point g_points[TC_FACILITY_MAX_POINTS];
 static volatile LONG g_phase;
-/* 抢到的互斥量句柄。**不在返回前关**：关掉对象就销毁了，下一个实例照样进得来。进程退出时由 OS
- * 回收；拒绝别人的那条路上关的是我们自己没留下的那个句柄（见 claim_instance_mutex）。 */
-static HANDLE g_instance_mutex;
 
 static int point_index(const char* alias) {
     for (unsigned i = 0; i < k_points_count; ++i) {
@@ -350,60 +340,11 @@ int tc_point_status_at(unsigned index, tc_point_status* out) {
     return 0;
 }
 
-/* 一行 log，写进 cfg 给的那个文件（与面包屑同一个文件、同一种追加）。写不出来就算了：这条 log 是
- * 「互斥量没建成」的证据，不是启动的判据。 */
-static void append_log_line(const char* log_path, const char* line) {
-    HANDLE file = CreateFileA(log_path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
-                              FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file == INVALID_HANDLE_VALUE) return;
-    DWORD written = 0;
-    (void)WriteFile(file, line, (DWORD)strlen(line), &written, NULL);
-    CloseHandle(file);
-}
-
-/* 抢「本进程已经有设施」这个标记。返回 TC_FACILITY_OK = 本实例是唯一的一份；
- * TC_FACILITY_ERR_STARTED = 已经有一个实例在跑，调用方一个点都不要装。
- *
- * CreateMutexA 自己失败（句柄耗尽、受限会话）不算「已有实例」：那是环境问题，把它报成重复注入
- * 等于这类机器上永远起不来 —— 记一行 log 后照常启动。 */
-static int claim_instance_mutex(const char* log_path) {
-    char name[64];
-    int n = snprintf(name, sizeof name, TC_FACILITY_MUTEX_NAME_FMT,
-                     (unsigned long)GetCurrentProcessId());
-    if (n <= 0 || (size_t)n >= sizeof name) {
-        append_log_line(log_path, "facility_start mutex=name_too_long\n");
-        return (int)TC_FACILITY_OK;
-    }
-
-    HANDLE mutex = CreateMutexA(NULL, FALSE, name);
-    /* 紧跟 CreateMutexA 读：GetLastError 是线程级的，中间任何一个 Win32 调用都可能把它盖掉，
-       ERROR_ALREADY_EXISTS 一丢，第二个实例就被当成第一个放进来了。 */
-    DWORD err = GetLastError();
-    if (mutex == NULL) {
-        char line[64];
-        int m = snprintf(line, sizeof line, "facility_start mutex=create_failed err=%lu\n",
-                         (unsigned long)err);
-        if (m > 0 && (size_t)m < sizeof line) append_log_line(log_path, line);
-        return (int)TC_FACILITY_OK;
-    }
-    if (err == ERROR_ALREADY_EXISTS) {
-        /* 已有实例撑着这个对象，我们这个句柄不该留：关掉不会销毁它。 */
-        CloseHandle(mutex);
-        return (int)TC_FACILITY_ERR_STARTED;
-    }
-    g_instance_mutex = mutex;
-    return (int)TC_FACILITY_OK;
-}
-
 int tc_facility_start(const tc_config* cfg, int (*reg)(void)) {
     if (cfg == NULL || cfg->log_path == NULL || cfg->log_path[0] == '\0') {
         return (int)TC_FACILITY_ERR_ARG;
     }
     if (reg == NULL) return (int)TC_FACILITY_ERR_ARG;
-    /* 参数过了才抢标记：参数错是 loader 改一下就能重试的（start_failed 把 phase 放回 IDLE），
-       提前占下互斥量会把这个可重试的失败变成「重试也是 STARTED」。 */
-    int claimed = claim_instance_mutex(cfg->log_path);
-    if (claimed != (int)TC_FACILITY_OK) return claimed;
     if (InterlockedCompareExchange(&g_phase, TC_PHASE_REGISTERING, TC_PHASE_IDLE) != TC_PHASE_IDLE) {
         return (int)TC_FACILITY_ERR_STARTED;
     }

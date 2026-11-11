@@ -2,49 +2,48 @@
      一次性结论 → notes/；被复用过的结论 → facts/。具体事实不在这里复制。 -->
 # 状态
 
-在追：**游戏内 hook / 控制基础设施**（不抢前台、不猜地址、可停用）。
-设计 `docs/specs/2026-11-08-game-hook-control-infrastructure.md`（v3：§4 分层、§6.3 停摆、
-§7 协议字段、§9 状态口径都已冻结到字段级）。
+在追：**游戏内 hook / 控制基础设施**。设计 `docs/specs/2026-11-08-game-hook-control-infrastructure.md`
+（2026-11-10 整体重写为「点表 + 能力」模型）。**代码已切换到新架构，等真机验收**。
+
+## 架构（当前）
+
+一个产品 dll = 产品 handler + 设施（`native/agent`）+ 机制（`native/hook`），编译期静态链接。
+设施不认识任何游戏函数名，别名只存在于点表。
+
+- 生成物：`points_gen.c` / `thunks_gen.c` ← `tools/gen_points.py` + `tools/signatures.py`（签名手写）
+- 设施：`facility.c`（启动/装配/状态）、`dispatch.c`（`tc_dispatch`：调 handler + 还原实参调原函数）、
+  `capture.c`（`note_enter`/`note_exit`）、`call.c`（按别名发起，投主线程）、`ipc.c`（协议 v2）
 
 ## 已落地
 
-- 分层：`native/loader` 唯一写目标进程；`native/agent` 业务壳；`native/forward` 转发机制；
-  `native/hook` inline hook + capture ring；`libs/game_ipc.py` 帧协议；`compile.dll` 转发层独立。
-- 构建：机制库各在自己目录定义一次（`forward/CMakeLists.txt`、`hook/CMakeLists.txt`）；
-  simplexc 用 `add_subdirectory(native/forward)` 只引转发机制，**不引** hook/ring。
-- `native/loader`：`--exe` 挂起注入 / `--pid` 暂停线程注入；注入后按画像远端调 `agent_start`；
-  写 `agent.pipe` / `agent.profile` / 面包屑。
-- `native/agent`：`DllMain` 只存 HINSTANCE/关线程通知/清全局；`agent_start` 读画像 → 校验 →
-  capture/pump 初始化 → 装 4 个 hook → 写面包屑（真实 `hooks=` 与 `reason=`）→ 起 IPC。
-- hook target 表在画像里，只接受名字；prologue 由画像提供，不运行时反汇编。
-- `native/hook`：5 字节 rel32 → 近地址 stub → 绝对间接跳；trampoline 原样拷 prologue。
-- pump：`game_engine!igInvisibleButton`；单飞 + 在途闸门（preorder 在途时不消费队列）+
-  500 ms 停摆（`AGENT_PUMP_STALL_MS` 只定义一处，status 与 call 都问它）；pump 不写 capture。
-- `call` 分片等待：等待中途停摆回 `pump_stalled`，不吃满 10 s 的泛化 timeout。
-- IPC：10 个 op；管道带 `PIPE_REJECT_REMOTE_CLIENTS` + 仅当前用户 DACL + 客户端 PID/session
-  校验；hello 带 `protocol_version`/`max_frame`/`agent_sha`/`agent_build_time`/`game_pid`/
-  `game_start_time`/`profile_id`/`state`；版本不符回 `protocol_mismatch` 而不是静默断连。
-- 状态三层：进程 `absent|loaded|partial|unsupported`（absent 归客户端，三因可区分）；逐 target
-  `ok|unavailable|unsupported`；`call` 侧 `unsupported_target`/`bad_args`/`pump_missing`/
-  `pump_stalled`/`busy`/`timeout`。
-- `tools/agent_cli.py`：`ping`/`status`/`call`/`capture-read`；自动发现最新实例或 `--pid`。
+- 六个点：`sim.parse_state` / `sim.preorder` / `sim.jit` / `sim.do` / `sim.gen_source` /
+  `frame.tick`。`frame.tick` 是唯一 `TC_POINT_FRAME`，设施自己接管拨 pump，产品不管。
+- 三能力 observe / replace / call；运行期只 `enable`/`disable`（翻启用位，不恢复入口字节）。
+- `agent_start` 已从「读运行时画像 + `hooks.c` 四个写死 detour」切到 `tc_facility_start` + 点表，
+  装上来的 detour 从 4 个变 1 个（帧点）。
+- 删掉 `hooks.c` / `profile.c`（合计 -985 行）；`call.c` 重写为按别名；`profile.h` 的宏
+  （`IPC_NAME_MAX` 等）落回 `ipc.c`。
+- 协议升到 v2：`status.targets[]` → `points[]`，`hook.install/disable` → `points.enable/disable`
+  （码 4/5 未变）。
+- 工具：`tools/check_hooks.py`（读进程内存，判 `HOOKED`/`CLEAN`/`MISMATCH`）。
 
-## 真机证据（game_build_id 25294874，2026-11-08）
+## 真机证据（game_build_id 25294874）
 
-- `tc_loader --exe` 三次注入成功；面包屑 `reason=ok hooks=4`；status `state=loaded`，
-  四个 hook 全 `ok` 且 `count` 增长；`send_command`/`load_schematic` 报 `unsupported`。
-- `agent_sha` 与磁盘 `sha256sum tc_agent.dll` 逐字相同。
-- `hook.disable` → `hooks_enabled=false`/`hooks_active=false`；`hook.install` → 恢复 true。
-- 菜单里 `pump_ticks=0`、`pump_stalled=true`、`call sim_do` 回 `pump_stalled`（此前是 `timeout`）。
+- `probe_product.dll` 注入成功：`attach=2`（PENDING）→ `installed=2` → `attached=3`（LIVE），游戏存活。
+- `check_hooks.py`：`2 HOOKED，4 CLEAN，0 MISMATCH`。`sim.preorder` 入口是 `E9`（detour 真装），
+  `frame.tick` 的原序言与点表逐字节一致。
+- handler 一次未命中是菜单界面不调 `preorder`/`parse_state`，不是缺陷。
 
 ## 未验证 / 下一步
 
-- `call sim_do` 的**成功路径**未验：要游戏进入一个电路关卡，`igInvisibleButton` 才会被调用。
-- 面包屑写失败要 disarm 已装 hook（spec §10 已写，代码未做）。
-- `agent_build_time` 恒为 0（MinGW 产物的 PE TimeDateStamp 就是 0），stale 判定实际只靠 sha。
-- `pi-lens` 在 `native/` 下找不到 `hook.h`（搬目录后它没有 include 索引），那边的 C 诊断不可信；
-  真判据只有 `gcc -fsyntax-only`。
-- `simctl` 仍是默认控制路径；拓扑模型 / liveness / guard 等稳定后再单独设计。
+- **新 `tc_agent.dll` 路径没真机验**：注入时游戏正在终止（`VirtualAllocEx` 拒绝访问）。需重开游戏注入一次，
+  看 `pump.ticks` 是否增长——那是「帧点自动接管 → dispatch → handler」唯一的真机判据。
+- `replace` 与「同时 replace 两个点」没验，也还没有 replace 产品。
+- capture 的真实参数记录没在真机看过一条。
+- `call` 的成功路径没验（要进电路关卡，`igInvisibleButton` 才 tick）。
+- **构建身份校验是空闸**：点表存 Steam buildid，进程内拿不到该值（`probed=0`）。候选是改存 PE 三元组
+  （`SizeOfImage`+`TimeDateStamp`+`CheckSum`），待定。
+- `copy_bytes` 是手写值，capture 侧按 `min(copy_bytes, 8*argc)` 取用（超了会读越 `param_block`）。
 
 ## 其它线
 

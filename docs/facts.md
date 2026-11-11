@@ -13,6 +13,7 @@
 | `facts/semantics.md` | 语言与 lowering 语义档案（U-L1…U-L14、位宽 / 掩码 / zext、内建、捕获 / 闭包、泛型、数组、enum、插值、`Str`、`random`） |
 | `facts/build-assemble.md` | 构建与 LLVM（版本 / 导入库）、装配器与产物确定性（stub 槽、entry、reloc、`.bss`、可复现） |
 | `facts/perf-tooling.md` | 组件映射、采样、机器码改写、主频读数、静态逆向（收益归因散在以上各节的实测里） |
+| `facts/game-hook-points.md` | 游戏侧可 hook 的点与 ABI 签名（六个点的参数/返回、sret、无浮点） |
 
 ## 新条目进哪个文件
 

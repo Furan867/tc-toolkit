@@ -30,6 +30,7 @@
 | `read_freq.py` | 读当前实测主频（UI 上那个 MHz） | ✅ |
 | `watch_freq.py` | 被动主频采样器，按编译区间出总结 | ✅ |
 | `simctl.py` | 重编译 / 运行 / 停止（供实验脚本 import） | ✅ |
+| `check_hooks.py` | 读进程内存，判断点表里每个点是 `HOOKED` / `CLEAN` / `MISMATCH` | ✅ |
 
 **simctl 的操作约定**（踩过才写在这里，别散到 `facts.md` 里）：
 

@@ -164,3 +164,9 @@
 - 别为了跑 `check.py` 去**部署转发层** —— 那会把游戏目录的 `compile.dll` 换成 `build/compile_hook.dll`
   （1.8 MB → 3.8 MB），而判据只需要一份**原版副本** `compile_real.dll`。部署过的机器上原版备份叫
   `2026-*-compile_real.dll`，还原本就靠它；没部署的话 `cp compile.dll compile_real.dll` 即可。
+- 派子代理前先把任务书里提到的**每个路径 `ls` 一遍** —— `native/agent/CMakeLists.txt` 这种
+  想当然的路径并不存在（真的在 `native/CMakeLists.txt`），子代理会卡在第一步空转，
+  直到时间盒耗尽才报「找不到」。
+- 几个子代理并行改代码时，别让它们（或自己）在**同一个构建目录**同时跑 `cmake --build`
+  —— 会撞上别人改到一半的文件（如 `capture.c:48 assignment to expression with array type`），
+  编译失败被误当成自己的改动，ninja 目录锁还会互相阻塞。要么错开，要么各开一个构建目录。

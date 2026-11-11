@@ -520,10 +520,37 @@ done:
     return started;
 }
 
+/* 目标进程里是否已经有设施在跑。
+ *
+ * 判据是它启动时建的命名管道（名字与 agent.h 的 AGENT_PIPE_NAME_FMT 同源，本文件已用它写
+ * 发现文件）。**不用互斥量之类运行时同步原语**：这里不是并发场景，没有谁会和谁同时注入，
+ * 注入前查一次就够。实测两个都带设施的 dll 注进同一进程后 pump 从 1800 次/秒飙到 24 万次/秒、
+ * UI 失去响应（spec §3），所以这件事要在源头拒，不是出了事再修。
+ *
+ * `WaitNamedPipe(0)` 只探测「有没有实例可用」，**不建立连接** —— 碰了一下就跑，不会打扰
+ * 正在服务的 agent。ERROR_SEM_TIMEOUT 表示管道存在但忙，那也算已有 agent。
+ * 探测本身出错（名字构造失败、其他 Win32 错误）一律当「没有」：不能因为探测失败就拒绝注入。 */
+static int facility_present(DWORD pid) {
+    char name[128];
+    int n = snprintf(name, sizeof name, AGENT_PIPE_NAME_FMT, (unsigned long)pid);
+    if (n < 0 || (size_t)n >= sizeof name) return 0;
+    if (WaitNamedPipeA(name, 0)) return 1;
+    return GetLastError() == ERROR_SEM_TIMEOUT ? 1 : 0;
+}
+
 /* 注入 + 启动。两者成败必须分开报：注入成功只是 dll 躺在目标进程里，agent_start 返回 0 才叫就绪。 */
 static int deploy_agent(DWORD pid, const agent_deploy* req) {
     char cfg_path[MAX_PATH];
     cfg_path[0] = '\0';
+
+    /* 先查再碰目标进程：已有设施就一个字节都不写进去。 */
+    if (facility_present(pid)) {
+        fprintf(stderr,
+                "目标进程 pid=%lu 里已经有 agent 在跑（管道 " AGENT_PIPE_NAME_FMT
+                " 已存在）：一个进程只允许一个设施，本次不注入。\n",
+                (unsigned long)pid, (unsigned long)pid);
+        return TC_EXIT_USAGE;
+    }
 
     if (!req->inject_only) {
         /* 先备好面包屑路径再碰目标进程：参数不对就失败在注入之前，别留下「注入了、起不来」。 */

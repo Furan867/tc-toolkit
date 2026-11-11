@@ -68,6 +68,17 @@ target_link_libraries(tc_hook_test PRIVATE native_hook)
 add_executable(tc_ring_test EXCLUDE_FROM_ALL tests/ring_test.c)
 target_link_libraries(tc_ring_test PRIVATE native_hook)
 
+# ---------------------------------------------------------------- thunk 返回值掩码离线判据
+# 链接 agent/ 下的真设施（dispatch + 生成物），假原函数放在测试自建的可执行页上：判据是
+# 「thunk 把窄返回值的高位清掉」，不需要游戏也不需要真 hook（见 tests/thunk_abi_test.c 头部）。
+# 与 probe_product 同样重编生成物而不是链 tc_agent.dll：判据要拿到 tc_dispatch_bind 与那份
+# 静态状态表，链 dll 只拿得到导出符号。capture.c 得一起给 —— dispatch 无条件调它的两条记
+# 录函数（没 init 时是空操作）；native_hook 是 capture 的记录环（ring.h 在 hook/ 下）。
+add_executable(thunk_abi_test EXCLUDE_FROM_ALL tests/thunk_abi_test.c
+  agent/dispatch.c agent/capture.c agent/points_gen.c agent/thunks_gen.c)
+target_include_directories(thunk_abi_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent")
+target_link_libraries(thunk_abi_test PRIVATE native_hook)
+
 # ---------------------------------------------------------------- 产品 dll 最小验证（facility_probe）
 # 一张点表 + dispatch + facility 能不能真在进程里装上一个 hook：探针走产品的路（tc_facility_start
 # + tc_attach），但导出名与签名跟 tc_agent.dll 一样，于是 loader 零改动就能驱动它

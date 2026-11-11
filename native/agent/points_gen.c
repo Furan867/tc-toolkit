@@ -1,6 +1,6 @@
 /* 生成物：不要手改。改 tools/signatures.py 后重跑 tools/gen_points.py。
  *
- * tools/gen_points.py v1 | 2026-11-11T06:13:44Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
+ * tools/gen_points.py v1 | 2026-11-11T10:41:46Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
  * 点 6 个，唯一签名 6 个（签名相同也不共用 thunk：
  * point_index 是 per-point 常量，共用就得改 ABI 合同）。
  * 每个点的 thunk 定义在 thunks_gen.c，与点表同一次生成（两边必须一起重生成）。
@@ -62,7 +62,7 @@ static const tc_sig k_sig_8p_void = {
 };
 
 /* thunk 入口：定义在 thunks_gen.c（C 生成物），这里只声明。 */
-unsigned char tc_pt_frame_tick(void* a0, void* a1, int a2);
+uint64_t tc_pt_frame_tick(void* a0, void* a1, int a2);
 void tc_pt_sim_do(void* a0, unsigned char a1, int64_t a2);
 void tc_pt_sim_gen_source(void* a0, void* a1, void* a2, void* a3, void* a4, void* a5, void* a6, void* a7, void* a8, void* a9);
 void tc_pt_sim_jit(void* a0, int a1);
@@ -146,4 +146,4 @@ const tc_pe_id k_points_pe_id = {
     .timestamp = 0x6aa7a6cdu,
     .checksum = 0x955c2du,
 };
-const char k_points_stamp[] = "tools/gen_points.py v1 | 2026-11-11T06:13:44Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874";
+const char k_points_stamp[] = "tools/gen_points.py v1 | 2026-11-11T10:41:46Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874";

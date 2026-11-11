@@ -1,13 +1,15 @@
 /* 生成物：不要手改。改 tools/signatures.py 后重跑 tools/gen_points.py。
  *
- * tools/gen_points.py v1 | 2026-11-11T06:13:44Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
+ * tools/gen_points.py v1 | 2026-11-11T10:41:46Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
  *
  * 合同：native/agent/thunk_abi.h。一个点一个普通 C 函数，零汇编：hook 的 jmp 进入
  * thunk 时栈上就是「被 call」的布局（[rsp] 返回地址、调用者的 32 字节 shadow、
  * 第 5 参起在 [rsp+0x28]），编译器为普通函数生成的序言正好对得上。
  *
- * 形参类型按宽窄选：用 int64_t 接 int 会把实参高 32 位的垃圾当成值；返回值同理，
- * 窄返回写窄类型，让编译器自己出截断。blk 里的窄整型要显式符号扩展。
+ * 形参类型按宽窄选：用 int64_t 接 int 会把实参高 32 位的垃圾当成值。
+ * 返回值一律 uint64_t 并按 ret_width 掩码 ——「窄返回写窄类型」是错的，C 只保证
+ * 低 N 位有效，gcc 会省掉清零（反汇编实测无 movzbl），脏高位会让游戏把 false 读成
+ * true。blk 里的窄整型要显式符号扩展。
  *
  * `noinline`：内联后 point_index 常量与调用点混在一起、尾调用还会把栈帧抹掉，
  * 出问题时对不上号。`used`：本文件里没取它的地址（地址在 points_gen.c 的点表），
@@ -19,10 +21,10 @@
 
 /* frame.tick（签名 2p_1i4_i1），point_index = 0 */
 __attribute__((noinline, used))
-unsigned char tc_pt_frame_tick(void* a0, void* a1, int a2)
+uint64_t tc_pt_frame_tick(void* a0, void* a1, int a2)
 {
     const uint64_t blk[3] = { (uint64_t)a0, (uint64_t)a1, (uint64_t)(int64_t)a2 };
-    return (unsigned char)tc_dispatch(0u, blk);
+    return tc_dispatch(0u, blk) & 0xFFull;
 }
 
 /* sim.do（签名 1p_1i1_1i8_void），point_index = 1 */

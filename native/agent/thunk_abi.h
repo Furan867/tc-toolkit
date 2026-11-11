@@ -20,11 +20,14 @@
  * 1. 形参类型按签名的 kind/width 选：PTR→void*，INT/4→int，INT/8→int64_t，
  *    INT/1→unsigned char。**窄类型必须用窄形参**：用 int64_t 接一个 int 会把
  *    高 32 位的垃圾当成值（MSVC 不保证窄整型实参的高位）。
- * 2. 返回类型照抄：void 点写 void；宽度 < 8 的返回写对应窄类型（unsigned char 等），
- *    让编译器自己出 movzx。不要一律写 uint64_t。
+ * 2. 返回类型一律 `uint64_t`，由 thunk 按 `ret_width` 掩码（1→`0xFF`、4→`0xFFFFFFFF`、8→不掩）。
+ *    **不能**写窄类型：C 只保证「返回窄类型时低 N 位有效」，gcc 对
+ *    `return (unsigned char)x` 会省掉清零（反汇编实测：`call tc_dispatch` 后直接 ret，
+ *    没有 movzbl）。游戏读 eax 判 bool 时脏高位会把 false 当成 true —— 实测后果是所有
+ *    UI 按钮都被当成「正被点击」，菜单点不动。
  * 3. blk 是 argc 个 8 字节槽，按签名顺序；窄类型在这里显式符号/零扩展到 64 位。
  * 4. tc_dispatch 的第一个参数是**本点的 k_points 下标常量**，per-point 不同。
- *    void 点忽略返回值；非 void 点直接 return 它，类型对上，宽度截断由编译器做。
+ *    void 点忽略返回值；非 void 点 `return tc_dispatch(...) & mask`，脏高位由掩码清掉。
  * 5. noinline 必须保留：内联后 point_index 常量会与调用点混在一起，尾调用又会让
  *    栈帧消失，出问题时对不上号。used 保证它不被当死代码删掉（点表里取它的地址）。
  *

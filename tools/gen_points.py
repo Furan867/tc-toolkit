@@ -573,7 +573,12 @@ def c_signature(sig: Signature) -> tuple[str, str]:
         f"{C_PARAM_TYPES[(kind, width)]} a{index}"
         for index, (kind, width) in enumerate(zip(sig.args, sig.widths, strict=True))
     )
-    return C_RETURN_TYPES[(sig.ret, sig.ret_width)], params or "void"
+    # 返回值一律用 uint64_t 接，由 thunk 自己按 ret_width 掩码。**不能**写窄类型：C 只保证
+    # 「返回窄类型时低 N 位有效」，gcc 对 `return (unsigned char)x` 会省掉清零，脏高位就漏
+    # 给调用方了（反汇编实测：`call tc_dispatch` 之后直接 ret，没有 movzbl）。游戏读 eax 判断
+    # bool 时，脏高位会把 false 当成 true。
+    ret = "void" if sig.ret == signatures.TC_VOID else "uint64_t"
+    return ret, params or "void"
 
 
 def _block_slot(kind: int, width: int, name: str) -> str:
@@ -594,8 +599,10 @@ def render_thunks(table: Table) -> str:
         " * thunk 时栈上就是「被 call」的布局（[rsp] 返回地址、调用者的 32 字节 shadow、",
         " * 第 5 参起在 [rsp+0x28]），编译器为普通函数生成的序言正好对得上。",
         " *",
-        " * 形参类型按宽窄选：用 int64_t 接 int 会把实参高 32 位的垃圾当成值；返回值同理，",
-        " * 窄返回写窄类型，让编译器自己出截断。blk 里的窄整型要显式符号扩展。",
+        " * 形参类型按宽窄选：用 int64_t 接 int 会把实参高 32 位的垃圾当成值。",
+        " * 返回值一律 uint64_t 并按 ret_width 掩码 ——「窄返回写窄类型」是错的，C 只保证",
+        " * 低 N 位有效，gcc 会省掉清零（反汇编实测无 movzbl），脏高位会让游戏把 false 读成",
+        " * true。blk 里的窄整型要显式符号扩展。",
         " *",
         " * `noinline`：内联后 point_index 常量与调用点混在一起、尾调用还会把栈帧抹掉，",
         " * 出问题时对不上号。`used`：本文件里没取它的地址（地址在 points_gen.c 的点表），",
@@ -626,7 +633,8 @@ def render_thunks(table: Table) -> str:
         if sig.ret == signatures.TC_VOID:
             out.append(f"    (void)tc_dispatch({index}u, {block});")
         else:
-            out.append(f"    return ({ret_type})tc_dispatch({index}u, {block});")
+            mask = {1: "0xFFull", 4: "0xFFFFFFFFull"}.get(sig.ret_width, "~0ull")
+            out.append(f"    return tc_dispatch({index}u, {block}) & {mask};")
         out.append("}")
         out.append("")
     return "\n".join(out)

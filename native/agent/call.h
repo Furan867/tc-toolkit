@@ -1,8 +1,6 @@
-/* 主线程调用通道：按别名向点表里的任意点发起一次调用。
- *
- * 为什么要绕：原函数是游戏代码，碰的是关卡/仿真状态，那些状态只在主线程被读改写
- * （dispatch.h 里 `tc_call_invoke 只能在游戏主线程调`）。所以发起方（IPC 线程）只把
- * 任务 post 给 pump，真正执行发生在 pump tick 里；本文件负责排队、等待与错误归因。
+/* 主线程调用通道：按别名向点表里的任意点发起一次调用，排队、等待与错误归因都在这里。
+ * 原函数碰的是关卡/仿真状态，那些状态只在主线程被读改写（见 dispatch.h），所以发起方
+ * （IPC 线程）只能把任务投给 pump。
  */
 #ifndef AGENT_CALL_H
 #define AGENT_CALL_H
@@ -13,7 +11,7 @@
  * pump 没装与 pump 停摆对调用方的含义也不同（前者没人执行，后者执行到一半不动了）。 */
 typedef enum {
     AGENT_CALL_OK = 0,
-    AGENT_CALL_BAD_ALIAS,    /* 点表里没这个别名，或 nargs 超过签名 argc */
+    AGENT_CALL_BAD_ALIAS,    /* 点表里没这个别名，或 nargs 超过签名的 argc */
     AGENT_CALL_NOT_CALLABLE, /* 有别名但没有原入口：模块没加载 / 序言不符 / 没绑上 */
     AGENT_CALL_PUMP_MISSING, /* 帧点没装上：任务投出去也没人执行 */
     AGENT_CALL_PUMP_STALLED, /* 投出去之后帧停了 */
@@ -21,9 +19,10 @@ typedef enum {
     AGENT_CALL_TIMEOUT,      /* 超时 */
 } agent_call_err;
 
-/* 发起一次调用并等结果。args/nargs 是实参，按别名签名逐槽填（nargs <= argc，少的槽按 0
- * 传）；timeout_ms 是整个等待的总预算，0 = 默认 10 s。ret 可为 NULL；非 NULL 时写回返回值
- * （void 点恒 0）。
+/* 发起一次调用并等结果；返回 agent_call_err 里的一档。
+ *
+ * args/nargs 是实参，按别名签名逐槽填（nargs <= argc，少的槽按 0 传）；timeout_ms 是整个等待的
+ * 总预算，0 = 默认 10 s。ret 可为 NULL；非 NULL 时写回返回值（void 点恒 0）。
  *
  * 一次只允许一个在途调用：第二次立刻回 AGENT_CALL_BUSY，不排队 —— 排队会让「谁在等它」
  * 变成两个人都以为对方会收结果。

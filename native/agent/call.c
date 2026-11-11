@@ -1,194 +1,186 @@
 #include "call.h"
 
-#include "hooks.h"
-#include "profile.h"
+#include "facility.h"
+#include "points.h"
 #include "pump.h"
 
 #include <windows.h>
 
-#include <stdlib.h>
 #include <string.h>
 
-typedef void (*sim_do_fn)(void*, unsigned char, long long);
+/* timeout_ms = 0 时的总预算。旧版把这个数写死在等待循环里，语义不变：10 s 够覆盖一次慢
+   仿真调用，又不至于让 IPC 连接挂死。 */
+#define CALL_DEFAULT_TIMEOUT_MS 10000u
 
-/* 只按名字找画像里的 sim_do；调用契约由画像的 call_allowed 门控。 */
-static sim_do_fn resolve_sim_do(void) {
-    const agent_profile* profile = agent_profile_current();
-    if (profile == NULL) return NULL;
-
-    const agent_target* spec = NULL;
-    for (size_t i = 0; i < profile->target_count; ++i) {
-        if (strcmp(profile->targets[i].name, "sim_do") == 0) {
-            spec = &profile->targets[i];
-            break;
+/* 点表里这个别名的签名；没有这个别名回 NULL。
+ *
+ * 为什么要自己扫一遍点表：实参个数越界必须在造 tc_call 之前挡掉，而 argc 只有签名知道 ——
+ * tc_call_new 不回 argc，tc_call_set_int 越界是**静默忽略**（facility.h 有意不给返回值），
+ * 于是「nargs 多了一个」会悄悄变成「那个参数没写」而不是错误。这一扫与 dispatch.c /
+ * facility.c 的别名解析是同一条规则，只是那两个都没导出成可共享的面。 */
+static const tc_sig* alias_sig(const char* alias) {
+    if (alias == NULL) return NULL;
+    for (unsigned i = 0; i < k_points_count; ++i) {
+        if (k_points[i].alias != NULL && strcmp(k_points[i].alias, alias) == 0) {
+            return k_points[i].sig;
         }
     }
-    if (spec == NULL || !spec->call_allowed) return NULL;
-
-    HMODULE module = NULL;
-    if (spec->module[0] != '\0' && strcmp(spec->module, AGENT_PROFILE_EXE_MODULE) != 0) {
-        module = GetModuleHandleA(spec->module);
-        if (module == NULL) return NULL;
-    }
-    return (sim_do_fn)((unsigned char*)(module ? module : GetModuleHandleA(NULL)) +
-                       (uintptr_t)spec->rva);
+    return NULL;
 }
 
+/* 泵的来源是设施自己装的帧点（facility.c 的 frame_handler 是唯一消费 pump 队列的地方）。
+   所以「泵在不在」问的是那个点的 installed 位，而不是某个写死的名字：点表里哪个点标成
+   TC_POINT_FRAME，就由谁喂帧，call 不该认识具体别名。 */
+static int pump_installed(void) {
+    for (unsigned i = 0; i < k_points_count; ++i) {
+        if (k_points[i].kind != TC_POINT_FRAME) continue;
+        tc_point_status status;
+        if (tc_point_status_at(i, &status) != 0) return 0;
+        return status.installed != 0;
+    }
+    return 0;
+}
+
+/* 单飞 + 共享结果槽：一次只允许一个在途调用，结果经槽 + 事件交回。
+ *
+ * seq 是给「超时/停摆之后任务才姗姗来迟」准备的：那条任务已经没人等它，但它照样会执行、
+ * 照样会写槽并 SetEvent（事件是它自己那次的）。槽里记 seq，读的人比一次，对不上就当没
+ * 发生 —— 否则一条迟到的回报会把下一次调用的结果顶掉。 */
 typedef struct {
-    sim_do_fn fn;
-    unsigned char command;
-    long long target;
-    HANDLE done;
-} sim_do_task;
+    tc_call* call; /* 任务取走后由任务 free（成功失败都 free），调用方 post 之后不再碰 */
+    HANDLE   done; /* 手动复位事件；单飞下每次调用一个，不复用 */
+    uint64_t seq;
+} call_job;
 
-static void invoke_sim_do(void* arg) {
-    sim_do_task* task = (sim_do_task*)arg;
-    task->fn(NULL, task->command, task->target);
-    SetEvent(task->done);
+static volatile LONG   g_busy;
+static volatile LONG64 g_seq_gen;
+static SRWLOCK         g_result_lock = SRWLOCK_INIT;
+static uint64_t        g_result_seq; /* 0 = 还没有任何回报 */
+static int             g_result_rc;
+static uint64_t        g_result_ret;
+
+/* pump tick（主线程）里执行：整条调用通道里唯一碰游戏状态的地方。
+ *
+ * tc_call 在这里释放而不是由调用方释放：调用方在超时后可能早就返回了，谁先谁后不定；
+ * 交给执行的人释放就只有一条路。返回值必须在 free 之前取 —— 它存在 tc_call 里，没有第二份。 */
+static void run_call(void* arg) {
+    call_job* job = (call_job*)arg;
+    int rc = tc_call_invoke(job->call);
+    uint64_t value = tc_call_ret(job->call);
+    tc_call_free(job->call);
+
+    AcquireSRWLockExclusive(&g_result_lock);
+    g_result_seq = job->seq;
+    g_result_rc = rc;
+    g_result_ret = value;
+    ReleaseSRWLockExclusive(&g_result_lock);
+
+    SetEvent(job->done);
 }
 
-int agent_call_sim_do(unsigned char command, long long target) {
-    if (!agent_hooks_installed("pump")) return AGENT_CALL_NO_PUMP;
+/* 把 tc_call_invoke 的返回码翻成调用方的口径：0 = 调过了，2 = 这个点没有原入口
+   （没绑上 / 模块没加载 / 序言不符没装成）。1 只在 call 为 NULL 时出现，句柄是我们自己
+   造的，按 BAD_ALIAS 报免得静默算成功；-1 是「槽里的回报不是这一次的」（seq 对不上），
+   对调用方的含义就是结果没拿到。 */
+static agent_call_err map_invoke_rc(int rc) {
+    if (rc == 0) return AGENT_CALL_OK;
+    if (rc == 2) return AGENT_CALL_NOT_CALLABLE;
+    if (rc == 1) return AGENT_CALL_BAD_ALIAS;
+    return AGENT_CALL_TIMEOUT;
+}
+
+agent_call_err agent_call_submit(const char* alias, const uint64_t* args, unsigned nargs,
+                                 unsigned timeout_ms, uint64_t* ret) {
+    if (ret != NULL) *ret = 0; /* 只有拿到 OK 才会被覆盖 */
+    if (args == NULL && nargs != 0) return AGENT_CALL_BAD_ALIAS;
+
+    const tc_sig* sig = alias_sig(alias);
+    if (sig == NULL || nargs > (unsigned)sig->argc) return AGENT_CALL_BAD_ALIAS;
+
+    /* 顺序：能不能调（点表）→ 有没有人执行（帧点）→ 在不在停摆 → 有没有在途。反过来的话，
+       一个没装泵的进程会先拿到 BUSY，而真正的原因是没有泵。 */
+    if (!pump_installed()) return AGENT_CALL_PUMP_MISSING;
     if (agent_pump_stalled()) return AGENT_CALL_PUMP_STALLED;
-    sim_do_fn fn = resolve_sim_do();
-    if (fn == NULL) return AGENT_CALL_NO_PUMP;
+    if (InterlockedCompareExchange(&g_busy, 1, 0) != 0) return AGENT_CALL_BUSY;
 
-    sim_do_task* task = (sim_do_task*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
-                                                sizeof *task);
-    if (task == NULL) return AGENT_CALL_BUSY;
-    task->fn = fn;
-    task->command = command;
-    task->target = target;
-    task->done = CreateEventA(NULL, TRUE, FALSE, NULL);
-    if (task->done == NULL) {
-        HeapFree(GetProcessHeap(), 0, task);
-        return AGENT_CALL_BUSY;
+    agent_call_err err = AGENT_CALL_OK;
+    tc_call* call = tc_call_new(alias); /* 别名非法时 NULL —— 与上面的 sig 查表同一条判据 */
+    if (call == NULL) {
+        err = AGENT_CALL_BAD_ALIAS;
+        goto out;
     }
-    if (!agent_pump_post(invoke_sim_do, task)) {
-        CloseHandle(task->done);
-        HeapFree(GetProcessHeap(), 0, task);
-        return AGENT_CALL_BUSY;
+    for (unsigned i = 0; i < nargs; ++i) tc_call_set_int(call, (int)i, (long long)args[i]);
+
+    call_job* job = (call_job*)HeapAlloc(GetProcessHeap(), 0, sizeof *job);
+    if (job == NULL) {
+        /* 没有「资源不够」这个码，也没有一个能表达 OOM 的既有口径：按「这次发不出去」报 BUSY。 */
+        tc_call_free(call);
+        err = AGENT_CALL_BUSY;
+        goto out;
+    }
+    job->call = call;
+    job->seq = (uint64_t)InterlockedIncrement64(&g_seq_gen);
+    job->done = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (job->done == NULL) {
+        tc_call_free(call);
+        HeapFree(GetProcessHeap(), 0, job);
+        err = AGENT_CALL_BUSY;
+        goto out;
     }
 
-    /* 任务一旦入队就由 pump 拥有；超时时不能释放 task/event（detour 仍可能用它），
-       宁可泄漏这一条，也不造 use-after-free。 */
-    /* 分片等待：pump 若在等待中途停摆（场景重建、帧不再来），报 pump_stalled 而不是让
-       调用方吃满 10 s 再拿到泛化的 timeout（§6.3）。 */
-    DWORD wait = WAIT_TIMEOUT;
-    for (int waited = 0; waited < 10000; waited += AGENT_PUMP_STALL_MS) {
-        wait = WaitForSingleObject(task->done, AGENT_PUMP_STALL_MS);
-        if (wait == WAIT_OBJECT_0) break;
-        if (agent_pump_stalled()) return AGENT_CALL_PUMP_STALLED;
+    if (!agent_pump_post(run_call, job)) {
+        /* 没进队列 = 任务不存在，job 与 call 还都在自己手里，可以全放掉。 */
+        tc_call_free(call);
+        CloseHandle(job->done);
+        HeapFree(GetProcessHeap(), 0, job);
+        err = AGENT_CALL_BUSY;
+        goto out;
     }
-    if (wait != WAIT_OBJECT_0) return AGENT_CALL_TIMEOUT;
-    CloseHandle(task->done);
-    HeapFree(GetProcessHeap(), 0, task);
-    return AGENT_CALL_OK;
-}
 
-/* 异步槽只增不复用：最多 8 个调用，避免 poll 时槽被新调用覆盖。 */
-#define ASYNC_SLOTS 8
-#define CALL_FREE 0
-#define CALL_QUEUED 1
-#define CALL_EXECUTING 2
-#define CALL_DONE 3
-#define CALL_FAILED 4
-#define CALL_CANCELED 5
-
-typedef struct {
-    uint32_t id;
-    volatile LONG state;
-    int rc;
-    sim_do_fn fn;
-    unsigned char command;
-    long long cycle;
-} async_call;
-
-static async_call g_async[ASYNC_SLOTS];
-static SRWLOCK g_async_lock = SRWLOCK_INIT;
-
-static void invoke_async(void* arg) {
-    async_call* call = (async_call*)arg;
-    if (InterlockedCompareExchange(&call->state, CALL_EXECUTING, CALL_QUEUED) !=
-        CALL_QUEUED) {
-        return; /* 已取消；不执行 */
-    }
-    call->fn(NULL, call->command, call->cycle);
-    InterlockedExchange(&call->state, CALL_DONE);
-}
-
-int agent_call_submit(unsigned char command, long long cycle, uint32_t id) {
-    if (!agent_hooks_installed("pump")) return AGENT_CALL_NO_PUMP;
-    if (agent_pump_stalled()) return AGENT_CALL_PUMP_STALLED;
-    sim_do_fn fn = resolve_sim_do();
-    if (fn == NULL) return AGENT_CALL_NO_PUMP;
-
-    async_call* slot = NULL;
-    AcquireSRWLockExclusive(&g_async_lock);
-    for (size_t i = 0; i < ASYNC_SLOTS; ++i) {
-        if (g_async[i].state == CALL_FREE || g_async[i].state == CALL_DONE) {
-            slot = &g_async[i];
+    /* 从这里起 tc_call 归任务所有（见 run_call）。job 在等到事件后由这里释放；等不到就
+       不释放 —— 任务可能还在队列里、之后某一帧会写 job->call 与 job->done，现在释放就是
+       use-after-free。宁可漏掉这一条 job + 事件，也不砸已经投出去的任务。 */
+    /* 分片等待：每片的长度就是停摆判据自己的时间窗（AGENT_PUMP_STALL_MS，与 pump.c 同一个
+       数）。这样帧停摆时立刻回 pump_stalled，而不是让调用方吃满整个 timeout 才拿到一个
+       泛化的 timeout —— 那两件事对调用方的含义完全不同。 */
+    unsigned budget = timeout_ms != 0 ? timeout_ms : CALL_DEFAULT_TIMEOUT_MS;
+    unsigned waited = 0;
+    int got = 0;
+    for (;;) {
+        unsigned slice = budget - waited;
+        if (slice == 0) break;
+        if (slice > (unsigned)AGENT_PUMP_STALL_MS) slice = (unsigned)AGENT_PUMP_STALL_MS;
+        if (WaitForSingleObject(job->done, (DWORD)slice) == WAIT_OBJECT_0) {
+            got = 1;
             break;
         }
-    }
-    if (slot != NULL) {
-        slot->id = id;
-        slot->rc = AGENT_CALL_OK;
-        slot->fn = fn;
-        slot->command = command;
-        slot->cycle = cycle;
-        InterlockedExchange(&slot->state, CALL_QUEUED);
-    }
-    ReleaseSRWLockExclusive(&g_async_lock);
-    if (slot == NULL) return AGENT_CALL_BUSY;
-
-    if (!agent_pump_post(invoke_async, slot)) {
-        InterlockedExchange(&slot->state, CALL_FREE);
-        return AGENT_CALL_BUSY;
-    }
-    return AGENT_CALL_OK;
-}
-
-int agent_call_poll(uint32_t id, const char** phase, int* rc) {
-    int found = 0;
-    LONG state = CALL_FREE;
-    int result = AGENT_CALL_OK;
-    AcquireSRWLockShared(&g_async_lock);
-    for (size_t i = 0; i < ASYNC_SLOTS; ++i) {
-        if (g_async[i].state != CALL_FREE && g_async[i].id == id) {
-            state = g_async[i].state;
-            result = g_async[i].rc;
-            found = 1;
-            break;
+        waited += slice;
+        if (agent_pump_stalled()) {
+            err = AGENT_CALL_PUMP_STALLED;
+            goto out;
         }
     }
-    ReleaseSRWLockShared(&g_async_lock);
-    if (!found) return 0;
-    if (rc != NULL) *rc = result;
-    if (phase != NULL) {
-        switch (state) {
-        case CALL_QUEUED: *phase = "not_started"; break;
-        case CALL_EXECUTING: *phase = "executing"; break;
-        case CALL_DONE: *phase = "done"; break;
-        case CALL_CANCELED: *phase = "canceled"; break;
-        default: *phase = "failed"; break;
-        }
+    if (!got) {
+        err = AGENT_CALL_TIMEOUT;
+        goto out;
     }
-    return 1;
-}
 
-int agent_call_cancel(uint32_t id) {
-    int canceled = 0;
-    AcquireSRWLockExclusive(&g_async_lock);
-    for (size_t i = 0; i < ASYNC_SLOTS; ++i) {
-        if (g_async[i].state != CALL_FREE && g_async[i].id == id) {
-            if (InterlockedCompareExchange(&g_async[i].state, CALL_CANCELED,
-                                           CALL_QUEUED) == CALL_QUEUED) {
-                canceled = 1;
-            }
-            break;
-        }
+    int rc = -1;
+    uint64_t value = 0;
+    AcquireSRWLockShared(&g_result_lock);
+    if (g_result_seq == job->seq) {
+        rc = g_result_rc;
+        value = g_result_ret;
     }
-    ReleaseSRWLockExclusive(&g_async_lock);
-    return canceled;
+    ReleaseSRWLockShared(&g_result_lock);
+    err = map_invoke_rc(rc);
+    if (err == AGENT_CALL_OK && ret != NULL) *ret = value;
+
+    /* 事件已经置位 = 任务在写结果之前就做完了全部对 job 的访问，这里释放安全。 */
+    CloseHandle(job->done);
+    HeapFree(GetProcessHeap(), 0, job);
+
+out:
+    InterlockedExchange(&g_busy, 0);
+    return err;
 }

@@ -21,10 +21,11 @@
  *    INT/1→unsigned char。**窄类型必须用窄形参**：用 int64_t 接一个 int 会把
  *    高 32 位的垃圾当成值（MSVC 不保证窄整型实参的高位）。
  * 2. 返回类型一律 `uint64_t`，由 thunk 按 `ret_width` 掩码（1→`0xFF`、4→`0xFFFFFFFF`、8→不掩）。
- *    **不能**写窄类型：C 只保证「返回窄类型时低 N 位有效」，gcc 对
- *    `return (unsigned char)x` 会省掉清零（反汇编实测：`call tc_dispatch` 后直接 ret，
- *    没有 movzbl）。游戏读 eax 判 bool 时脏高位会把 false 当成 true —— 实测后果是所有
- *    UI 按钮都被当成「正被点击」，菜单点不动。
+ *    理由：C 只保证「返回窄类型时低 N 位有效」，gcc 对 `return (unsigned char)x` 会省掉清零
+ *    （反汇编实测：`call tc_dispatch` 后直接 ret，没有 movzbl）。掩码让「整 64 位干净」变成
+ *    语言保证，不依赖调用方只读 al。
+ *    **未验证**：曾有假设认为脏高位会让游戏把 false 读成 true、导致菜单点不动；但游戏调
+ *    用点读 al 还是 eax 没有反汇编证据，而 Nim bool + gcc 惯例倾向读 al。别把它当结论用。
  * 3. blk 是 argc 个 8 字节槽，按签名顺序；窄类型在这里显式符号/零扩展到 64 位。
  * 4. tc_dispatch 的第一个参数是**本点的 k_points 下标常量**，per-point 不同。
  *    void 点忽略返回值；非 void 点 `return tc_dispatch(...) & mask`，脏高位由掩码清掉。

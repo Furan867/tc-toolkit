@@ -11,7 +11,7 @@ ABI 形状。
 | `sim.parse_state` | ptr, int(4), int(4), ptr | void | |
 | `sim.preorder` | 8 × ptr | void | 前 4 个在寄存器，后 4 个在栈 |
 | `sim.jit` | ptr, int(4) | void | 函数尾跳进产物，永不返回 |
-| `frame.tick` | ptr, ptr, int(4) | bool | `game_engine!igInvisibleButton`；**只定义 al**，回写必须 `movzx` |
+| `frame.tick` | ptr, ptr, int(4) | bool | `game_engine!igInvisibleButton`；ABI 上只有 al 有定义，回写时按宽度掩码（见文末「待验证」） |
 | `sim.do` | ptr, u8, i64 | void | 第 2 参占 `dl`、第 3 参占 `rdx`（窄整型仍占满一个槽） |
 | `sim.gen_source` | 10 × ptr | void | 第 1 参是 **sret 输出指针**，向 `*rcx` 写 16 字节 |
 
@@ -39,6 +39,17 @@ ABI 形状。
 
 验证：`objdump -d` 各点序言段；`sim.gen_source` 的 `0x140251e10-0x140251e44` 只有 push + `sub $0x788` + 存 xmm6/8/10/12。
 最后验证：2026-11-10
+
+## 待验证：游戏读 `al` 还是 `eax`
+
+`igInvisibleButton` 返回 Nim 的 `bool`（C 后端 = `unsigned char`）。按 gcc 惯例，调用方
+`if (f())` 生成 `testb %al,%al`，不会读 `eax`。所以「脏高位让 false 变 true、导致按钮一直
+被点」目前只是**假设，没有反汇编证据**（有一个 bug 曾往这个方向归因，后来判定因果链断裂）。
+
+判据：`objdump -d game_engine.dll` 里找 RVA `0x21800` 的调用点，看 `call` 之后第一条指令
+用 `%al` 还是 `%eax`。读 `al` → 该假设不成立。
+
+最后验证：（未做）
 
 ## 相关
 

@@ -1,6 +1,6 @@
 /* 生成物：不要手改。改 tools/signatures.py 后重跑 tools/gen_points.py。
  *
- * tools/gen_points.py v1 | 2026-11-10T14:43:50Z | exe TimeDateStamp=0x6aa7a6cd | game_build_id=25294874
+ * tools/gen_points.py v1 | 2026-11-11T06:13:44Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
  * 点 6 个，唯一签名 6 个（签名相同也不共用 thunk：
  * point_index 是 per-point 常量，共用就得改 ABI 合同）。
  * 每个点的 thunk 定义在 thunks_gen.c，与点表同一次生成（两边必须一起重生成）。
@@ -78,7 +78,7 @@ const tc_point k_points[] = {
         .prologue = k_prologue_frame_tick,
         .prologue_len = 9,
         .sig = &k_sig_2p_1i4_i1,
-        .copy_bytes = 64,
+        .copy_bytes = 24,
         .thunk = (void*)tc_pt_frame_tick,
     },
     {
@@ -89,7 +89,7 @@ const tc_point k_points[] = {
         .prologue = k_prologue_sim_do,
         .prologue_len = 5,
         .sig = &k_sig_1p_1i1_1i8_void,
-        .copy_bytes = 32,
+        .copy_bytes = 24,
         .thunk = (void*)tc_pt_sim_do,
     },
     {
@@ -111,7 +111,7 @@ const tc_point k_points[] = {
         .prologue = k_prologue_sim_jit,
         .prologue_len = 7,
         .sig = &k_sig_1p_1i4_void,
-        .copy_bytes = 32,
+        .copy_bytes = 16,
         .thunk = (void*)tc_pt_sim_jit,
     },
     {
@@ -122,7 +122,7 @@ const tc_point k_points[] = {
         .prologue = k_prologue_sim_parse_state,
         .prologue_len = 6,
         .sig = &k_sig_1p_2i4_1p_void,
-        .copy_bytes = 64,
+        .copy_bytes = 32,
         .thunk = (void*)tc_pt_sim_parse_state,
     },
     {
@@ -139,5 +139,11 @@ const tc_point k_points[] = {
 };
 const unsigned k_points_count = sizeof k_points / sizeof k_points[0];
 
-const uint32_t k_points_build_id = 25294874u; /* game_build_id=25294874 */
-const char k_points_stamp[] = "tools/gen_points.py v1 | 2026-11-10T14:43:50Z | exe TimeDateStamp=0x6aa7a6cd | game_build_id=25294874";
+const uint32_t k_points_build_id = 25294874u; /* game_build_id=25294874，仅信息展示 */
+/* 构建身份：三个字段与进程内读同一张 PE 头得到的一致才算同一份构建。 */
+const tc_pe_id k_points_pe_id = {
+    .image_size = 0x62b1000u,
+    .timestamp = 0x6aa7a6cdu,
+    .checksum = 0x955c2du,
+};
+const char k_points_stamp[] = "tools/gen_points.py v1 | 2026-11-11T06:13:44Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874";

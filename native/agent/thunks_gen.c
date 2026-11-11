@@ -1,6 +1,6 @@
 /* 生成物：不要手改。改 tools/signatures.py 后重跑 tools/gen_points.py。
  *
- * tools/gen_points.py v1 | 2026-11-10T14:43:50Z | exe TimeDateStamp=0x6aa7a6cd | game_build_id=25294874
+ * tools/gen_points.py v1 | 2026-11-11T06:13:44Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
  *
  * 合同：native/agent/thunk_abi.h。一个点一个普通 C 函数，零汇编：hook 的 jmp 进入
  * thunk 时栈上就是「被 call」的布局（[rsp] 返回地址、调用者的 32 字节 shadow、

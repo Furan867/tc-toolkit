@@ -41,6 +41,7 @@ import contextlib
 import datetime
 import hashlib
 import re
+import struct
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -97,6 +98,9 @@ C_POINT_KINDS = {
     signatures.POINT_USER: "TC_POINT_USER",
     signatures.POINT_FRAME: "TC_POINT_FRAME",
 }
+
+# points.h 的 tc_pe_id 字段顺序：image_size / timestamp / checksum（与这里的 tuple 一致）。
+PE32_PLUS_MAGIC = 0x20B
 
 _NM_LINE = re.compile(r"^([0-9a-fA-F]+)\s+[Tt]\s+(\S+)$")
 _BOUNDS_BASE = re.compile(r"^#\s*image base:\s*0x([0-9a-fA-F]+)")
@@ -315,7 +319,7 @@ class Table:
     pending: list[tuple[str, str]]
     build_id: int
     build_id_text: str
-    exe_time_date_stamp: int
+    pe_id: tuple[int, int, int]   # (SizeOfImage, TimeDateStamp, CheckSum)，顺序同 tc_pe_id
     stamp: str
 
 
@@ -399,7 +403,9 @@ def resolve_point(alias: str, entry: dict, sig: Signature, game_dir: Path,
             f"别名 `{alias}` 的序言（{length} 字节）越过函数上界 0x{function_end:x}"
         )
 
-    copy_bytes = int(entry.get("copy_bytes") or sig.default_copy_bytes)
+    # 手写值只表示「想留多少现场」。超过参数块本身没有意义，点表里不留无意义的数——
+    # 否则 capture 每条记录都按 min(copy_bytes, 8*argc) clamp 并标 truncated。
+    copy_bytes = min(int(entry.get("copy_bytes") or sig.default_copy_bytes), 8 * sig.argc)
     return Point(
         alias=alias,
         module=module,
@@ -414,10 +420,33 @@ def resolve_point(alias: str, entry: dict, sig: Signature, game_dir: Path,
     )
 
 
+def _assert_pe32_plus(path: Path) -> None:
+    """确认 optional 头是 PE32+。
+
+    `SizeOfImage`/`CheckSum` 在 PE32 与 PE32+ 里同偏移，但设施侧从内存映射读时按 PE32+ 写死；
+    两边形状不一致就是「生成时读对了、进程内读错」，所以在这里就拦住，不往下猜。
+    """
+    with path.open("rb") as handle:
+        head = handle.read(0x200)
+    if len(head) < 0x40 or head[:2] != b"MZ":
+        raise TableError(f"{path} 不是 PE（缺 MZ 头）")
+    e_lfanew = struct.unpack_from("<I", head, 0x3C)[0]
+    opt = e_lfanew + 4 + 20  # PE 签名(4) → COFF(20) → optional 头
+    if opt + 2 > len(head):
+        raise TableError(f"{path}: e_lfanew(0x{e_lfanew:x}) 越过头 0x200，读不到 optional 头")
+    magic = struct.unpack_from("<H", head, opt)[0]
+    if magic != PE32_PLUS_MAGIC:
+        raise TableError(
+            f"{path} 的 optional 头 magic 是 0x{magic:x}，不是 PE32+ 的 0x{PE32_PLUS_MAGIC:x}："
+            f"设施侧按 PE32+ 偏移读内存映射，两边对不上"
+        )
+
+
 def build_table(game_dir: Path) -> Table:
     certificate = tc_common.game_exe()
     if not certificate.is_file():
         raise RuntimeError(f"找不到 {certificate} —— 点表的 RVA 只能从当前 PE 现取")
+    _assert_pe32_plus(certificate)
     exe_header = game_profile.read_pe_header(certificate)
     bounds_image_base, bounds = read_bounds(BOUNDS_DUMP)
     symbols = read_nm_symbols(SYMBOLS_DUMP)
@@ -437,14 +466,14 @@ def build_table(game_dir: Path) -> Table:
 
     build_id_text = tc_common.game_build_id() or "0"
     build_id = int(build_id_text) if build_id_text.isdigit() else 0
+    pe_id = (exe_header.size_of_image, exe_header.time_date_stamp, exe_header.checksum)
     stamp = (
         f"tools/gen_points.py v{TOOL_VERSION} | "
         f"{datetime.datetime.now(datetime.UTC).strftime('%Y-%m-%dT%H:%M:%SZ')} | "
-        f"exe TimeDateStamp=0x{exe_header.time_date_stamp:x} | game_build_id={build_id_text}"
+        f"exe pe=0x{pe_id[0]:x}/0x{pe_id[1]:x}/0x{pe_id[2]:x} | game_build_id={build_id_text}"
     )
     return Table(points=points, pending=pending, build_id=build_id,
-                 build_id_text=build_id_text,
-                 exe_time_date_stamp=exe_header.time_date_stamp, stamp=stamp)
+                 build_id_text=build_id_text, pe_id=pe_id, stamp=stamp)
 
 
 # ------------------------------------------------------------------ 生成 points_gen.c
@@ -522,7 +551,13 @@ def render_points(table: Table) -> str:
         "const unsigned k_points_count = sizeof k_points / sizeof k_points[0];",
         "",
         f"const uint32_t k_points_build_id = {table.build_id}u;"
-        f" /* game_build_id={table.build_id_text} */",
+        f" /* game_build_id={table.build_id_text}，仅信息展示 */",
+        "/* 构建身份：三个字段与进程内读同一张 PE 头得到的一致才算同一份构建。 */",
+        "const tc_pe_id k_points_pe_id = {",
+        f"    .image_size = 0x{table.pe_id[0]:x}u,",
+        f"    .timestamp = 0x{table.pe_id[1]:x}u,",
+        f"    .checksum = 0x{table.pe_id[2]:x}u,",
+        "};",
         f'const char k_points_stamp[] = "{table.stamp}";',
         "",
     ])
@@ -620,7 +655,9 @@ def describe(table: Table) -> None:
         print(f"{alias:<16} PENDING  没有进点表：{reason}")
     signatures_used = len({point.signature.digest for point in table.points})
     print(f"共 {len(table.points)} 个点，{signatures_used} 个唯一签名，"
-          f"{len(table.pending)} 个待核实；game_build_id={table.build_id_text}")
+          f"{len(table.pending)} 个待核实；"
+          f"pe=0x{table.pe_id[0]:x}/{table.pe_id[1]:x}/{table.pe_id[2]:x} "
+          f"(SizeOfImage/TimeDateStamp/CheckSum) game_build_id={table.build_id_text}")
 
 
 def main(argv: list[str]) -> int:

@@ -83,6 +83,29 @@ SIGNATURES: dict[str, dict] = {
         "ret": TC_VOID,
         "copy_bytes": 16,
     },
+    # 下面两条是 `call` 成功路径的测试目标（不是业务需求）：序言无 call、无内存、无栈帧，
+    # 注入后调它们只可能坏在 thunk 自己身上，不会被被调函数的副作用盖住。
+    "sim.rotl": {
+        # ROL64(x, n & 63)：`mov %rcx,%rax; mov %edx,%ecx; rol %cl,%rax`（9 字节）——
+        # 计数取自 edx，是 4 字节，不是 8。
+        "module": MODULE_EXE,
+        "symbol": r"^rotl__pureZrandom_u24$",
+        "args": [TC_INT, TC_INT],
+        "widths": [8, 4],
+        "ret": TC_INT,
+        "ret_width": 8,
+        "copy_bytes": 16,
+    },
+    "sim.max": {
+        # 两个 int64 取大者（11 字节），同样无 call、无内存。
+        "module": MODULE_EXE,
+        "symbol": r"^max__modelZsave95mongerZcommon_u226$",
+        "args": [TC_INT, TC_INT],
+        "widths": [8, 8],
+        "ret": TC_INT,
+        "ret_width": 8,
+        "copy_bytes": 16,
+    },
     "frame.tick": {
         # (const char* id, const void* size, int flags) -> bool；返回是 1 字节，只在 al。
         # 帧点：设施自己接管，靠它每帧拨一次 pump（产品不需要、也不该登记它）。

@@ -71,6 +71,12 @@ static int probe_register(void) {
     probe_log("attach sim.preorder=%d\n", preorder);
     int parse_state = tc_attach("sim.parse_state", TC_REPLACE, &on_parse_state);
     probe_log("attach sim.parse_state=%d\n", parse_state);
+    /* 两个纯函数点：TC_CALL 不装 detour，只把 next 指向函数本身，供 agent_cli call 验证
+       成功路径。它们没有 handler，也不该有——call 模式从不走 handler。 */
+    int rotl = tc_attach("sim.rotl", TC_CALL, NULL);
+    probe_log("attach sim.rotl=%d\n", rotl);
+    int vmax = tc_attach("sim.max", TC_CALL, NULL);
+    probe_log("attach sim.max=%d\n", vmax);
     /* 恒回 0：注册函数返回非 0，设施会一个 detour 都不装（facility.c 的 TC_FACILITY_ERR_REG），
        那样第二个点的结果就看不见了。码已经写进 log，由人判读。 */
     return 0;

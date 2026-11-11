@@ -2,48 +2,45 @@
      一次性结论 → notes/；被复用过的结论 → facts/。具体事实不在这里复制。 -->
 # 状态
 
-在追：**游戏内 hook / 控制基础设施**。设计 `docs/specs/2026-11-08-game-hook-control-infrastructure.md`
-（2026-11-10 整体重写为「点表 + 能力」模型）。**代码已切换到新架构，等真机验收**。
+在追：**hook 基础设施已落地并真机验收**（spec §11 八条全过）。下一个缺口是 **`call` 能力只
+有代码、没真机跑过**。
 
-## 架构（当前）
+## 架构
 
-一个产品 dll = 产品 handler + 设施（`native/agent`）+ 机制（`native/hook`），编译期静态链接。
-设施不认识任何游戏函数名，别名只存在于点表。
-
-- 生成物：`points_gen.c` / `thunks_gen.c` ← `tools/gen_points.py` + `tools/signatures.py`（签名手写）
-- 设施：`facility.c`（启动/装配/状态）、`dispatch.c`（`tc_dispatch`：调 handler + 还原实参调原函数）、
-  `capture.c`（`note_enter`/`note_exit`）、`call.c`（按别名发起，投主线程）、`ipc.c`（协议 v2）
+一个进程一个产品 dll：产品 handler + 设施（`native/agent`）+ 机制（`native/hook`），编译期静态
+链接。设施不认识任何游戏函数名，别名只存在于点表。同一进程只允许一个设施——第二个 dll 会被
+loader 在注入前拒掉（实测二次注入后 pump 从 1800 次/秒飙到 24 万次/秒、UI 失去响应）。
 
 ## 已落地
 
-- 六个点：`sim.parse_state` / `sim.preorder` / `sim.jit` / `sim.do` / `sim.gen_source` /
-  `frame.tick`。`frame.tick` 是唯一 `TC_POINT_FRAME`，设施自己接管拨 pump，产品不管。
-- 三能力 observe / replace / call；运行期只 `enable`/`disable`（翻启用位，不恢复入口字节）。
-- `agent_start` 已从「读运行时画像 + `hooks.c` 四个写死 detour」切到 `tc_facility_start` + 点表，
-  装上来的 detour 从 4 个变 1 个（帧点）。
-- 删掉 `hooks.c` / `profile.c`（合计 -985 行）；`call.c` 重写为按别名；`profile.h` 的宏
-  （`IPC_NAME_MAX` 等）落回 `ipc.c`。
-- 协议升到 v2：`status.targets[]` → `points[]`，`hook.install/disable` → `points.enable/disable`
-  （码 4/5 未变）。
-- 工具：`tools/check_hooks.py`（读进程内存，判 `HOOKED`/`CLEAN`/`MISMATCH`）。
+- **点表**：六个点，`tools/gen_points.py` 从符号表/导出表 + 手写签名表生成
+  `points_gen.c` / `thunks_gen.c`，带 PE 三元组做构建身份。
+- **设施**：`facility.c` 装配与状态、`dispatch.c` 三能力通路、`capture.c` 记录、`call.c` 按别名
+  发起、`ipc.c` 协议 v2（`points[]`，`points.enable/disable`）。
+- **能力**：observe / replace / call；运行期只翻转用位；`tc_point_status_at` 查逐点状态。
+- **工具**：`tools/check_hooks.py` 读进程内存判 `HOOKED`/`CLEAN`/`MISMATCH`。
+- **旧实现已删**：`hooks.c`（四个写死 detour）、`profile.c`（运行时画像）、`call.c` 的
+  `sim_do` 专用路径。
 
 ## 真机证据（game_build_id 25294874）
 
-- `probe_product.dll` 注入成功：`attach=2`（PENDING）→ `installed=2` → `attached=3`（LIVE），游戏存活。
-- `check_hooks.py`：`2 HOOKED，4 CLEAN，0 MISMATCH`。`sim.preorder` 入口是 `E9`（detour 真装），
-  `frame.tick` 的原序言与点表逐字节一致。
-- handler 一次未命中是菜单界面不调 `preorder`/`parse_state`，不是缺陷。
+- 注入 `probe_product.dll`：`points=6 bound=3 installed=3 names=frame.tick,sim.parse_state,sim.preorder`
+- 六个点的 `check_hooks` 状态：`3 HOOKED，3 CLEAN，0 MISMATCH`
+- `frame.tick` 每帧拨 pump：`pump.ticks=26737 stalled=false`
+- 两个 replace 点真的被调用：`sim.preorder hits=2`、`sim.parse_state hits=1`
+- capture 落盘记录（`capture.jsonl`）：`parse_state` 四个参数 `["0x4b03790a60","0x0","0x0","0x4b03790ac0"]`
+  与签名 `1p_2i4_1p` 一致；`preorder` 八个指针；`truncated:false`、`dropped=0`
+- 单实例防护：第二次注入被拒（退出码 2、进程内存无变化、面包屑不增行）
 
-## 未验证 / 下一步
+## 欠账
 
-- **新 `tc_agent.dll` 路径没真机验**：注入时游戏正在终止（`VirtualAllocEx` 拒绝访问）。需重开游戏注入一次，
-  看 `pump.ticks` 是否增长——那是「帧点自动接管 → dispatch → handler」唯一的真机判据。
-- `replace` 与「同时 replace 两个点」没验，也还没有 replace 产品。
-- capture 的真实参数记录没在真机看过一条。
-- `call` 的成功路径没验（要进电路关卡，`igInvisibleButton` 才 tick）。
-- **构建身份校验是空闸**：点表存 Steam buildid，进程内拿不到该值（`probed=0`）。候选是改存 PE 三元组
-  （`SizeOfImage`+`TimeDateStamp`+`CheckSum`），待定。
-- `copy_bytes` 是手写值，capture 侧按 `min(copy_bytes, 8*argc)` 取用（超了会读越 `param_block`）。
+- **`call` 能力未真机验证**：`agent_call_submit → pump → tc_call_invoke` 一次没跑过。乱传参数
+  会崩游戏，需要一个安全的调用目标。
+- 构建身份不匹配被拒（§11-8 后半）只验了「重新生成成功」，没构造过「换一份点表」被拒的场景。
+- 面包屑写失败 disarm、单点装不上其余照常：代码有，未构造失败场景。
+- spec §12 三条仍未定：无符号表模块的非导出点定位、一个 dll 里多产品的隔离、输出缓冲参数的
+  `copy_bytes`（拿不到缓冲长度）。
+- **没有使用文档**：新写一个产品只能仿 `native/tests/facility_probe.c` + 读 `facility.h`。
 
 ## 其它线
 

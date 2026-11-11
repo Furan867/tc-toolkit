@@ -276,7 +276,9 @@ uint64_t tc_dispatch(unsigned point_index, const uint64_t* param_block)
     /* capture 要 tc_point 是为了 copy_bytes（拷多少参数）与 ret 宽度；下标越界就交 NULL，
      * capture 只记表头，省一条记录比读越界点表强。capture 没初始化时这两次调用是空操作。 */
     const tc_point* point = point_index < k_points_count ? &k_points[point_index] : NULL;
-    agent_capture_note_enter(point_index, point, param_block);
+    /* 帧点是设施内部拨帧用的，不是观察对象：每帧记一条，一秒就把环刷满、把真记录挤掉。 */
+    const int record = point == NULL || point->kind != TC_POINT_FRAME;
+    if (record) agent_capture_note_enter(point_index, point, param_block);
 
     /* 停用的点：handler 不进来，cap 退化成透传 —— observe 本来就要跑原实现，replace 在这里
      * 也得跑，否则「关掉一个点」会变成「把所有调用吞掉」并返回 0。
@@ -319,7 +321,7 @@ uint64_t tc_dispatch(unsigned point_index, const uint64_t* param_block)
 
     /* 用 c.ret 而不是返回值：void 点的返回值在下面被压成 0，那不是 handler 给的数。
      * handler 里崩了就没有这一条 —— 有 entry 没 exit 正好指出是哪个点炸的。 */
-    agent_capture_note_exit(point_index, point, c.ret);
+    if (record) agent_capture_note_exit(point_index, point, c.ret);
 
     /* void 点必须回 0：thunk 靠它跳过写返回寄存器（thunk_abi.h 合同 3）。返回值不截断，
      * 按 ret 宽度写 eax 还是 rax 是 thunk 的事。 */

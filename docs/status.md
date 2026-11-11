@@ -13,8 +13,9 @@ loader 在注入前拒掉（实测二次注入后 pump 从 1800 次/秒飙到 24
 
 ## 已落地
 
-- **点表**：六个点，`tools/gen_points.py` 从符号表/导出表 + 手写签名表生成
-  `points_gen.c` / `thunks_gen.c`，带 PE 三元组做构建身份。
+- **点表**：八个点。六个业务点（`sim.parse_state` / `preorder` / `jit` / `do` / `gen_source` / `frame.tick`）
+  加两个纯函数点（`sim.rotl` / `sim.max`，专作 `call` 的安全目标）。生成器从符号表/导出表 + 手写签名表
+  出 `points_gen.c` / `thunks_gen.c`，带 PE 三元组做构建身份。
 - **设施**：`facility.c` 装配与状态、`dispatch.c` 三能力通路、`capture.c` 记录、`call.c` 按别名
   发起、`ipc.c` 协议 v2（`points[]`，`points.enable/disable`）。
 - **能力**：observe / replace / call；运行期只翻转用位；`tc_point_status_at` 查逐点状态。
@@ -34,10 +35,10 @@ loader 在注入前拒掉（实测二次注入后 pump 从 1800 次/秒飙到 24
 
 ## 欠账
 
-- **`call`：拒绝路径已真机验** —— 别名不存在 `unsupported_target`、没原入口 `not_callable`、
-  `nargs` 超限 `bad_alias`（后者改前会真进游戏代码，因为 `ipc.c` 原先把 `nargs` 写死成 3）。
-  **成功路径（原函数真执行）仍缺一个只读点**作安全目标 —— 现有六个点全都需要合法指针，
-  乱传就是拿随机数当地址解引用。
+- **`call` 已全部真机验**：拒绝路径（`unsupported_target` / `not_callable` / `bad_alias`）+
+  成功路径（拿 `sim.rotl`/`sim.max` 两个纯函数点做安全目标，断言 1 rol 1 = 2、max(7,3) = 7、
+  `0x8000000000000000,1` → 1、`-1` 解析成 `0xFFFFFFFFFFFFFFFF`）。
+  沿途修了两个 bug：`ipc.c` 把 `nargs` 写死成 3、参数用 `strtoll` 解析导致大数饱和。
 - 构建身份不匹配被拒（§11-8 后半）只验了「重新生成成功」，没构造过「换一份点表」被拒的场景。
 - 面包屑写失败 disarm、单点装不上其余照常：代码有，未构造失败场景。
 - spec §12 三条仍未定：无符号表模块的非导出点定位、一个 dll 里多产品的隔离、输出缓冲参数的

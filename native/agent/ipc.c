@@ -27,8 +27,10 @@
 #include <aclapi.h>
 #include <windows.h>
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define IPC_MAX_FRAME (64u * 1024u)
@@ -677,9 +679,14 @@ static int find_json_args(const char* json, uint64_t* out, unsigned cap) {
         p = skip_json_space(p);
         if (*p == ']') return (int)used;   /* 空表 = 0 个，不是错 */
         if (used >= cap) return -1;
+        /* 槽是 uint64_t，所以按无符号解析：strtoll 遇到 0x8000000000000000 这类值会 ERANGE
+           回 LLONG_MAX，真机表现为 rol(0x8000000000000000,1) 回 0xFFFFFFFFFFFFFFFE。
+           strtoull 对前导 '-' 取负（模 2^64），-1 因此落到 0xFFFFFFFFFFFFFFFF —— 正是哨兵
+           要的值；真超出 uint64 范围回 ERANGE，按形状不符拒，不静默饱和。 */
         char* end = NULL;
-        long long value = strtoll(p, &end, 10);
-        if (end == p) return -1;
+        errno = 0;
+        unsigned long long value = strtoull(p, &end, 10);
+        if (end == p || errno == ERANGE) return -1;
         out[used++] = (uint64_t)value;
         p = skip_json_space(end);
         if (*p == ',') { ++p; continue; }

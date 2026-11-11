@@ -5,23 +5,20 @@
     py tools/check_hooks.py --pid 98364
     py tools/check_hooks.py --expect hooked sim.preorder sim.parse_state
 
-判定（逐点读 `prologue_len + 8` 字节）
-------------------------------------
+逐点读 `prologue_len + 8` 字节，四种状态：
+
     HOOKED      首字节 `0xE9`（jmp rel32，我们的 detour）
     CLEAN       前 `prologue_len` 字节与点表里的序言逐字节相同（没装，也没被别人占）
     MISMATCH    两者都不是：点被别的 hook 占了 / 游戏更新了 / 地址读错了
     NO_MODULE   这个点的模块没加载（例如 `compile.dll` 不在进程里），无从判断
 
-**RVA 与序言都从 `native/agent/points_gen.c` 解析**，不在这里硬编码：Steam 更新会
-让全部地址位移，写死的 RVA 只会给出「看着对、其实读到别处」的结果。
-
 `--expect` 断言的点由位置参数指定（可多个）；不给就是每个点都断言。
 
-退出码
-------
-    0  全部 HOOKED/CLEAN（且 `--expect` 都满足）
-    1  有 MISMATCH，或 `--expect` 不符
-    2  进程/模块找不到，或 `points_gen.c` 解析不出来
+RVA 与序言从 `native/agent/points_gen.c` 解析，不在这里硬编码 —— Steam 更新会让全部
+地址位移，写死的 RVA 只会给出「看着对、其实读到别处」的结果。
+
+退出码：0 = 全部 HOOKED/CLEAN（且 `--expect` 都满足）；1 = 有 MISMATCH 或 `--expect`
+不符；2 = 进程/模块找不到，或 `points_gen.c` 解析不出来。
 """
 from __future__ import annotations
 
@@ -31,11 +28,12 @@ import pathlib
 import re
 import sys
 from dataclasses import dataclass
+from typing import Any, cast
 
 # Windows 下 stdout 走管道时默认 GBK，中文与 `--help` 会变乱码
 for _stream in (sys.stdout, sys.stderr):
     with contextlib.suppress(Exception):
-        _stream.reconfigure(encoding="utf-8", errors="replace")
+        cast(Any, _stream).reconfigure(encoding="utf-8", errors="replace")
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -59,8 +57,6 @@ class PointsParseError(RuntimeError):
 
 @dataclass(frozen=True)
 class Point:
-    """点表里的一行：够用就行，签名/thunk 与本工具无关。"""
-
     alias: str
     module: str     # tc_module 枚举名，例如 "TC_MOD_EXE"
     rva: int

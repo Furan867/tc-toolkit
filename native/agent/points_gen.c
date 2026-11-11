@@ -1,15 +1,10 @@
 /* 生成物：不要手改。改 tools/signatures.py 后重跑 tools/gen_points.py。
  *
- * tools/gen_points.py v1 | 2026-11-11T10:41:46Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
- * 点 6 个，唯一签名 6 个（签名相同也不共用 thunk：
- * point_index 是 per-point 常量，共用就得改 ABI 合同）。
- * 每个点的 thunk 定义在 thunks_gen.c，与点表同一次生成（两边必须一起重生成）。
+ * tools/gen_points.py v1 | 2026-11-11T11:35:49Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
+ * 点 6 个，唯一签名 6 个
  *
- * prologue 是「≥5 字节的最小指令边界」的原始字节，装 hook 前逐字节比对：
- * 对不上就是构建变了（Steam 更新会让全部地址位移），不猜、不回落。
- *
- * k_points.thunk 是函数指针转成 void*（points.h 里那个字段就是 void*）：Win64 上
- * 两者同宽同语义，但 ISO C 不认这条转换 —— 只有 -Wpedantic 会报，改头文件才该动它。
+ * k_points.thunk 是函数指针转成 void*（points.h 里那个字段本来就是 void*）——
+ * ISO C 不认这条转换，只有 -Wpedantic 会报；不是类型写错，别改。
  */
 #include <stdint.h>
 
@@ -146,4 +141,4 @@ const tc_pe_id k_points_pe_id = {
     .timestamp = 0x6aa7a6cdu,
     .checksum = 0x955c2du,
 };
-const char k_points_stamp[] = "tools/gen_points.py v1 | 2026-11-11T10:41:46Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874";
+const char k_points_stamp[] = "tools/gen_points.py v1 | 2026-11-11T11:35:49Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874";

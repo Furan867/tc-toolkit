@@ -27,6 +27,9 @@
 #define AGENT_ERR_ALREADY_STARTED 3  /* 已经启动过 */
 #define AGENT_ERR_BREADCRUMB 4       /* 面包屑写不出来；Win32 错误码在 GetLastError */
 #define AGENT_ERR_IPC 5               /* 本地管道端点起不来；Win32 错误码在 GetLastError */
+/* 设施起不来：点表校验 / 产品注册 / 面包屑任一步失败。具体哪一步在 GetLastError（值是
+   facility.c 的 tc_facility_result）—— 字段名一个不差地报出来，调用方才不会去查错的那一层。 */
+#define AGENT_ERR_FACILITY 6
 
 /* v1 的 `cfg` 是**面包屑的完整路径**（约定 `tmp/agent/<pid>_<starttime>/agent_start.txt`）：
  * 路径由 loader 侧解析并建好目录，agent 不自己猜 tmp/（spec §5.3）。

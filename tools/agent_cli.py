@@ -2,8 +2,9 @@
 """在游戏进程内那个 agent 的命名管道上敲命令（设计 §7/§8/§9）。
 
     py tools/agent_cli.py ping              # 服务端还活着吗
-    py tools/agent_cli.py status            # state / 逐 target / hooks_active / capture 水位
-    py tools/agent_cli.py call sim_do --args 1,0
+    py tools/agent_cli.py status            # state / 逐 point / capture 水位 / pump
+    py tools/agent_cli.py call sim.do --args 1,0
+    py tools/agent_cli.py points.disable sim.do
     py tools/agent_cli.py capture-read      # 原始捕获的快照（不消费 ring）
 
 默认连 `tmp/agent/` 下**启动时间最新**的那一趟（loader 每注入一次建一个
@@ -52,6 +53,8 @@ OPS = {
     "ping": "ping",
     "status": "status",
     "call": "call",
+    "points.enable": "points.enable",
+    "points.disable": "points.disable",
     "capture-read": "capture.read",
 }
 
@@ -124,43 +127,44 @@ def _capture_line(capture: object) -> str:
                     for key in ("first_seq", "last_seq", "dropped", "truncated"))
 
 
+def _pump_line(pump: object) -> str:
+    if not isinstance(pump, dict):
+        return str(pump)
+    return f"ticks={pump.get('ticks', '-')} stalled={_flag(pump.get('stalled'))}"
+
+
 def print_status(body: dict[str, Any]) -> None:
-    """§9 的三层分开列：进程 state、逐 target、capture 水位。"""
-    hooks = body.get("hooks") or []
-    fields = [("pid", body.get("pid", "-")),
-              ("state", body.get("state", "-")),
-              ("profile_id", body.get("profile_id") or "-")]
-    if "profile_error" in body:
-        fields.append(("profile_error", body.get("profile_error", "-")))
-    fields += [("agent_sha", body.get("agent_sha") or "-"),
-               # 恒为 0：MinGW 产物的 PE TimeDateStamp 就是 0。只印，不当健康信号。
-               ("agent_build_time", body.get("agent_build_time", "-")),
-               ("hooks_active", _flag(body.get("hooks_active"))),
-               ("hooks", ", ".join(str(name) for name in hooks) or "-"),
-               ("pump_ticks", body.get("pump_ticks", "-")),
-               ("pump_stalled", _flag(body.get("pump_stalled"))),
-               ("capture", _capture_line(body.get("capture", "-")))]
-    _kv(fields)
-    targets = body.get("targets") or []
-    if not targets:
-        print("targets       （空：画像未知，一个 hook 都没装）")
+    """§9 的三层分开列：进程 state、逐点状态、capture 水位与 pump。"""
+    _kv([("pid", body.get("pid", "-")),
+         ("state", body.get("state", "-")),
+         ("protocol_version", body.get("protocol_version", "-")),
+         ("agent_sha", body.get("agent_sha") or "-"),
+         # 恒为 0：MinGW 产物的 PE TimeDateStamp 就是 0。只印，不当健康信号。
+         ("agent_build_time", body.get("agent_build_time", "-")),
+         ("build_id", body.get("build_id", "-")),
+         ("capture", _capture_line(body.get("capture", "-"))),
+         ("pump", _pump_line(body.get("pump", "-")))])
+    points = body.get("points") or []
+    if not points:
+        print("points        （空：点表里一条都没有）")
         return
     print()
-    _print_targets(targets)
+    _print_points(points)
 
 
-def _print_targets(targets: Sequence[object]) -> None:
-    rows = [target for target in targets if isinstance(target, dict)]
-    name_width = max(len(str(row.get("name", ""))) for row in rows)
-    header = (f"{'target'.ljust(name_width)}  {'state':<11}  {'hook':<5}  "
-              f"{'call':<5}  {'count':>6}  rva")
+def _print_points(points: Sequence[object]) -> None:
+    rows = [point for point in points if isinstance(point, dict)]
+    alias_width = max(len(str(row.get("alias", ""))) for row in rows)
+    header = (f"{'alias'.ljust(alias_width)}  {'module':<12}  {'cap':<8}  "
+              f"{'installed':<9}  {'enabled':<7}  {'hits':>8}  rva")
     print(header)
     for row in rows:
-        print(f"{str(row.get('name', '-')).ljust(name_width)}  "
-              f"{str(row.get('state', '-')):<11}  "
-              f"{_flag(row.get('installed')):<5}  "
-              f"{_flag(row.get('call_allowed')):<5}  "
-              f"{str(row.get('count', '-')):>6}  {row.get('rva', '-')}")
+        print(f"{str(row.get('alias', '-')).ljust(alias_width)}  "
+              f"{str(row.get('module', '-')):<12}  "
+              f"{str(row.get('cap', '-')):<8}  "
+              f"{_flag(row.get('installed')):<9}  "
+              f"{_flag(row.get('enabled')):<7}  "
+              f"{str(row.get('hits', '-')):>8}  {row.get('rva', '-')}")
 
 
 def print_capture(body: dict[str, Any]) -> None:
@@ -208,12 +212,14 @@ def _print_body(command: str, body: object) -> int:
 
 
 def _payload(command: str, args: argparse.Namespace) -> object:
-    if command != "call":
-        return None
-    payload: dict[str, object] = {"target": args.target}
-    if args.args is not None:
-        payload["args"] = list(args.args)
-    return payload
+    if command == "call":
+        payload: dict[str, object] = {"target": args.target}
+        if args.args is not None:
+            payload["args"] = list(args.args)
+        return payload
+    if command in ("points.enable", "points.disable"):
+        return {"alias": args.alias}
+    return None
 
 
 def run(command: str, instance: AgentInstance, args: argparse.Namespace) -> int:
@@ -261,11 +267,15 @@ def build_parser() -> argparse.ArgumentParser:
                         help="只在这一个进程的实例里挑最新；默认跨进程取最新")
     commands = parser.add_subparsers(dest="op", required=True)
     commands.add_parser("ping", help="确认服务端还活着")
-    commands.add_parser("status", help="state / 逐 target / hooks_active / capture")
-    call = commands.add_parser("call", help="调 target 表里的函数（当前只有 sim_do）")
-    call.add_argument("target", help="target 名（表外名字由 agent 报 unsupported_target）")
+    commands.add_parser("status", help="state / 逐 point / capture 水位 / pump")
+    call = commands.add_parser("call", help="调点表里的一个函数（按别名）")
+    call.add_argument("target", help="点表别名（表外名字由 agent 报 unsupported_target）")
     call.add_argument("--args", type=_parse_args, default=None,
                       help="两个十进制整数（command,cycle），例如 1,0")
+    enable = commands.add_parser("points.enable", help="重新启用一个点（别名）")
+    enable.add_argument("alias", help="点表别名，例如 sim.do")
+    disable = commands.add_parser("points.disable", help="停用一个点（别名）")
+    disable.add_argument("alias", help="点表别名，例如 sim.do")
     commands.add_parser("capture-read", help="原始捕获快照（不消费 ring）")
     return parser
 

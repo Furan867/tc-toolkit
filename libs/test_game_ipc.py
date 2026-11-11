@@ -132,7 +132,8 @@ class FrameCodecTest(unittest.TestCase):
         self.assertEqual((frame.request_id, frame.body), (9, {"a": 1}))
 
     def test_no_payload_decodes_to_none(self):
-        frame = game_ipc.FrameStream(_ScriptedRaw(_header(12, 1, 1, 0, 3))).recv()
+        header = _header(12, game_ipc.PROTOCOL_VERSION, 1, 0, 3)
+        frame = game_ipc.FrameStream(_ScriptedRaw(header)).recv()
         self.assertIsNone(frame.body)
 
     def test_encode_rejects_frame_over_max_frame(self):
@@ -145,13 +146,15 @@ class FrameCodecTest(unittest.TestCase):
             game_ipc.encode_frame(1, 1, {"a": 1}, max_frame=16)
 
     def test_receive_rejects_frame_over_max_frame(self):
-        stream = game_ipc.FrameStream(_ScriptedRaw(_header(4096, 1, 1, 0, 1)), max_frame=64)
+        header = _header(4096, game_ipc.PROTOCOL_VERSION, 1, 0, 1)
+        stream = game_ipc.FrameStream(_ScriptedRaw(header), max_frame=64)
         with self.assertRaises(game_ipc.IpcFrameTooLarge) as ctx:
             stream.recv()
         self.assertEqual(ctx.exception.code, "frame_too_large")
 
     def test_receive_rejects_total_below_header(self):
-        stream = game_ipc.FrameStream(_ScriptedRaw(_header(4, 1, 1, 0, 1)))
+        header = _header(4, game_ipc.PROTOCOL_VERSION, 1, 0, 1)
+        stream = game_ipc.FrameStream(_ScriptedRaw(header))
         with self.assertRaises(game_ipc.IpcFrameError) as ctx:
             stream.recv()
         self.assertEqual(ctx.exception.code, "bad_frame")
@@ -182,7 +185,8 @@ class FrameCodecTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "disconnected")
 
     def test_payload_must_be_json(self):
-        stream = game_ipc.FrameStream(_ScriptedRaw(_header(15, 1, 1, 0, 1) + b"not json"))
+        header = _header(15, game_ipc.PROTOCOL_VERSION, 1, 0, 1)
+        stream = game_ipc.FrameStream(_ScriptedRaw(header + b"not json"))
         with self.assertRaises(game_ipc.IpcFrameError) as ctx:
             stream.recv()
         self.assertEqual(ctx.exception.code, "bad_frame")

@@ -5,9 +5,10 @@
  *
  *   [4B total_len][1B version][1B op][2B flags][4B request_id][payload]
  *
- * payload 是 UTF-8 JSON；`status` 回画像的 profile_id 与 target 表（spec §9），并报当前已安装
- * 的 hook 名与 agent 自身身份；`hello` 按 §7 冻结的字段回协议版本与边界。请求 payload 只有
- * `call` / `hook.install` / `call.poll` / `call.cancel` 解析，其余忽略。
+ * payload 是 UTF-8 JSON；`status` 回点表（spec §9）：逐点的别名/模块/类别/能力/装上没有/启用位/
+ * 命中数/rva，外加 capture 水位与 pump 停摆，以及 agent 自身身份；`hello` 按 §7 冻结的字段回
+ * 协议版本与边界。请求 payload 只有 `call` / `points.enable` / `points.disable` / `call.poll` /
+ * `call.cancel` 解析，其余忽略。
  *
  * 安全边界（§7）：管道只在本会话、只给当前用户；连上之后再按 PID/session/SID 认一次身份 ——
  * 管道名里带着 pid、可以猜，「谁能连」不能只靠 DACL。
@@ -18,9 +19,9 @@
 #include "agent.h"
 #include "call.h"
 #include "capture.h"
+#include "facility.h"
 #include "forward.h"
-#include "hooks.h"
-#include "profile.h"
+#include "points.h"
 #include "pump.h"
 
 #include <aclapi.h>
@@ -30,7 +31,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#define IPC_VERSION 1
 #define IPC_MAX_FRAME (64u * 1024u)
 #define IPC_HEADER_SIZE 12u
 #define IPC_OP_HELLO 1u
@@ -40,13 +40,20 @@
 #define IPC_OP_CALL 7u
 #define IPC_OP_CALL_POLL 8u
 #define IPC_OP_CALL_CANCEL 9u
-#define IPC_OP_HOOK_INSTALL 4u
-#define IPC_OP_HOOK_DISABLE 5u
+#define IPC_OP_POINTS_ENABLE 4u
+#define IPC_OP_POINTS_DISABLE 5u
 #define IPC_OP_AGENT_STOP 10u
 #define IPC_PIPE_BUFFER (64u * 1024u)
-/* status 的 body 上限：已知名字表 7 条 + 画像里多出来的，每条两百多字节。装不下时不发半截
-   JSON（客户端连「哪段坏了」都看不出来），改发一条明确的错误。 */
+/* status 的 body 上限：点表每条一百多字节，设施静态表封顶 64 条（facility.c 的
+   TC_FACILITY_MAX_POINTS）。装不下时不发半截 JSON（客户端连「哪段坏了」都看不出来），改发
+   一条明确的错误。 */
 #define IPC_STATUS_BODY (16u * 1024u)
+/* 别名缓冲：生成器写出来的别名是 `sim.parse_state` / `frame.tick` 这种（最长的十几个字节），
+   48 留足余量。**唯一拼写处就在这里**，别再从别处借同名常量。装不下的名字在请求解析那一层
+   直接算形状不符，不会截断后拿去查表。 */
+#define IPC_NAME_MAX 48
+/* agent 自身 sha256 的十六进制 + NUL（forward_sha256_hex 的写法）。 */
+#define IPC_SHA_MAX 65
 #define IPC_CAPTURE_BODY (16u * 1024u)
 #define IPC_CAPTURE_MAX_RECORDS 64u
 
@@ -73,7 +80,7 @@ static int g_session_known = 0;
 
 /* agent 自身身份（§9「status 回带 agent 自身文件 sha 和构建时间，供 stale 判定」）：
    进程活着期间 dll 不会变，所以只算一次 —— 每帧读一遍文件是拿 IPC 请求去换 I/O。 */
-static char g_agent_sha[AGENT_PROFILE_ID_MAX];
+static char g_agent_sha[IPC_SHA_MAX];
 static unsigned long long g_agent_build_time = 0;
 static unsigned long long g_game_start_time = 0;
 static int g_identity_ready = 0;
@@ -301,11 +308,11 @@ static void capture_agent_identity(void) {
     unsigned char* bytes = NULL;
     long long size = 0;
     if (read_agent_file(&bytes, &size)) {
-        char hex[AGENT_PROFILE_ID_MAX];
+        char hex[IPC_SHA_MAX];
         hex[0] = '\0';
         forward_sha256_hex(bytes, size, hex); /* 失败时不动 hex */
         HeapFree(GetProcessHeap(), 0, bytes);
-        if (strlen(hex) == AGENT_PROFILE_ID_MAX - 1) memcpy(g_agent_sha, hex, sizeof hex);
+        if (strlen(hex) == IPC_SHA_MAX - 1) memcpy(g_agent_sha, hex, sizeof hex);
     }
 }
 
@@ -392,79 +399,70 @@ static void json_uint(json_buf* out, unsigned long long value) {
     json_raw(out, text + used);
 }
 
-/* `rva` 按画像文件里的拼写发（"0x" + 小写十六进制、不留前导零）：Python 侧能直接拿字符串
-和文件里的字段比，不必知道 agent 内部存的是什么类型。 */
-static void json_hex_string(json_buf* out, uint64_t value) {
-    static const char kDigits[] = "0123456789abcdef";
-    char text[19]; /* "0x" + 16 位 + NUL */
-    size_t used = sizeof text - 1;
-    text[used] = '\0';
-    do {
-        text[--used] = kDigits[value & 0xfu];
-        value >>= 4;
-    } while (value != 0);
-    text[--used] = 'x';
-    text[--used] = '0';
-    json_raw(out, "\"");
-    json_raw(out, text + used);
-    json_raw(out, "\"");
-}
-
-/* `prologue_hex` 同 `json_hex_string`，只是源是字节。目标里存的长度已由 profile 校验过 ≤
-AGENT_PROFILE_PROLOGUE_MAX，这里再夹一道，免得定长缓冲被上游改动打穿。 */
-static void json_hex_bytes(json_buf* out, const unsigned char* bytes, size_t count) {
-    static const char kDigits[] = "0123456789abcdef";
-    char text[2 * AGENT_PROFILE_PROLOGUE_MAX + 1];
-    size_t used = 0;
-    for (size_t i = 0; i < count && used + 2 < sizeof text; ++i) {
-        text[used++] = kDigits[bytes[i] >> 4];
-        text[used++] = kDigits[bytes[i] & 0x0fu];
+/* 点表的静态身份里 status 要发的一部分：module 枚举 → 协议里的拼写。 */
+static const char* module_name(uint8_t module) {
+    switch (module) {
+    case TC_MOD_EXE: return "exe";
+    case TC_MOD_GAME_ENGINE: return "game_engine";
+    case TC_MOD_COMPILE: return "compile";
+    default: return "unknown"; /* 枚举之外的值：生成器写错才会出现，报出来比藏起来好 */
     }
-    text[used] = '\0';
-    json_raw(out, "\"");
-    json_raw(out, text);
-    json_raw(out, "\"");
 }
 
-/* target 是否可用：call-only target（sim_do）没装 hook 也算 ok；其余必须真的装上。 */
-static int target_available(const agent_target* target) {
-    return target->call_allowed || agent_hooks_installed(target->name);
-}
-
-static const agent_target* find_target(const agent_profile* profile, const char* name) {
-    if (profile == NULL || name == NULL) return NULL;
-    for (size_t i = 0; i < profile->target_count; ++i) {
-        if (strcmp(profile->targets[i].name, name) == 0) return &profile->targets[i];
+/* 0 = 点表里有这个点但没产品注册（帧点也走这一条：它由设施自己接，不是产品登记）。 */
+static const char* cap_name(uint8_t cap) {
+    switch (cap) {
+    case TC_OBSERVE: return "observe";
+    case TC_REPLACE: return "replace";
+    case TC_CALL: return "call";
+    default: return "none";
     }
-    return NULL;
 }
 
-/* agent 认识的名字（spec §6.1 的第一批候选 + §6.3 的 pump），顺序即 status 里的顺序。
-   为什么 agent 自己存一份：status 要报逐 target 的 `unsupported`（画像里没有这个名字），而画像
-   只能告诉你「有哪几条」—— 没一份独立名字表就说不出「本该有、这次没有」；这与「有但装不上」的
-   `unavailable` 是两种处置（§9），不能合成一种。 */
-static const char* const kKnownTargets[] = {
-    "parse_state", "preorder", "jit", "pump", "sim_do", "send_command", "load_schematic",
-};
-
-#define IPC_KNOWN_TARGETS (sizeof kKnownTargets / sizeof kKnownTargets[0])
-
-static int known_target(const char* name) {
-    for (size_t i = 0; i < IPC_KNOWN_TARGETS; ++i) {
-        if (strcmp(kKnownTargets[i], name) == 0) return 1;
+/* 谁接这个点（points.h 的 tc_point_kind）。与 cap 分开报：帧点的 cap 恒为 none，
+   只看 cap 分不清「设施自己的点」和「产品没登记的点」。 */
+static const char* kind_name(uint8_t kind) {
+    switch (kind) {
+    case TC_POINT_FRAME: return "frame";
+    case TC_POINT_USER: return "user";
+    default: return "unknown"; /* 枚举之外的值：生成器写错才会出现 */
     }
-    return 0;
 }
 
-/* 进程 state（§9）：`unsupported` 只表示画像未知、一个 hook 都没装；`partial` 是画像有但逐
-   target 有装不上的。`absent` 由客户端产出（目标进程不在 / 没留下 agent.pipe），agent 不报。 */
-static const char* process_state(void) {
-    const agent_profile* profile = agent_profile_current();
-    if (profile == NULL) return "unsupported";
-    for (size_t i = 0; i < profile->target_count; ++i) {
-        if (!target_available(&profile->targets[i])) return "partial";
+/* 别名 → 点表下标。facility.h 只按 index 报快照，没有按名字查的接口；点表是编译期常量
+   （静态表封顶 64 条），逐条比别名比再加一份映射表便宜，也少一处会过期的副本。
+   不存在回 -1 —— `call` 与运行期开关都靠它把「表外的名字」拦在设施之前。 */
+static int point_index_of(const char* alias) {
+    unsigned count = tc_point_count();
+    for (unsigned i = 0; i < count; ++i) {
+        tc_point_status point;
+        if (tc_point_status_at(i, &point) != 0) return -1;
+        if (point.alias != NULL && strcmp(point.alias, alias) == 0) return (int)i;
     }
-    return "loaded";
+    return -1;
+}
+
+/* 整张点表的状态（§9 的三层里 agent 能看见的那部分）：
+ *   absent  — 点表还是零值快照：tc_facility_start 没跑过。agent 先起设施、再起管道，所以正常
+ *             看不见它；真看见就是「这个进程里的设施没起来」，逐点没有可报的状态。
+ *   partial — 有点登记了 observe/replace 却没装上（序言不符 / 模块没加载）：handler 不会被调，
+ *             而它看着像在工作。call 点按定义不装 detour，不算没装上。
+ *   loaded  — 其余：装上的装上了，没注册的本来就不需要装。
+ */
+static const char* points_state(void) {
+    int touched = 0;
+    int partial = 0;
+    unsigned count = tc_point_count();
+    for (unsigned i = 0; i < count; ++i) {
+        tc_point_status point;
+        if (tc_point_status_at(i, &point) != 0) break;
+        /* 零值快照的判据：三项全是零。enabled 也算 —— 点表里可能一个点都没登记上（模块不在），
+           那时只有这一位能分辨「解析过」与「没解析过」。 */
+        if (point.enabled || point.installed || point.cap != 0) touched = 1;
+        if ((point.cap == TC_OBSERVE || point.cap == TC_REPLACE) && !point.installed) partial = 1;
+    }
+    if (!touched) return "absent";
+    return partial ? "partial" : "loaded";
 }
 
 /* agent 自身文件 sha 与构建时间（§9）：status 与 hello 都带（hello 的字段顺序见 §7）。
@@ -477,105 +475,77 @@ static void json_agent_identity(json_buf* out) {
     json_uint(out, g_agent_build_time);
 }
 
-/* 逐 target 的一条：画像给的全字段（客户端要拿 rva/prologue 与磁盘上的画像交叉核对）。 */
-static void json_target(json_buf* out, const agent_target* target) {
-    json_raw(out, "{\"name\":");
-    json_string(out, target->name);
-    json_raw(out, ",\"coff_name\":");
-    json_string(out, target->coff_name);
-    json_raw(out, ",\"rva\":");
-    json_hex_string(out, target->rva);
-    json_raw(out, ",\"prologue_len\":");
-    json_uint(out, (unsigned long long)target->prologue_len);
-    json_raw(out, ",\"prologue_hex\":");
-    json_hex_bytes(out, target->prologue, target->prologue_len);
-    json_raw(out, ",\"hookable\":");
-    json_raw(out, target->hookable ? "true" : "false");
-    json_raw(out, ",\"call_allowed\":");
-    json_raw(out, target->call_allowed ? "true" : "false");
+/* 逐点的一条：别名/模块/rva 来自静态点表（设施快照里没有 rva），装上没有/启用位/命中数来自
+   设施的状态表（`tc_point_status_at` 的口径：hits 是 handler 真被执行过的次数）。 */
+static void json_point(json_buf* out, const tc_point_status* point, uint32_t rva) {
+    json_raw(out, "{\"alias\":");
+    json_string(out, point->alias);
+    json_raw(out, ",\"module\":");
+    json_string(out, module_name(point->module));
+    json_raw(out, ",\"kind\":");
+    json_string(out, kind_name(point->kind));
+    json_raw(out, ",\"cap\":");
+    json_string(out, cap_name(point->cap));
     json_raw(out, ",\"installed\":");
-    json_raw(out, agent_hooks_installed(target->name) ? "true" : "false");
-    json_raw(out, ",\"count\":");
-    json_uint(out, agent_hooks_count(target->name));
-    json_raw(out, ",\"state\":");
-    json_string(out, target_available(target) ? "ok" : "unavailable");
+    json_raw(out, point->installed ? "true" : "false");
+    json_raw(out, ",\"enabled\":");
+    json_raw(out, point->enabled ? "true" : "false");
+    json_raw(out, ",\"hits\":");
+    json_uint(out, point->hits);
+    json_raw(out, ",\"rva\":");
+    json_uint(out, rva);
     json_raw(out, "}");
 }
 
-/* status：进程 state + 画像 id + target 表（spec §9）。 */
+/* status：进程 state + 点表 + capture 水位 + pump（§9）。
+ *
+ * 点表就是名单：agent 不再有一份「本该有哪几条」的独立名单，所以报的是「点表里每一条现在什么
+ * 状态」，而不是「画像有、这次缺了哪条」。缺一条只能在生成点表时发现。 */
 static void build_status_body(char* out, size_t cap) {
     if (cap == 0) return;
     out[0] = '\0';
 
     json_buf body = {out, cap, 0, 0};
-    const agent_profile* profile = agent_profile_current();
 
     json_raw(&body, "{\"ok\":true,\"pid\":");
     json_uint(&body, (unsigned long long)GetCurrentProcessId());
-    json_agent_identity(&body);
     json_raw(&body, ",\"state\":");
-    json_string(&body, process_state());
-    json_raw(&body, ",\"profile_id\":");
-    if (profile == NULL) {
-        /* 画像未知：逐 target 一律 unsupported，报 N 条同样的状态没有信息量 —— 顶层 state 已经说了
-           这件事，`absent`/`unsupported` 的分派在客户端那边（§9）。 */
-        json_raw(&body, "null,\"targets\":[],\"hooks\":[],\"profile_error\":");
-        json_string(&body, agent_profile_reason(agent_profile_state()));
-    } else {
-        json_string(&body, profile->profile_id);
-        json_raw(&body, ",\"targets\":[");
-        int first = 1;
-        for (size_t i = 0; i < IPC_KNOWN_TARGETS; ++i) {
-            const agent_target* target = find_target(profile, kKnownTargets[i]);
-            if (!first) json_raw(&body, ",");
-            first = 0;
-            if (target != NULL) {
-                json_target(&body, target);
-            } else {
-                /* 名字在表内（agent 认识），这个画像里没有 —— 这是 unsupported，不是 unavailable。 */
-                json_raw(&body, "{\"name\":");
-                json_string(&body, kKnownTargets[i]);
-                json_raw(&body, ",\"state\":\"unsupported\"}");
-            }
-        }
-        /* 画像里有、名字表里没有的也照报：将来加 target 只改画像时，不能因为它不在这份表里就
-           从 status 里悄掉。 */
-        for (size_t i = 0; i < profile->target_count; ++i) {
-            if (known_target(profile->targets[i].name)) continue;
-            if (!first) json_raw(&body, ",");
-            first = 0;
-            json_target(&body, &profile->targets[i]);
-        }
-        json_raw(&body, "],\"hooks\":[");
-        const char* names[8];
-        size_t hook_count = agent_hooks_names(names, 8);
-        for (size_t i = 0; i < hook_count; ++i) {
-            if (i != 0) json_raw(&body, ",");
-            json_string(&body, names[i]);
-        }
-        json_raw(&body, "],\"hooks_enabled\":");
-        json_raw(&body, agent_hooks_enabled() ? "true" : "false");
-        json_raw(&body, ",\"hooks_active\":");
-        json_raw(&body, agent_hooks_enabled() ? "true" : "false");
-        uint64_t first_seq = 0, last = 0, dropped = 0, truncated = 0;
-        agent_capture_stats(&first_seq, &last, &dropped, &truncated);
-        json_raw(&body, ",\"capture\":{\"first_seq\":");
-        json_uint(&body, first_seq);
-        json_raw(&body, ",\"last_seq\":");
-        json_uint(&body, last);
-        json_raw(&body, ",\"dropped\":");
-        json_uint(&body, dropped);
-        json_raw(&body, ",\"truncated\":");
-        json_uint(&body, truncated);
-        json_raw(&body, "}");
+    json_string(&body, points_state());
+    json_raw(&body, ",\"protocol_version\":");
+    json_uint(&body, IPC_VERSION);
+    json_agent_identity(&body);
+    /* 点表生成时记下的 game_build_id：调用方拿它与盘上那份点表对一下，就知道这条 status 的
+       rva 是不是同一份构建里的地址。 */
+    json_raw(&body, ",\"build_id\":");
+    json_uint(&body, k_points_build_id);
+    json_raw(&body, ",\"points\":[");
+    int first = 1;
+    unsigned count = tc_point_count();
+    for (unsigned i = 0; i < count; ++i) {
+        tc_point_status point;
+        if (tc_point_status_at(i, &point) != 0) break;
+        if (!first) json_raw(&body, ",");
+        first = 0;
+        json_point(&body, &point, k_points[i].rva);
     }
-    /* pump 停摆（§6.3 / §9 的 `pump_stalled`）：两处都要报 —— 调用方据它区分「pump 没装」与
-       「pump 装了但不走」，不必自己拿 ticks 算阈值（阈值只在 pump.c 一处定义）。 */
-    json_raw(&body, ",\"pump_ticks\":");
-    json_uint(&body, agent_pump_ticks());
-    json_raw(&body, ",\"pump_stalled\":");
-    json_raw(&body, agent_pump_stalled() ? "true" : "false");
+    json_raw(&body, "],\"capture\":{\"first_seq\":");
+    uint64_t first_seq = 0, last = 0, dropped = 0, truncated = 0;
+    agent_capture_stats(&first_seq, &last, &dropped, &truncated);
+    json_uint(&body, first_seq);
+    json_raw(&body, ",\"last_seq\":");
+    json_uint(&body, last);
+    json_raw(&body, ",\"dropped\":");
+    json_uint(&body, dropped);
+    json_raw(&body, ",\"truncated\":");
+    json_uint(&body, truncated);
     json_raw(&body, "}");
+    /* pump 停摆（§6.3 / §9）：ticks 与 stalled 都要报 —— 调用方据它区分「pump 没装」与
+       「pump 装了但不走」，不必自己拿 ticks 算阈值（阈值只在 pump.c 一处定义）。 */
+    json_raw(&body, ",\"pump\":{\"ticks\":");
+    json_uint(&body, agent_pump_ticks());
+    json_raw(&body, ",\"stalled\":");
+    json_raw(&body, agent_pump_stalled() ? "true" : "false");
+    json_raw(&body, "}}");
 
     if (body.overflow) {
         static const char kFallback[] = "{\"ok\":false,\"error\":\"status_overflow\"}";
@@ -590,7 +560,6 @@ static void build_hello_body(char* out, size_t cap) {
     if (cap == 0) return;
     out[0] = '\0';
     json_buf body = {out, cap, 0, 0};
-    const agent_profile* profile = agent_profile_current();
 
     json_raw(&body, "{\"ok\":true,\"protocol_version\":");
     json_uint(&body, IPC_VERSION);
@@ -601,11 +570,8 @@ static void build_hello_body(char* out, size_t cap) {
     json_uint(&body, (unsigned long long)GetCurrentProcessId());
     json_raw(&body, ",\"game_start_time\":");
     json_uint(&body, g_game_start_time);
-    json_raw(&body, ",\"profile_id\":");
-    if (profile != NULL) json_string(&body, profile->profile_id);
-    else json_raw(&body, "null");
     json_raw(&body, ",\"state\":");
-    json_string(&body, process_state());
+    json_string(&body, points_state());
     json_raw(&body, "}");
 
     if (body.overflow) {
@@ -716,27 +682,6 @@ static int find_json_args(const char* json, long long* first, long long* second)
     return 1;
 }
 
-/* 错误 + 名字一条：名字来自请求或画像，**必须转义** —— 一个没转义的引号就足以把整个响应帧
-   拆坏，而调用方会把那当成 transport 故障。 */
-static void write_target_error(char* out, size_t cap, const char* error, const char* target) {
-    json_buf body = {out, cap, 0, 0};
-    json_raw(&body, "{\"ok\":false,\"error\":");
-    json_string(&body, error);
-    json_raw(&body, ",\"target\":");
-    json_string(&body, target);
-    json_raw(&body, "}");
-    /* 转义后仍装不下：宁可丢掉名字，不能丢掉错误码。 */
-    if (body.overflow) snprintf(out, cap, "{\"ok\":false,\"error\":\"%s\"}", error);
-}
-
-/* call 只认名字 + 已落地的调用桩（§6.5）：画像的 `call_allowed` 是门，桩是能力，两者都要过。
-   现在只有 sim_do 有桩 —— 画像把 `call_allowed` 标在别的名字上时也不能调：拿 sim_do 的语义
-   去调另一个函数比报错危险得多。 */
-static int call_target_allowed(const char* name) {
-    const agent_target* target = find_target(agent_profile_current(), name);
-    return target != NULL && target->call_allowed && strcmp(name, "sim_do") == 0;
-}
-
 /* 一次连接内的请求循环。未知 op 回错误 JSON，不崩。 */
 static int serve_one(HANDLE pipe) {
     /* status 的 body 只在这条线程上用（16 KiB），不占全局也不每次堆分配。 */
@@ -774,7 +719,7 @@ static int serve_one(HANDLE pipe) {
         char small[256];
         const char* body = small;
         if (op == IPC_OP_CALL) {
-            char target[AGENT_PROFILE_NAME_MAX];
+            char target[IPC_NAME_MAX];
             long long command = 0;
             long long cycle = 0;
             int have_target = find_json_string((char*)payload, "target", target,
@@ -792,7 +737,7 @@ static int serve_one(HANDLE pipe) {
                 snprintf(small, sizeof small,
                          "{\"ok\":false,\"phase\":\"failed\","
                          "\"error\":\"bad_args\"}");
-            } else if (!have_target || !call_target_allowed(target)) {
+            } else if (!have_target || point_index_of(target) < 0) {
                 snprintf(small, sizeof small,
                          "{\"ok\":false,\"phase\":\"failed\","
                          "\"error\":\"unsupported_target\"}");
@@ -800,37 +745,39 @@ static int serve_one(HANDLE pipe) {
                 snprintf(small, sizeof small,
                          "{\"ok\":false,\"phase\":\"failed\","
                          "\"error\":\"bad_args\"}");
+            } else if (strstr((char*)payload, "\"async\":true") != NULL) {
+                /* 异步调用通道随 call.c 重写被移除（现在是单飞同步调用，没有可 poll 的对象），
+                   需要时再设计。op 码与响应字段都留着，只把结果降级成「不支持」—— 客户端
+                   因此分得清「这一版没有异步」与「不认识的 op」。 */
+                snprintf(small, sizeof small,
+                         "{\"ok\":false,\"phase\":\"failed\",\"call_id\":%u,"
+                         "\"error\":\"unimplemented_async_call\"}", request_id);
             } else {
-                int async = strstr((char*)payload, "\"async\":true") != NULL;
-                if (async) {
-                    int rc = agent_call_submit((unsigned char)command, cycle, request_id);
-                    const char* error = NULL;
-                    if (rc == AGENT_CALL_NO_PUMP) error = "pump_missing";
-                    else if (rc == AGENT_CALL_BUSY) error = "busy";
-                    else if (rc == AGENT_CALL_PUMP_STALLED) error = "pump_stalled";
-                    snprintf(small, sizeof small,
-                             "{\"ok\":%s,\"phase\":\"%s\",\"call_id\":%u,"
-                             "\"target\":\"sim_do\",\"command\":%lld,"
-                             "\"cycle\":%lld%s%s%s}",
-                             error ? "false" : "true", error ? "failed" : "not_started",
-                             request_id, command, cycle,
-                             error ? ",\"error\":\"" : "", error ? error : "",
-                             error ? "\"" : "");
-                } else {
-                    int rc = agent_call_sim_do((unsigned char)command, cycle);
-                    const char* error = NULL;
-                    if (rc == AGENT_CALL_NO_PUMP) error = "pump_missing";
-                    else if (rc == AGENT_CALL_BUSY) error = "busy";
-                    else if (rc == AGENT_CALL_TIMEOUT) error = "timeout";
-                    else if (rc == AGENT_CALL_PUMP_STALLED) error = "pump_stalled";
-                    int ok = rc == AGENT_CALL_OK;
-                    snprintf(small, sizeof small,
-                             "{\"ok\":%s,\"phase\":\"%s\",\"target\":\"sim_do\","
-                             "\"command\":%lld,\"cycle\":%lld%s%s%s}",
-                             ok ? "true" : "false", ok ? "done" : "failed",
-                             command, cycle, error ? ",\"error\":\"" : "",
-                             error ? error : "", error ? "\"" : "");
-                }
+                /* 请求里的名字就是点表别名（不再有画像口径的映射层）。实参按点的签名逐槽给：
+                   model 槽按原口径传 NULL，请求只带 (command, cycle)。真正的执行在主线程
+                   （agent_call_submit 投给 pump），这里只等结果。返回值暂不进响应：那是一个
+                   协议字段，本轮不动响应形状。 */
+                uint64_t args[3] = { 0u, (uint64_t)command, (uint64_t)cycle };
+                agent_call_err rc = agent_call_submit(target, args, 3u, 0u, NULL);
+                const char* error = NULL;
+                if (rc == AGENT_CALL_BAD_ALIAS) error = "bad_alias";
+                else if (rc == AGENT_CALL_NOT_CALLABLE) error = "not_callable";
+                else if (rc == AGENT_CALL_PUMP_MISSING) error = "pump_missing";
+                else if (rc == AGENT_CALL_PUMP_STALLED) error = "pump_stalled";
+                else if (rc == AGENT_CALL_BUSY) error = "busy";
+                else if (rc == AGENT_CALL_TIMEOUT) error = "timeout";
+                /* 名字来自请求，必须转义：一个没转义的引号就能把整个响应帧拆坏，而调用方
+                   会把那当成 transport 故障。 */
+                char target_json[IPC_NAME_MAX * 6 + 2];
+                json_buf target_body = {target_json, sizeof target_json, 0, 0};
+                json_string(&target_body, target);
+                int ok = rc == AGENT_CALL_OK;
+                snprintf(small, sizeof small,
+                         "{\"ok\":%s,\"phase\":\"%s\",\"target\":%s,"
+                         "\"command\":%lld,\"cycle\":%lld%s%s%s}",
+                         ok ? "true" : "false", ok ? "done" : "failed", target_json,
+                         command, cycle, error ? ",\"error\":\"" : "",
+                         error ? error : "", error ? "\"" : "");
             }
         } else if (op == IPC_OP_CALL_POLL || op == IPC_OP_CALL_CANCEL) {
             long long id = 0;
@@ -839,32 +786,12 @@ static int serve_one(HANDLE pipe) {
                 snprintf(small, sizeof small,
                          "{\"ok\":false,\"phase\":\"failed\","
                          "\"error\":\"bad_args\"}");
-            } else if (op == IPC_OP_CALL_CANCEL) {
-                int canceled = agent_call_cancel((uint32_t)id);
-                snprintf(small, sizeof small,
-                         "{\"ok\":%s,\"call_id\":%lld,\"phase\":\"%s\"%s}",
-                         canceled ? "true" : "false", id,
-                         canceled ? "canceled" : "executing",
-                         canceled ? "" : ",\"error\":\"cannot_cancel\"");
             } else {
-                const char* phase = "failed";
-                int rc = AGENT_CALL_OK;
-                if (!agent_call_poll((uint32_t)id, &phase, &rc)) {
-                    snprintf(small, sizeof small,
-                             "{\"ok\":false,\"call_id\":%lld,\"phase\":\"failed\","
-                             "\"error\":\"unknown_call\"}", id);
-                } else {
-                    const char* error = NULL;
-                    if (rc == AGENT_CALL_NO_PUMP) error = "pump_missing";
-                    else if (rc == AGENT_CALL_BUSY) error = "busy";
-                    else if (rc == AGENT_CALL_TIMEOUT) error = "timeout";
-                    else if (rc == AGENT_CALL_PUMP_STALLED) error = "pump_stalled";
-                    if (strcmp(phase, "failed") != 0) error = NULL;
-                    snprintf(small, sizeof small,
-                             "{\"ok\":true,\"call_id\":%lld,\"phase\":\"%s\"%s%s%s}",
-                             id, phase, error ? ",\"error\":\"" : "",
-                             error ? error : "", error ? "\"" : "");
-                }
+                /* 异步槽 API（submit/poll/cancel）随 call.c 重写被移除：现在是单飞同步调用，
+                   没有可 poll 的对象。op 码与响应字段留着，只把结果降级成「不支持」。 */
+                snprintf(small, sizeof small,
+                         "{\"ok\":false,\"call_id\":%lld,\"phase\":\"failed\","
+                         "\"error\":\"unimplemented_async_call\"}", id);
             }
         } else if (op == IPC_OP_HELLO) {
             build_hello_body(status, sizeof status);
@@ -875,34 +802,33 @@ static int serve_one(HANDLE pipe) {
         } else if (op == IPC_OP_STATUS) {
             build_status_body(status, sizeof status);
             body = status;
-        } else if (op == IPC_OP_HOOK_INSTALL) {
-            /* 可选的 `target`：给了就按白名单校验，没给就是「全部 re-arm」。
-               名字必须能在画像里找到 —— 画像里没有这个名字就是 `unsupported_target`
-               （与 `unavailable` 不同：后者是表里有、这次装不上，§9）。 */
-            char target[AGENT_PROFILE_NAME_MAX];
-            int named = find_json_string((char*)payload, "target", target, sizeof target);
-            int malformed = !named && find_key((char*)payload, "target") != NULL;
-            const agent_target* wanted =
-                named ? find_target(agent_profile_current(), target) : NULL;
-            if (malformed || find_key((char*)payload, "args") != NULL) {
-                /* hook.install 的签名只有一个可选名字：带 args，或者名字不是字符串，都是形状不符。 */
+        } else if (op == IPC_OP_POINTS_ENABLE || op == IPC_OP_POINTS_DISABLE) {
+            /* 运行期开关是 per-point 的：请求只带一个 `alias`，没有「全部 re-arm」——
+               点表口径下那等于「把所有点各自调一遍」，让调用方说清楚要动哪个。 */
+            int enabled = op == IPC_OP_POINTS_ENABLE;
+            char alias[IPC_NAME_MAX];
+            if (!find_json_string((char*)payload, "alias", alias, sizeof alias)) {
+                /* 没给、不是字符串、或者太长：都是请求形状不符，不是「表外的名字」。 */
                 snprintf(small, sizeof small, "{\"ok\":false,\"error\":\"bad_args\"}");
-            } else if (named && wanted == NULL) {
-                snprintf(small, sizeof small,
-                         "{\"ok\":false,\"error\":\"unsupported_target\"}");
-            } else if (named && (!wanted->hookable || !agent_hooks_installed(wanted->name))) {
-                write_target_error(small, sizeof small, "hook_unavailable", wanted->name);
             } else {
-                /* v1 的 enable 是全局 re-arm（disable 同理），per-target 未落地：`target` 在这里只
-                   做白名单校验，实际结果看 status 的逐 target `state`；名字不回显 —— 调用方刚发过。 */
-                agent_hooks_enable();
-                snprintf(small, sizeof small, "{\"ok\":true,\"enabled\":true}");
+                int rc = tc_point_set_enabled(alias, enabled);
+                if (rc == (int)TC_ATTACH_LIVE) {
+                    /* 名字不回显 —— 调用方刚发过；实际生效与否看 status 里那个点的 enabled。 */
+                    snprintf(small, sizeof small, "{\"ok\":true,\"%s\":true}",
+                             enabled ? "enabled" : "disabled");
+                } else if (rc == (int)TC_ATTACH_UNKNOWN) {
+                    snprintf(small, sizeof small,
+                             "{\"ok\":false,\"error\":\"unknown_alias\"}");
+                } else {
+                    /* 0 = 设施还没解析点表：写进去的位会被启动时的清表冲掉，不能假装成功。 */
+                    snprintf(small, sizeof small,
+                             "{\"ok\":false,\"error\":\"facility_not_started\"}");
+                }
             }
-        } else if (op == IPC_OP_HOOK_DISABLE) {
-            agent_hooks_disable();
-            snprintf(small, sizeof small, "{\"ok\":true,\"disabled\":true}");
         } else if (op == IPC_OP_AGENT_STOP) {
-            agent_hooks_disable();
+            /* 停观测、不停服务：点全停用（之后还能 points.enable 再开），capture 落盘，
+               IPC 本身留着 —— 否则回完这一帧调用方就再问不到 status 了。 */
+            tc_facility_disable_all();
             agent_capture_flush();
             snprintf(small, sizeof small, "{\"ok\":true,\"stopped\":true}");
         } else if (op == IPC_OP_CAPTURE_READ) {

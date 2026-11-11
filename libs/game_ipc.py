@@ -31,7 +31,7 @@ from dataclasses import dataclass
 
 from libs import paths
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2   # 与 native/agent/ipc.h 的 IPC_VERSION 同值：改一处必须改另一处
 MAX_FRAME = 64 * 1024
 MAX_REQUEST_ID = 0xFFFFFFFF
 DEFAULT_TIMEOUT = 30.0
@@ -45,8 +45,8 @@ OPS = {
     "hello": 1,
     "ping": 2,
     "status": 3,
-    "hook.install": 4,
-    "hook.disable": 5,
+    "points.enable": 4,
+    "points.disable": 5,
     "capture.read": 6,
     "call": 7,
     "call.poll": 8,

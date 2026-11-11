@@ -40,9 +40,8 @@ add_subdirectory(hook)
 # ---------------------------------------------------------------- tc_agent.dll
 # 游戏进程内的 agent 壳（spec §5.3/§6）：DllMain 只保存 HINSTANCE / 关线程通知 / 清全局，
 # 真正的初始化由导出的 `agent_start` 触发。
-# `profile.c` 是「读画像 + 解析 target 表」，跟 agent 壳放一起、不单独出静态库：现在只有它一个
-# 消费者，将来要离线测解析就得拆成 target，那时再拆。
-add_library(tc_agent SHARED agent/agent.c agent/ipc.c agent/profile.c agent/hooks.c agent/capture.c agent/pump.c agent/call.c)
+add_library(tc_agent SHARED agent/agent.c agent/ipc.c agent/capture.c agent/pump.c agent/call.c
+  agent/dispatch.c agent/points_gen.c agent/thunks_gen.c agent/facility.c)
 # 产物名是 tc_agent.dll（不是 libtc_agent.dll）：loader 与部署脚本按这个名字找它。
 set_target_properties(tc_agent PROPERTIES
   PREFIX ""
@@ -68,3 +67,17 @@ target_link_libraries(tc_hook_test PRIVATE native_hook)
 # ---------------------------------------------------------------- ring 机制离线判据
 add_executable(tc_ring_test EXCLUDE_FROM_ALL tests/ring_test.c)
 target_link_libraries(tc_ring_test PRIVATE native_hook)
+
+# ---------------------------------------------------------------- 产品 dll 最小验证（facility_probe）
+# 一张点表 + dispatch + facility 能不能真在进程里装上一个 hook：探针走产品的路（tc_facility_start
+# + tc_attach），但导出名与签名跟 tc_agent.dll 一样，于是 loader 零改动就能驱动它
+# （见 tests/facility_probe.c 头部）。它重编 agent/ 下的设施源码而不是链 tc_agent.dll：两者要各持
+# 一份设施静态状态，链 dll 只会拿到导出符号、拿不到 tc_facility_start。
+# 进 ALL：探针本身就是判据产物，`cmake --build native/build` 之后要能直接拿它去真机跑。
+add_library(probe_product SHARED tests/facility_probe.c
+  agent/facility.c agent/dispatch.c agent/capture.c agent/points_gen.c agent/thunks_gen.c agent/pump.c)
+set_target_properties(probe_product PROPERTIES
+  PREFIX ""
+  OUTPUT_NAME "probe_product")
+target_include_directories(probe_product PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent")
+target_link_libraries(probe_product PRIVATE native_forward native_hook)

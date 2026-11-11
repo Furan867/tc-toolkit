@@ -40,16 +40,20 @@ ABI 形状。
 验证：`objdump -d` 各点序言段；`sim.gen_source` 的 `0x140251e10-0x140251e44` 只有 push + `sub $0x788` + 存 xmm6/8/10/12。
 最后验证：2026-11-10
 
-## 待验证：游戏读 `al` 还是 `eax`
+## `igInvisibleButton` 的调用点全部读 `al`
 
-`igInvisibleButton` 返回 Nim 的 `bool`（C 后端 = `unsigned char`）。按 gcc 惯例，调用方
-`if (f())` 生成 `testb %al,%al`，不会读 `eax`。所以「脏高位让 false 变 true、导致按钮一直
-被点」目前只是**假设，没有反汇编证据**（有一个 bug 曾往这个方向归因，后来判定因果链断裂）。
+`game_engine!igInvisibleButton`（RVA `0x21800`）是 24 字节的转发壳，实体在 `0x1800fd060`。
+`game_engine.dll` 内部没有调用点；全部 **76 个调用点在 `Turing Complete.exe`** 里，经 IAT 跳板
+`0x140498a18` 进来，**全部读 `al`**（`test %al,%al`，有一处 `mov %al,0x70(%rsp)`），
+没有一个读 `eax`。
 
-判据：`objdump -d game_engine.dll` 里找 RVA `0x21800` 的调用点，看 `call` 之后第一条指令
-用 `%al` 还是 `%eax`。读 `al` → 该假设不成立。
+所以「thunk 返回脏高位会让 bool 判断出错」这个假设**不成立** —— 游戏的消费方式只看 al。
+thunk 仍然按 `ret_width` 掩码，理由改成无偿硬化（让「整 64 位干净」成为语言保证），
+不再声称它修了某个真机 bug。
 
-最后验证：（未做）
+验证：`objdump -d` 扫 `Turing Complete.exe` 里所有 `call 0x140498a18`，逐条看 call 之后的指令；
+同时确认 `game_engine.dll` 内零调用点。
+最后验证：2026-11-11
 
 ## 相关
 

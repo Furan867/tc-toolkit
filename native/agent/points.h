@@ -51,9 +51,21 @@ typedef struct {
     void*          thunk;
 } tc_point;
 
+/* 构建身份：进程内能算、生成时能读，比 Steam buildid 可靠。
+ *
+ * 三个字段都取自 PE 头 —— 生成器读游戏 exe 文件，设施读同一份 exe 在进程里已映射的头，
+ * 比的是同一件事。Steam 的 buildid 只在 appmanifest 里，进程内没有来源，拿它校验等于
+ * 永远通过（`probed` 恒 0），所以它降级成信息展示。 */
+typedef struct {
+    uint32_t image_size; /* OptionalHeader.SizeOfImage */
+    uint32_t timestamp;  /* COFF.TimeDateStamp */
+    uint32_t checksum;   /* OptionalHeader.CheckSum */
+} tc_pe_id;
+
 extern const tc_point  k_points[];
 extern const unsigned  k_points_count;
-extern const uint32_t  k_points_build_id; /* 生成时的 game_build_id */
+extern const uint32_t  k_points_build_id; /* 生成时的 game_build_id（Steam），仅信息展示 */
+extern const tc_pe_id  k_points_pe_id;    /* 生成时的 exe 构建身份：校验用这个 */
 extern const char      k_points_stamp[];  /* 生成时间与工具版本，排查用 */
 
 #endif /* TC_POINTS_H */

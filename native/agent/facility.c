@@ -81,10 +81,41 @@ static HMODULE module_base(uint8_t module) {
     }
 }
 
-/* 点表生成时记的 game_build_id 是 Steam 的 buildid，进程内没有它的来源：appmanifest 在游戏
- * 目录的盘上、不在进程里，cfg 也不带这个字段。所以这里只能报 0（「拿不到」），调用方据此跳过
- * 全局校验 —— 真正的构建身份由逐点的序言比对兜住（对不上就那个点不装，spec §10）。 */
-static uint32_t probe_game_build_id(void) { return 0u; }
+/* 当前进程里游戏 exe 的构建身份：从已映射的 PE 头读，与生成器读 exe 文件得到的是同一张头。
+ *
+ * 读不到（模块没加载 / 头不像 PE / 不是 PE32+）就返回错误，**不回退成「跳过校验」**：旧的
+ * Steam buildid 校验正是回退成跳过，于是永远通过（那个值只在 appmanifest 里，进程内没有
+ * 来源）。拿不到「我们是哪份构建」就不装点。 */
+static int read_exe_pe_id(tc_pe_id* out) {
+    HMODULE base = module_base(TC_MOD_EXE);
+    if (base == NULL) return -1;
+    const unsigned char* image = (const unsigned char*)base;
+
+    /* e_lfanew 在 DOS 头 0x3C；PE 签名之后是 20 字节 COFF，紧跟 optional 头。
+       SizeOfImage/CheckSum 的偏移按 PE32+ 写死，所以 magic 先校验，不对就不按经验往下读。 */
+    uint32_t e_lfanew;
+    memcpy(&e_lfanew, image + 0x3C, sizeof e_lfanew);
+    const unsigned char* pe = image + e_lfanew;
+    if (memcmp(pe, "PE\0\0", 4) != 0) return -1;
+    const unsigned char* coff = pe + 4;
+    const unsigned char* opt = coff + 20;
+
+    uint16_t magic;
+    memcpy(&magic, opt, sizeof magic);
+    if (magic != 0x20bu) return -1;
+
+    memcpy(&out->timestamp, coff + 4, sizeof out->timestamp);
+    memcpy(&out->image_size, opt + 0x38, sizeof out->image_size);
+    memcpy(&out->checksum, opt + 0x40, sizeof out->checksum);
+    return 0;
+}
+
+/* 三个字段全等才算同一份构建。任一个不等，点表里的 RVA 就指向别的函数，
+ * 不用逐点序言比对去碰运气。 */
+static int pe_id_equal(const tc_pe_id* a, const tc_pe_id* b) {
+    return a->image_size == b->image_size && a->timestamp == b->timestamp &&
+           a->checksum == b->checksum;
+}
 
 /* 帧点的 handler：泵是设施内部的机制，产品不参与，所以它不写在任何产品里。
  *
@@ -156,7 +187,7 @@ static int install_detour(unsigned index) {
  * （spec §10）。`names` 只列真实装上的点，所以本函数只能在装完之后调 —— 写在前面的
  * `names` 永远是空的。
  * 目录不在这里建：捕获根归 loader 侧解析、建好后经 cfg 传进来（与 agent.c 同一条约定）。 */
-static int write_breadcrumb(const tc_config* cfg, uint32_t probed, unsigned bound,
+static int write_breadcrumb(const tc_config* cfg, tc_pe_id probed, unsigned bound,
                             unsigned installed) {
     char names[256];
     size_t used = 0;
@@ -173,13 +204,16 @@ static int write_breadcrumb(const tc_config* cfg, uint32_t probed, unsigned boun
         names[1] = '\0';
     }
 
-    char line[512];
+    char line[640];
+    /* `pe=` 的三段就是 tc_pe_id 的字段顺序：SizeOfImage/TimeDateStamp/CheckSum。
+       `build_id=`（Steam）只留作信息，不参与校验。 */
     int n = snprintf(line, sizeof line,
-                     "facility_start pid=%lu tid=%lu build_id=%lu probed=%lu points=%u bound=%u "
-                     "installed=%u names=%s\n",
+                     "facility_start pid=%lu tid=%lu pe=0x%lx/0x%lx/0x%lx build_id=%lu "
+                     "points=%u bound=%u installed=%u names=%s\n",
                      (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId(),
-                     (unsigned long)k_points_build_id, (unsigned long)probed, k_points_count, bound,
-                     installed, names);
+                     (unsigned long)probed.image_size, (unsigned long)probed.timestamp,
+                     (unsigned long)probed.checksum, (unsigned long)k_points_build_id,
+                     k_points_count, bound, installed, names);
     if (n <= 0 || (size_t)n >= sizeof line) return -1;
 
     HANDLE file = CreateFileA(cfg->log_path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
@@ -318,11 +352,11 @@ int tc_facility_start(const tc_config* cfg, int (*reg)(void)) {
 
     if (k_points_count > TC_FACILITY_MAX_POINTS) return start_failed(TC_FACILITY_ERR_TABLE);
 
-    /* 1. 构建身份。拿不到当前构建 id（见 probe_game_build_id）就记 0 继续，不阻塞启动。 */
-    uint32_t probed = probe_game_build_id();
-    if (probed != 0u && probed != k_points_build_id) {
-        return start_failed(TC_FACILITY_ERR_BUILD);
-    }
+    /* 1. 构建身份。PE 三元组读不到或与点表不等都算失败：读不到就是「不知道自己是谁」，
+       那与「是别的构建」对点表来说是一回事 —— 两种都不装点。 */
+    tc_pe_id probed;
+    if (read_exe_pe_id(&probed) != 0) return start_failed(TC_FACILITY_ERR_BUILD);
+    if (!pe_id_equal(&probed, &k_points_pe_id)) return start_failed(TC_FACILITY_ERR_BUILD);
 
     /* 2. 解析每个点的实际地址。解析不出来的点留 target = NULL，装那一步会跳过它，其余照常。
        enabled 也在这里落地：g_points 是静态表，零初始化不是“默认开”，而分两步（memset → 逐个

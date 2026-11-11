@@ -79,6 +79,15 @@ add_executable(thunk_abi_test EXCLUDE_FROM_ALL tests/thunk_abi_test.c
 target_include_directories(thunk_abi_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent")
 target_link_libraries(thunk_abi_test PRIVATE native_hook)
 
+# ---------------------------------------------------------------- call 能力离线判据
+# tc_call_new/set_int/invoke/ret/free 走的是 dispatch.c 里的那条通路，假原函数放在测试自建的
+# 可执行页上：不需要游戏，也不需要真 hook（见 tests/call_api_test.c 头部）。重编生成物而不是链
+# tc_agent.dll 的理由同 thunk_abi_test：判据要拿那份静态点表绑定。
+add_executable(call_api_test EXCLUDE_FROM_ALL tests/call_api_test.c
+  agent/dispatch.c agent/capture.c agent/points_gen.c agent/thunks_gen.c)
+target_include_directories(call_api_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent")
+target_link_libraries(call_api_test PRIVATE native_hook)
+
 # ---------------------------------------------------------------- 产品 dll 最小验证（facility_probe）
 # 一张点表 + dispatch + facility 能不能真在进程里装上一个 hook：探针走产品的路（tc_facility_start
 # + tc_attach），但导出名与签名跟 tc_agent.dll 一样，于是 loader 零改动就能驱动它

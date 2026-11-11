@@ -3,7 +3,7 @@
 
     py tools/agent_cli.py ping              # 服务端还活着吗
     py tools/agent_cli.py status            # state / 逐 point / capture 水位 / pump
-    py tools/agent_cli.py call sim.do --args 1,0
+    py tools/agent_cli.py call <alias> --args 1,0x10,3   # 按别名调，实参逐槽给
     py tools/agent_cli.py points.disable sim.do
     py tools/agent_cli.py capture-read      # 原始捕获的快照（不消费 ring）
 
@@ -213,10 +213,7 @@ def _print_body(command: str, body: object) -> int:
 
 def _payload(command: str, args: argparse.Namespace) -> object:
     if command == "call":
-        payload: dict[str, object] = {"target": args.target}
-        if args.args is not None:
-            payload["args"] = list(args.args)
-        return payload
+        return {"target": args.alias, "args": list(args.args)}
     if command in ("points.enable", "points.disable"):
         return {"alias": args.alias}
     return None
@@ -234,30 +231,48 @@ def run(command: str, instance: AgentInstance, args: argparse.Namespace) -> int:
         return EXIT_NO_AGENT
     with client:
         try:
-            body = client.request(OPS[command], _payload(command, args))
+            body = client.request(OPS[command], _payload(command, args),
+                                  timeout=_request_timeout(args))
         except (game_ipc.IpcError, OSError) as exc:
             print(f"{command} 失败（pid {instance.pid}）：{exc}", file=sys.stderr)
             return EXIT_REQUEST_FAILED
     return _print_body(command, body)
 
 
-def _parse_args(text: str) -> tuple[int, ...]:
-    """`1,0` → `(1, 0)`。
+def _request_timeout(args: argparse.Namespace) -> float | None:
+    """`--timeout-ms` 只管本机等多久；没给就用 `Client` 的默认值。"""
+    milliseconds = getattr(args, "timeout_ms", None)
+    return None if milliseconds is None else milliseconds / 1000
 
-    十进制、两个整数：与 agent 的 `strtoll(…, 10)` + `find_json_args` 同一种读法 ——
-    发 `0x10` 过去那边只会读到 0，发第三个参数过去会被静默丢掉。
+
+def _parse_args(text: str) -> tuple[int, ...]:
+    """`1,0x10` → `(1, 16)`：任意长度，逐项十进制或 `0x` 十六进制。
+
+    长度不在这里判：每个别名的签名只有 agent 知道，多给少给由它回 `bad_alias` ——
+    在这里截断或补齐只会把「参数给错了」变成「那个参数是 0」。
     """
     parts = [part.strip() for part in text.split(",")]
     if not all(part for part in parts):
         raise argparse.ArgumentTypeError(f"--args 里有空项：{text!r}")
+    values: list[int] = []
+    for part in parts:
+        base = 16 if part[:2].lower() == "0x" else 10
+        try:
+            values.append(int(part, base))
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(
+                f"--args 里 {part!r} 不是十进制或 0x 十六进制整数：{text!r}") from exc
+    return tuple(values)
+
+
+def _positive_ms(text: str) -> int:
     try:
-        values = tuple(int(part) for part in parts)
+        value = int(text)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"--args 不是十进制整数表：{text!r}") from exc
-    if len(values) != 2:
-        raise argparse.ArgumentTypeError(
-            f"--args 要两个整数（command,cycle）：{text!r}")
-    return values
+        raise argparse.ArgumentTypeError(f"不是整数毫秒：{text!r}") from exc
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"毫秒要正数：{text!r}")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -269,9 +284,12 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("ping", help="确认服务端还活着")
     commands.add_parser("status", help="state / 逐 point / capture 水位 / pump")
     call = commands.add_parser("call", help="调点表里的一个函数（按别名）")
-    call.add_argument("target", help="点表别名（表外名字由 agent 报 unsupported_target）")
-    call.add_argument("--args", type=_parse_args, default=None,
-                      help="两个十进制整数（command,cycle），例如 1,0")
+    call.add_argument("alias", help="点表别名（表外名字由 agent 报 unsupported_target）")
+    call.add_argument("--args", type=_parse_args, default=(),
+                      help="逗号分隔的整数表，按签名的槽顺序；每项十进制或 0x 十六进制，"
+                           "例如 1,0x10（默认空表）")
+    call.add_argument("--timeout-ms", type=_positive_ms, default=None,
+                      help="等响应最多多少毫秒（只约束本机等待；agent 自己的预算是 10 s）")
     enable = commands.add_parser("points.enable", help="重新启用一个点（别名）")
     enable.add_argument("alias", help="点表别名，例如 sim.do")
     disable = commands.add_parser("points.disable", help="停用一个点（别名）")

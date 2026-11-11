@@ -662,24 +662,30 @@ static int find_json_long(const char* json, const char* key, long long* out) {
     return 1;
 }
 
-static int find_json_args(const char* json, long long* first, long long* second) {
+/* `"args":[…]` → 整数表，返回元素个数（最多 cap 个）；没这个键 / 不是数组 / 元素不是整数 /
+   比 cap 长，都回 -1（形状不符）。**这里不截断也不补齐**：实参个数由调用方和点的签名对，
+   多给的由 call.c 按签名 argc 拒（bad_alias），少了的那几槽也由它按 0 填 —— 在这一层动手
+   就是把「参数给错了」变成「那个参数是 0」，而 tc_call_set_int 越界是静默忽略。 */
+static int find_json_args(const char* json, uint64_t* out, unsigned cap) {
     const char* p = find_key(json, "args");
-    if (p == NULL) return 0;
+    if (p == NULL) return -1;
     p = strchr(p, '[');
-    if (p == NULL) return 0;
+    if (p == NULL) return -1;
     ++p;
-    for (int i = 0; i < 2; ++i) {
+    unsigned used = 0;
+    for (;;) {
         p = skip_json_space(p);
+        if (*p == ']') return (int)used;   /* 空表 = 0 个，不是错 */
+        if (used >= cap) return -1;
         char* end = NULL;
         long long value = strtoll(p, &end, 10);
-        if (end == p) return 0;
-        if (i == 0) *first = value;
-        else *second = value;
+        if (end == p) return -1;
+        out[used++] = (uint64_t)value;
         p = skip_json_space(end);
-        if (i == 0 && *p != ',') return 0;
-        if (i == 0) ++p;
+        if (*p == ',') { ++p; continue; }
+        if (*p == ']') return (int)used;
+        return -1;
     }
-    return 1;
 }
 
 /* 一次连接内的请求循环。未知 op 回错误 JSON，不崩。 */
@@ -709,7 +715,7 @@ static int serve_one(HANDLE pipe) {
         }
 
         uint32_t payload_len = total - IPC_HEADER_SIZE;
-        /* call 需要读 command/cycle；其余 op 只丢弃 payload。上限按 4 KiB 处理，
+        /* call 要读 target 与 args；其余 op 只丢弃 payload。上限按 4 KiB 处理，
            超过就直接断连（协议有 max_frame，正常客户端不会发巨型 call）。 */
         unsigned char payload[4096];
         if (payload_len >= sizeof payload) return 0;
@@ -720,28 +726,24 @@ static int serve_one(HANDLE pipe) {
         const char* body = small;
         if (op == IPC_OP_CALL) {
             char target[IPC_NAME_MAX];
-            long long command = 0;
-            long long cycle = 0;
+            /* 实参表按点表上限（facility.h 的 TC_MAX_ARGS）开在栈上：个数由请求决定，
+               nargs 如实往下传，这里不改长度。 */
+            uint64_t args[TC_MAX_ARGS];
+            int nargs = find_json_args((char*)payload, args, TC_MAX_ARGS);
             int have_target = find_json_string((char*)payload, "target", target,
                                                sizeof target);
-            int have_args = find_json_args((char*)payload, &command, &cycle);
-            if (!have_args) {
-                int have_command = find_json_long((char*)payload, "command", &command);
-                int have_cycle = find_json_long((char*)payload, "cycle", &cycle);
-                if (!have_command || !have_cycle) have_args = 0;
-                else have_args = 1;
-            }
+            int index = have_target ? point_index_of(target) : -1;
             /* 给了 `target` 但不是（装得下的）字符串：那是请求形状不符，不是「表外的名字」。 */
             int target_malformed = !have_target && find_key((char*)payload, "target") != NULL;
             if (target_malformed) {
                 snprintf(small, sizeof small,
                          "{\"ok\":false,\"phase\":\"failed\","
                          "\"error\":\"bad_args\"}");
-            } else if (!have_target || point_index_of(target) < 0) {
+            } else if (!have_target || index < 0) {
                 snprintf(small, sizeof small,
                          "{\"ok\":false,\"phase\":\"failed\","
                          "\"error\":\"unsupported_target\"}");
-            } else if (!have_args) {
+            } else if (nargs < 0) {
                 snprintf(small, sizeof small,
                          "{\"ok\":false,\"phase\":\"failed\","
                          "\"error\":\"bad_args\"}");
@@ -753,12 +755,11 @@ static int serve_one(HANDLE pipe) {
                          "{\"ok\":false,\"phase\":\"failed\",\"call_id\":%u,"
                          "\"error\":\"unimplemented_async_call\"}", request_id);
             } else {
-                /* 请求里的名字就是点表别名（不再有画像口径的映射层）。实参按点的签名逐槽给：
-                   model 槽按原口径传 NULL，请求只带 (command, cycle)。真正的执行在主线程
-                   （agent_call_submit 投给 pump），这里只等结果。返回值暂不进响应：那是一个
-                   协议字段，本轮不动响应形状。 */
-                uint64_t args[3] = { 0u, (uint64_t)command, (uint64_t)cycle };
-                agent_call_err rc = agent_call_submit(target, args, 3u, 0u, NULL);
+                /* 请求里的名字就是点表别名（不再有画像口径的映射层）。实参按请求逐槽给：
+                   多的由 call.c 按签名 argc 拒，少的槽它按 0 传。真正的执行在主线程
+                   （agent_call_submit 投给 pump），这里只等结果。 */
+                uint64_t ret = 0;
+                agent_call_err rc = agent_call_submit(target, args, (unsigned)nargs, 0u, &ret);
                 const char* error = NULL;
                 if (rc == AGENT_CALL_BAD_ALIAS) error = "bad_alias";
                 else if (rc == AGENT_CALL_NOT_CALLABLE) error = "not_callable";
@@ -772,11 +773,16 @@ static int serve_one(HANDLE pipe) {
                 json_buf target_body = {target_json, sizeof target_json, 0, 0};
                 json_string(&target_body, target);
                 int ok = rc == AGENT_CALL_OK;
+                /* void 点没有返回值：把槽里的 0 当 result 发出去，调用方会以为它真返回了 0。 */
+                char result_json[32] = "";
+                if (ok && k_points[index].sig != NULL && k_points[index].sig->ret != 0) {
+                    snprintf(result_json, sizeof result_json, ",\"result\":%llu",
+                             (unsigned long long)ret);
+                }
                 snprintf(small, sizeof small,
-                         "{\"ok\":%s,\"phase\":\"%s\",\"target\":%s,"
-                         "\"command\":%lld,\"cycle\":%lld%s%s%s}",
+                         "{\"ok\":%s,\"phase\":\"%s\",\"target\":%s%s%s%s%s}",
                          ok ? "true" : "false", ok ? "done" : "failed", target_json,
-                         command, cycle, error ? ",\"error\":\"" : "",
+                         result_json, error ? ",\"error\":\"" : "",
                          error ? error : "", error ? "\"" : "");
             }
         } else if (op == IPC_OP_CALL_POLL || op == IPC_OP_CALL_CANCEL) {

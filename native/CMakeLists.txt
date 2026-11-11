@@ -75,7 +75,8 @@ target_link_libraries(tc_ring_test PRIVATE native_hook)
 # 一份设施静态状态，链 dll 只会拿到导出符号、拿不到 tc_facility_start。
 # 进 ALL：探针本身就是判据产物，`cmake --build native/build` 之后要能直接拿它去真机跑。
 add_library(probe_product SHARED tests/facility_probe.c
-  agent/facility.c agent/dispatch.c agent/capture.c agent/points_gen.c agent/thunks_gen.c agent/pump.c)
+  agent/facility.c agent/dispatch.c agent/capture.c agent/points_gen.c agent/thunks_gen.c agent/pump.c agent/ipc.c
+  agent/call.c)
 set_target_properties(probe_product PROPERTIES
   PREFIX ""
   OUTPUT_NAME "probe_product")

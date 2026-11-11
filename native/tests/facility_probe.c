@@ -6,7 +6,10 @@
  * 每一步的返回值都写进固定路径的 log：验收就是读那个文件，不看返回值猜。
  */
 #include "agent.h" /* agent_start 的签名与导出名：loader 按名字找入口，抄一份就可能抄错 */
+#include "capture.h"
 #include "facility.h"
+#include "ipc.h"
+#include "pump.h"
 
 #include <windows.h>
 
@@ -62,9 +65,11 @@ static void on_parse_state(tc_call* c) {
 }
 
 static int probe_register(void) {
-    int preorder = tc_attach("sim.preorder", TC_OBSERVE, &on_preorder);
+    /* 两个点都用 TC_REPLACE，但 handler 里调 tc_call_next、不改写返回值——行为与 observe
+       等价，走的是 replace 分支。这样一次关卡能同时验「单点 replace」与「同时 replace 两个点」。 */
+    int preorder = tc_attach("sim.preorder", TC_REPLACE, &on_preorder);
     probe_log("attach sim.preorder=%d\n", preorder);
-    int parse_state = tc_attach("sim.parse_state", TC_OBSERVE, &on_parse_state);
+    int parse_state = tc_attach("sim.parse_state", TC_REPLACE, &on_parse_state);
     probe_log("attach sim.parse_state=%d\n", parse_state);
     /* 恒回 0：注册函数返回非 0，设施会一个 detour 都不装（facility.c 的 TC_FACILITY_ERR_REG），
        那样第二个点的结果就看不见了。码已经写进 log，由人判读。 */
@@ -86,10 +91,19 @@ AGENT_EXPORT int agent_start(const char* cfg) {
         .protocol_version = 0u,
     };
 
+    /* capture 与 IPC 是设施的一部分，不是 agent 壳的专利：探针要看真实记录，就得自己起。
+       agent_capture_init 的入参是 cfg 路径（capture.jsonl 落同目录）。 */
+    (void)agent_capture_init(cfg);
+    (void)agent_pump_init();
+
     int rc = tc_facility_start(&facility_cfg, &probe_register);
     /* 注册期的 tc_attach 正常只回 2（detour 还没装）；"到底装上了没有"要看启动完成后的
        tc_attached（facility.h 的 tc_attached 注释），所以这一行才是关键证据。 */
     probe_log("probe facility_rc=%d attached_preorder=%d attached_parse_state=%d\n", rc,
               tc_attached("sim.preorder"), tc_attached("sim.parse_state"));
+    if (rc == 0) {
+        int ipc = ipc_start();
+        probe_log("probe ipc_start=%d\n", ipc);
+    }
     return rc;
 }

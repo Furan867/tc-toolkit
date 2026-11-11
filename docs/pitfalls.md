@@ -170,3 +170,6 @@
 - 几个子代理并行改代码时，别让它们（或自己）在**同一个构建目录**同时跑 `cmake --build`
   —— 会撞上别人改到一半的文件（如 `capture.c:48 assignment to expression with array type`），
   编译失败被误当成自己的改动，ninja 目录锁还会互相阻塞。要么错开，要么各开一个构建目录。
+- 别对**同一个进程**注入第二个要装 hook 的 dll —— loader 的流程是「暂停全部线程 → 远端调
+  `agent_start` → 恢复」，实测第二次注入会卡在调用之前（dll 已进模块列表、`agent_start`
+  一次没跑、游戏冻结且 IPC 不再响应）。要两个产品就编进同一个 dll。

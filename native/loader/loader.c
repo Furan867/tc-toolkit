@@ -35,6 +35,11 @@
 #define TC_EXIT_USAGE 2
 /* 注入成功但 agent_start 没起来：与「注入失败」分开，否则调用方会把两者读成同一件事。 */
 #define TC_EXIT_INJECTED_NOT_STARTED 3
+
+/* 设施唯一的进程级标记（设施启动时建），格式串与 facility.c 的 TC_FACILITY_MUTEX_NAME_FMT
+ * 逐字一致：那里是唯一创建它的人，这里是唯一读它的人。pid 是**目标进程**的，不是 loader 自己的。 */
+#define TC_FACILITY_MUTEX_NAME_FMT "Local\\tc_facility_%lu"
+
 /* 暂停窗口里最多接住这么多线程：Turing Complete 是十几个，256 是给「参数给错、指到别的进程」
    留的余量 —— 接不住就明说失败，不静默只暂停一部分（那等于没暂停）。 */
 #define TC_MAX_TARGET_THREADS 256
@@ -69,7 +74,8 @@ static void print_usage(FILE* out) {
           "                 不给 = 不写，agent 自己报 profile_error。\n"
           "  --inject-only  只注入 dll，不调 agent_start（排查「加载得进、起不来」时用）。\n"
           "\n"
-          "退出码：0 成功；1 注入失败（含 cfg / 画像路径建不出来，打印 Win32 错误）；2 参数错误；\n"
+          "退出码：0 成功；1 注入失败（含 cfg / 画像路径建不出来，打印 Win32 错误）；\n"
+          "        2 参数或环境错误（含目标进程里已有设施在跑，见上）；\n"
           "        3 已注入但 agent_start 未启动（地址解析失败或 agent 返回非 0）—— 这不等同于没注入。\n",
           out);
 }
@@ -520,8 +526,37 @@ done:
     return started;
 }
 
+/* 目标进程里已经有设施在跑就不注入第二个：两个设施把帧泵叠成两份（tick 从 1800 次/秒涨到几十万
+   次/秒，UI 不再响应，docs/pitfalls.md）。判据是设施启动时建的命名互斥量 —— 能打开就说明有实例
+   活着。名字构造失败 / 打不开一律放行：拒绝注入只能因为「确实有一个在跑」，查不出来不是证据。
+   输出 name 只在返回 1 时有效（给错误消息看具体是哪个对象）。 */
+static int facility_instance_present(DWORD pid, char* name, size_t cap) {
+    int n = snprintf(name, cap, TC_FACILITY_MUTEX_NAME_FMT, (unsigned long)pid);
+    if (n <= 0 || (size_t)n >= cap) {
+        name[0] = '\0';
+        return 0;
+    }
+    HANDLE mutex = OpenMutexA(SYNCHRONIZE, FALSE, name);
+    if (mutex == NULL) {
+        name[0] = '\0'; /* ERROR_FILE_NOT_FOUND = 没有设施；其余错误也当查不出来 */
+        return 0;
+    }
+    CloseHandle(mutex);
+    return 1;
+}
+
 /* 注入 + 启动。两者成败必须分开报：注入成功只是 dll 躺在目标进程里，agent_start 返回 0 才叫就绪。 */
 static int deploy_agent(DWORD pid, const agent_deploy* req) {
+    char mutex_name[64];
+    if (facility_instance_present(pid, mutex_name, sizeof mutex_name)) {
+        fprintf(stderr,
+                "拒绝注入：pid=%lu 里已经有设施在跑（互斥量 %s 存在）。\n"
+                "  同一进程里注入第二个设施会让帧泵叠成两份：tick 从 1800 次/秒涨到几十万次/秒，\n"
+                "  UI 不再响应（docs/pitfalls.md）。要重新注入先退出那个游戏进程。\n",
+                (unsigned long)pid, mutex_name);
+        return TC_EXIT_USAGE;
+    }
+
     char cfg_path[MAX_PATH];
     cfg_path[0] = '\0';
 

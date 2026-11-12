@@ -45,6 +45,10 @@
    留的余量 —— 接不住就明说失败，不静默只暂停一部分（那等于没暂停）。 */
 #define TC_MAX_TARGET_THREADS 256
 
+/* 等远程 `tc_facility_main` 的上限。不能无限等，理由见 start_facility 里那段注释。
+   15 秒足够：实测 `--exe` 路径 14 步走完不到 1 秒，--dll 路径的超时全是卡在线程退出上。 */
+#define TC_REMOTE_START_TIMEOUT_MS 15000u
+
 /* 自动找游戏用的进程名：STEAM 上就是这个名字，找不到时 loader 会列出名字带 Turing 的进程当候选。 */
 #define TC_GAME_EXE_NAME "Turing Complete.exe"
 /* 自动找 / 列候选时最多接住这么多个进程：同名进程不该有多个，超了就当「多到分不清」报错。 */
@@ -454,6 +458,30 @@ static int write_pipe_discovery(const char* cfg_path, DWORD pid) {
     return write_file_beside_cfg(cfg_path, "agent.pipe", pipe_name);
 }
 
+/* 设施在第 14 步写面包屑。它写了就说明 14 步跑完了 —— 即使远程线程退不出去，功能也是好的。
+   为什么要看这个话题：全线程暂停期间远程线程退出要拿 loader 锁，而锁被暂停的线程持有，
+   于是等待永远不醒。不把这种情况当失败，是因为失败和成功的区别在功能上很清楚。 */
+static int breadcrumb_written(const char* cfg_path) {
+    char dir[MAX_PATH];
+    snprintf(dir, sizeof dir, "%s", cfg_path);
+    char* sep = strrchr(dir, '\\');
+    char* sep2 = strrchr(dir, '/');
+    if (sep2 != NULL && (sep == NULL || sep2 > sep)) sep = sep2;
+    char path[MAX_PATH];
+    int n = 0;
+    if (sep != NULL) {
+        n = snprintf(path, sizeof path, "%.*s\\facility_start.txt", (int)(sep - dir), dir);
+    } else {
+        n = snprintf(path, sizeof path, "facility_start.txt");
+    }
+    if (n <= 0 || (size_t)n >= sizeof path) return 0;
+    DWORD attr = GetFileAttributesA(path);
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &info)) return 0;
+    return info.nFileSizeLow > 0;
+}
+
 /* `TC_START_NO_CONFIG` 只说设施读到的 cfg 是 NULL —— 那说明「我们写过去的」与「它读到的」不是同一份
    东西，光看返回码分不清是哪个字段。所以把远端的 `tc_config` 读回来打一遍；cfg_path 不为 NULL 时再
    顺着它读前 64 字节，指针指错地方时当场就能看出来，不用再猜。 */
@@ -546,9 +574,28 @@ static int start_facility(DWORD pid, uintptr_t remote_start, uintptr_t module_ba
         print_win32_error("CreateRemoteThread(" AGENT_START_NAME ")", GetLastError());
         goto done;
     }
-    if (WaitForSingleObject(thread, INFINITE) != WAIT_OBJECT_0) {
-        print_win32_error("WaitForSingleObject(" AGENT_START_NAME ")", GetLastError());
+    /* 不能写 INFINITE：实测远程线程会在退出路径上卡住（`tc_facility_main` 已经返回、面包屑都写了，
+       线程却退不出去——典型是 loader 锁被暂停中的线程持有）。那时等待不会被唤醒，外面的人只能 kill
+       本进程，而 kill 掉 loader 就没人去恢复目标进程的线程 —— 整进程就冻在那里。
+       超时后必须走 done: 先把线程恢复，目标至少还能用。 */
+    DWORD started_in = WaitForSingleObject(thread, TC_REMOTE_START_TIMEOUT_MS);
+    if (started_in != WAIT_OBJECT_0) {
         CloseHandle(thread);
+        /* 那块远端内存不释放：卡住的线程可能还在用它，泄漏几百字节换一次干净收尾值得。 */
+        remote_cfg = NULL;
+        /* 面包屑写了 = 14 步跑完了。这时线程退不出去只是 loader 锁的副作用，不去当它失败：
+           否则每次往已运行的游戏里注入都要白等一轮超时，还把好设施报成未启动。 */
+        if (breadcrumb_written(cfg_path)) {
+            printf("%s 已跑完（面包屑已写），但远程线程在全线程暂停窗口里退不出去：\n"
+                   "  这不是失败。下一个调用方（--dll/--pid）注入时会提前发现管道已存在。\n",
+                   AGENT_START_NAME);
+            if (!write_pipe_discovery(cfg_path, pid)) goto done;
+            printf("已启动设施 pid=%lu cfg=%s\n", (unsigned long)pid, cfg_path);
+            started = 1;
+            goto done;
+        }
+        fprintf(stderr, "%s 迟迟未返回（等了 %lu ms）且未写面包屑：注入失败。\n",
+                AGENT_START_NAME, (unsigned long)TC_REMOTE_START_TIMEOUT_MS);
         goto done;
     }
     DWORD exit_code = 0;
@@ -641,7 +688,19 @@ static int launch_and_inject(const char* exe_path, const agent_deploy* req) {
     si.cb = sizeof si;
     ZeroMemory(&pi, sizeof pi);
 
-    if (!CreateProcessA(exe_path, NULL, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &si,
+    /* 工作目录必须是 exe 所在目录。传 NULL 会让子进程继承 loader 的 cwd，游戏随后在自己的
+       init 里断言 `campaign.levels.len != 0` 直接退（实测崩在 initialize.nim:219）。 */
+    char exe_dir[MAX_PATH];
+    snprintf(exe_dir, sizeof exe_dir, "%s", exe_path);
+    char* dir_sep = strrchr(exe_dir, '\\');
+    if (dir_sep != NULL) {
+        *dir_sep = '\0';
+    } else {
+        exe_dir[0] = '\0';
+    }
+
+    if (!CreateProcessA(exe_path, NULL, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL,
+                        exe_dir[0] != '\0' ? exe_dir : NULL, &si,
                         &pi)) {
         print_win32_error("CreateProcessA", GetLastError());
         return TC_EXIT_FAILED;

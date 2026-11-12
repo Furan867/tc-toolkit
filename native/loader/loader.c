@@ -454,6 +454,43 @@ static int write_pipe_discovery(const char* cfg_path, DWORD pid) {
     return write_file_beside_cfg(cfg_path, "agent.pipe", pipe_name);
 }
 
+/* `TC_START_NO_CONFIG` 只说设施读到的 cfg 是 NULL —— 那说明「我们写过去的」与「它读到的」不是同一份
+   东西，光看返回码分不清是哪个字段。所以把远端的 `tc_config` 读回来打一遍；cfg_path 不为 NULL 时再
+   顺着它读前 64 字节，指针指错地方时当场就能看出来，不用再猜。 */
+static void dump_remote_config(HANDLE process, LPVOID remote_cfg) {
+    tc_config seen;
+    SIZE_T got = 0;
+    if (!ReadProcessMemory(process, remote_cfg, &seen, sizeof seen, &got)) {
+        print_win32_error("ReadProcessMemory(tc_config)", GetLastError());
+        return;
+    }
+    fprintf(stderr,
+            "  远端 tc_config @0x%llx（读回 %llu 字节）：cfg 指针 0x%llx / cfg_path 0x%llx / "
+            "flags 0x%x\n",
+            (unsigned long long)(uintptr_t)remote_cfg, (unsigned long long)got,
+            (unsigned long long)(uintptr_t)remote_cfg,
+            (unsigned long long)(uintptr_t)seen.cfg_path, seen.flags);
+
+    if (seen.cfg_path == NULL) {
+        fprintf(stderr, "  cfg_path 是 NULL：指针字段没到达目标进程。\n");
+        return;
+    }
+
+    /* 非可打印字符换成 '.'：指到别的地方时这里会是一屏乱码，看着不像路径，一眼能分辨。 */
+    char text[65];
+    SIZE_T path_got = 0;
+    if (!ReadProcessMemory(process, seen.cfg_path, text, sizeof text - 1, &path_got)) {
+        print_win32_error("ReadProcessMemory(cfg_path)", GetLastError());
+        return;
+    }
+    if (path_got > sizeof text - 1) path_got = sizeof text - 1;
+    text[path_got] = '\0';
+    for (char* p = text; *p != '\0'; ++p) {
+        if (!isprint((unsigned char)*p)) *p = '.';
+    }
+    fprintf(stderr, "  cfg_path 前 %llu 字节：%s\n", (unsigned long long)path_got, text);
+}
+
 /* 在目标进程里开一个线程调 `tc_facility_main`（AGENT_START_NAME）：远程线程的退出码就是它返回的 int
    截成 32 位。
    远端参数是一份 `tc_config`（facility.h）：里面有一个 `const char*`，必须在**目标进程**里指到目标
@@ -462,7 +499,9 @@ static int write_pipe_discovery(const char* cfg_path, DWORD pid) {
    `flags` 现在没有定义的位，传 0。远端 `tc_config` 在调用返回后释放：设施自己拷一份（§7 第 2 步）。 */
 static int start_facility(DWORD pid, uintptr_t remote_start, uintptr_t module_base,
                           const char* cfg_path) {
-    HANDLE process = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_VM_OPERATION | PROCESS_VM_WRITE,
+    /* PROCESS_VM_READ 只为 dump_remote_config 里那次读回：设施报 NO_CONFIG 时要看得见它读到的字段。 */
+    HANDLE process = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_VM_OPERATION | PROCESS_VM_WRITE |
+                                     PROCESS_VM_READ,
                                 FALSE, pid);
     if (process == NULL) {
         print_win32_error("OpenProcess(" AGENT_START_NAME ")", GetLastError());
@@ -524,6 +563,7 @@ static int start_facility(DWORD pid, uintptr_t remote_start, uintptr_t module_ba
         fprintf(stderr, "%s 返回 %lu（%s）：pid=%lu cfg=%s\n", AGENT_START_NAME,
                 (unsigned long)exit_code, start_result_text(exit_code), (unsigned long)pid,
                 cfg_path);
+        if (exit_code == (DWORD)TC_START_NO_CONFIG) dump_remote_config(process, remote_cfg);
         goto done;
     }
 
@@ -624,18 +664,29 @@ static int launch_and_inject(const char* exe_path, const agent_deploy* req) {
 }
 
 /* attach 路径。spec §5.1 要求 attach 时全线程暂停再注入与调入口 —— 任一步失败也**一定**
-   恢复（否则游戏被我们冻在那儿，是最糟的失败形态）。 */
+   恢复（否则游戏被我们冻在那儿，是最糟的失败形态）。所以恢复只有一个出口：`done:`。
+   新增退出路径时不要再写恢复循环 —— 把 rc 置好 `goto done` 就够，漏不掉。 */
 static int attach_and_inject(DWORD pid, const agent_deploy* req) {
+    int rc = TC_EXIT_FAILED;
+
+    /* 句柄要留到恢复时用，所以不能边遍历边关。
+       prior[i] 是 SuspendThread 返回的**调用前**挂起计数：它只说明这条线程事先挂着几次（诊断用），
+       不决定恢复次数 —— 我们只往上加了一次，撤销也就是一次。按 prior 值恢复会把游戏自己挂起的
+       线程放跑，而且 prior==0 的那批一次都不会恢复（整进程冻住的种子就是这么来的）。 */
+    HANDLE suspended[TC_MAX_TARGET_THREADS];
+    DWORD prior[TC_MAX_TARGET_THREADS];
+    size_t suspended_count = 0;
+    size_t preexisting = 0;
+    size_t resume_failed = 0;
+    DWORD resume_error = 0;
+    int too_many = 0;
+
+    /* 上面这些必须在第一个 goto 之前初始化完：C 允许跳过初始化跳过去，done: 的循环会读到垃圾。 */
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snapshot == INVALID_HANDLE_VALUE) {
         print_win32_error("CreateToolhelp32Snapshot", GetLastError());
-        return TC_EXIT_FAILED;
+        goto done; /* 还没挂起任何线程，done: 的循环自然空转 */
     }
-
-    /* 句柄要留到恢复时用，所以不能边遍历边关。 */
-    HANDLE suspended[TC_MAX_TARGET_THREADS];
-    size_t suspended_count = 0;
-    int too_many = 0;
 
     THREADENTRY32 entry;
     ZeroMemory(&entry, sizeof entry);
@@ -650,31 +701,48 @@ static int attach_and_inject(DWORD pid, const agent_deploy* req) {
             HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME, FALSE, entry.th32ThreadID);
             /* 打不开的线程（刚好在退出）跳过：它没在跑业务代码，也就无从暂停。 */
             if (thread == NULL) continue;
-            if (SuspendThread(thread) == (DWORD)-1) {
+            DWORD previous = SuspendThread(thread);
+            if (previous == (DWORD)-1) {
                 /* 已经挂起的线程再挂一次照样成功，所以这里失败通常就是线程已经没了。 */
                 CloseHandle(thread);
                 continue;
             }
-            suspended[suspended_count++] = thread;
+            suspended[suspended_count] = thread;
+            prior[suspended_count] = previous;
+            ++suspended_count;
         } while (Thread32Next(snapshot, &entry));
     }
     CloseHandle(snapshot);
 
     if (too_many) {
+        /* 不静默只暂停一部分（那等于没暂停）；已挂起的由 done: 恢复。 */
         fprintf(stderr, "目标进程线程数超过 %d，v1 不做部分暂停（等于没暂停）。\n",
                 TC_MAX_TARGET_THREADS);
-        for (size_t i = 0; i < suspended_count; ++i) {
-            ResumeThread(suspended[i]);
-            CloseHandle(suspended[i]);
-        }
-        return TC_EXIT_FAILED;
+        goto done;
     }
 
-    int rc = deploy_agent(pid, req);
+    rc = deploy_agent(pid, req);
 
+done:
     for (size_t i = 0; i < suspended_count; ++i) {
-        ResumeThread(suspended[i]);
+        if (prior[i] != 0) ++preexisting;
+        if (ResumeThread(suspended[i]) == (DWORD)-1) {
+            ++resume_failed;
+            resume_error = GetLastError();
+        }
         CloseHandle(suspended[i]);
+    }
+    if (suspended_count > 0) {
+        printf("已恢复线程 %zu 条（其中 %zu 条在暂停前就已挂起）\n", suspended_count,
+               preexisting);
+    }
+    if (resume_failed > 0) {
+        /* 没恢复完等于没恢复：退 0 会让调用方以为目标进程好好的。 */
+        fprintf(stderr,
+                "恢复线程失败 %zu/%zu 条（最后一次 Win32 错误 %lu）：目标进程里还有线程挂着，"
+                "需要重启游戏\n",
+                resume_failed, suspended_count, (unsigned long)resume_error);
+        rc = TC_EXIT_FAILED;
     }
     return rc;
 }

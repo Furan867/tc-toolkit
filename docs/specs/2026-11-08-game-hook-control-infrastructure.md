@@ -1,205 +1,387 @@
 # 设计：游戏内 hook 基础设施
 
-- 日期：2026-11-08 初稿，2026-11-10 整体重写（第二版，已按审查意见修订）
-- 状态：设计，尚未实现
-- 范围：进程内 hook 设施的**能力与分层**。替换什么、为了什么，由使用它的产品决定。
+- 日期：2026-11-08 初稿；2026-11-11 按「产品模型」重写（第 3 稿）
+- 状态：设计，待实现
+- 范围：进程内 hook 设施的**能力、分层与产品模型**
+
+## 0. 术语
+
+| 词 | 含义 |
+|---|---|
+| **别名** | 给游戏函数起的稳定名字（`sim.preorder`）。游戏更新地址变，别名不变 |
+| **点** | 一个可被接管的函数入口 = 别名 + 模块 + RVA + 序言 + 签名 |
+| **点表** | 别名 → 点 的映射，**编译期生成**的常量（`points_gen.c`） |
+| **序言**（prologue） | 函数入口前 N 字节机器码。hook 覆盖入口时，被覆盖的必须是完整指令，所以按指令边界取，长度 5~16 字节 |
+| **thunk** | 按签名生成的小函数，把寄存器里的实参搬成数组交给设施，再把返回值写回。hook 的 jmp 目标就是它 |
+| **trampoline** | 序言副本 + 跳回原函数 `+N`。`tc_call_next` 靠它执行「原实现」 |
+| **能力** | 点被接管后的三种形态：`TC_OBSERVE` / `TC_REPLACE` / `TC_CALL` |
+| **claim** | 产品在 `start` 里声明「我要接管这个点」。一个点只能被一个产品 claim |
+| **产品** | 编译期声明的一份常量：名字、需要哪些子设施、要接管哪些点、自己的回调 |
+| **pump** | **主线程**上的帧循环。游戏跑到保留的帧点时，设施在主线程跑一次 tick。也是「替游戏调函数」的唯一执行地 |
+| **worker** | 设施的一条**后台线程**，串行执行 `tc_post` 的任务（写文件、慢操作）。与 pump 是两个独立队列 |
+| **帧点** | 设施自留的点（`frame.tick`），每帧被游戏调用一次。pump 的驱动源，**产品不能 claim** |
+| **seq / 水位** | 记录环里的序号。`first_seq`/`last_seq` 是最旧/最新一条的序号 |
+| **active** | **产品级**启用位。热路径靠它决定「这个产品的 handler 还进不进」；点级状态在 `tc_point_state` 里，两者不是一回事 |
+| **READY** | 设施级完成标志（`TC_FACILITY_READY`），表示 14 步走完；与产品状态 `TC_PRODUCT_*` 无关 |
 
 ## 1. 目标
 
-给产品一条进入游戏进程的通道，让产品能对任意函数点做三件事：观察、替换、调用。
+给产品一条进入游戏进程的通道，让它能对任意函数点做三件事：观察、替换、调用。
 
-点由数据描述，清单随需要增长：加一个点 = 别名表加一条；设施代码不动，但可能多生成一个 thunk（见 §4）。
+「产品」不是 dll，而是**编译期声明的一份常量**。装配、初始化顺序、线程管理全部由设施负责。
 
 ## 2. 非目标
 
-- 不做 mod 平台：没有包管理、资源替换、UI SDK、多方共存的能力协商。
-- 不预设用途：设施不认识 `preorder`、`generate_source`、`compile`，只认别名。
+- 不做 mod 平台：没有跨 dll 的发现、依赖协商、资源替换、版本兼容。
+- 不预设用途：设施不认识任何游戏函数名，只认别名。
 - 不修改游戏 EXE。
-- 第一版只支持整数与指针参数、整数与 void 返回；浮点、结构体按值传递**明确不支持**（报错拒绝，不猜）。
+- 运行期不能安装新点。
 
 ## 3. 分层
 
-三层，依赖只向下，全部编译期静态链接。
+| 层 | 目录 | 知道什么 | 不知道什么 |
+|---|---|---|---|
+| **产品** | 顶层目录，如 `simplexc/` | 自己的业务、别名、`needs` | 地址、装配顺序、线程模型 |
+| **设施** | `native/agent` | 点表、能力、产品表 | 任何游戏函数名 |
+| **机制** | `native/hook` | 地址、序言字节、detour | 别名、产品、业务 |
+| **目标** | 游戏进程 | 它自己的函数 | 入口被改成了 jmp |
 
-| 层 | 目录 | 产物 | 认识什么 | 不认识什么 |
-|---|---|---|---|---|
-| 产品 | 顶层目录，如 `simplexc/` | 一个 dll | 自己的业务 | 机制细节、别名怎么定位 |
-| 设施 | `native/agent` | 静态库 | 别名、能力、签名 | 任何函数名、任何业务 |
-| 机制 | `native/hook` | 静态库 | 地址、序言字节、detour | 别名、能力、业务 |
+依赖只向下，全部编译期静态链接。产品 `-ltc_facility`；设施静态库 `PUBLIC` 传递
+`native_hook` / `native_forward`。
 
-`native/forward` 不在机制层：它是 compile 转发的机制，只被 `compile` 产品用（另有一个 sha 助手被设施借用，应搬走）。**跨 dll 转发也是一种形态**：`compile.dll` 代理就是「壳 = 产品，机制 = forward」，将来代理 `game_engine` 走同一条路。
+**一个进程只有一个设施实例**（第二个 dll 被 loader 探命名管道拒掉）。**一个 dll 可以有多个产品**。
 
-dll 由产品编，三层一起进：
+`tc_product*` **作用域化的是「哪些 handler 属于我」**，不是「独占一份资源」——capture 环、
+pump 队列、worker、IPC 管道都是进程级的（§15.4）。
 
-```text
-<产品>.dll
-├── 产品层   DllMain / tc_register / handler
-├── 设施层   native/agent（静态库）
-└── 机制层   native/hook（静态库）
-```
+## 4. 点表
 
-唯一的反向调用：启动时把 `tc_register` 交给设施。设施不按名字找产品、不加载任何外部模块。
+点表是**生成出来的常量**（`native/agent/points_gen.c`），来源是符号表/导出表 + 手写签名表
+（`tools/signatures.py`）。签名**不能自动获取**：`nm`/`objdump` 拿不到类型。
 
-**一个进程只允许一个设施实例。** 设施启动时创建进程级命名互斥量 `Local\tc_facility_<pid>`，
-已存在就拒绝启动、一个点都不装；loader 注入前也预检同一个名字，存在就不注入。原因是实测：
-两个都带设施的 dll 注进同一进程后 `pump.ticks` 从 1800 次/秒飙到 24 万次/秒、UI 失去响应。
-这件事必须在源头拦——两个 dll 各有自己的静态变量，互相看不见，只有进程级命名对象拦得住。
+构建身份用 **PE 三元组**（`SizeOfImage`+`TimeDateStamp`+`CheckSum`）：生成时从 exe 头读，
+启动时从内存映射头读，三项全等才算同一份构建，否则整体不装。
 
-## 4. 点、签名与点表
+`kind` 区分「产品可 claim」与「设施自留」（`TC_POINT_FRAME`）。
 
-**点** = 游戏进程里一个可被拦截的地址。**稳定别名**是点的身份，跨游戏版本不变。
+## 5. 产品模型
 
-**点的三种数据，三种来源，别混：**
+设施是**宿主**，产品是**常量**。产品拿到的唯一句柄是 `tc_product*`，它是**静态令牌**
+（`TC_PRODUCTS` 在产品的 TU 里展开），永不释放，停掉后仍可解引用。
 
-| 数据 | 来源 | 可自动化 |
-|---|---|---|
-| 别名 ↔ 定位（模块 + RVA） | `nm`（COFF 符号）/ 导出表 / 字节扫描 | 前两种自动，第三种人工确认 |
-| 序言字节与长度 | `objdump -d` 按指令边界取 | 自动 |
-| **签名**（参数与返回值的 kind/宽度） | **手写签名表**，按别名索引 | **不能自动**，必须人工核实 |
+**`TC_PRODUCTS` 必须满足三条**：
 
-签名必须人工，是因为 `nm`/`objdump` 都拿不到类型信息。签名表 `tools/signatures.py`（数据表，不是逻辑）每条：
+1. 在 dll 里**恰好出现一次**，位于**文件作用域**。
+2. 它是设施认出这个 dll 的入口——loader 只远端调 `tc_facility_main`，由设施**在进程内**读
+   `tc_products`（跨进程指针 loader 解引用不了）。
+3. 它同时展开出 `DllMain`，所以**产品自己不能再写 `DllMain`**。
 
-```python
-"sim.preorder": dict(args=[PTR, PTR, PTR, PTR, PTR, PTR, PTR, PTR], ret=VOID, copy_bytes=64)
-```
+参数是**产品描述的地址**：`TC_PRODUCTS(&a, &b)`。
 
-生成器 `tools/gen_points.py` 的职责：把三类数据合起来，校验**每个别名都有签名**，产出：
+**`needs` 与「能力」是两回事**：
 
-1. `native/agent/points_gen.c` —— 点表常量，含 `alias`、`module`、`rva`、`prologue`、`prologue_len`、`sig`、`copy_bytes`、`game_build_id`。
-2. `native/agent/thunks_gen.c` —— **按签名生成 thunk**。
+- `needs`（`TC_NEED_*`）说「我需要哪些子设施」。**只有三个值**，其余能力（`tc_post` /
+  `tc_invoke` / `tc_log`）恒可用，不需要 `needs`：
+  - `TC_NEED_CAPTURE` —— 记录环
+  - `TC_NEED_FRAME` —— 每帧的 `tick`
+  - `TC_NEED_IPC` —— 管道与 `tc_claim_verb`
+- **能力**（`TC_OBSERVE`/`TC_REPLACE`/`TC_CALL`）说「这个点怎么被接管」，是 `tc_claim_point` 的参数。
 
-**为什么必须有 thunk：** 要把参数装进 `tc_call`、把返回值放回寄存器，就得知道每个参数走 RCX/RDX/R8/R9 还是栈。这件事只能按签名生成代码，光生成数据常量不够。同签名的点共用一个 thunk：
+**`needs` 不满足时**：产品标 `TC_PRODUCT_DISABLED`，`start` 不调，`ready(p, 0)` 仍调一次，
+`products` 里显示 `disabled`。
 
-```c
-/* 生成物，示意：8 个指针参数、void 返回 */
-TC_THUNK(8ptr_void) {
-    tc_call c = { .point = p, .args = {a1..a8} };
-    p->handler(&c);
-}
-```
+**`ready(ok)` 的 `ok` 只算本产品**：本产品 claim 的所有点都 LIVE 才 `ok=1`；任何一个 `FAILED`
+或产品本身 disabled 就是 `0`。别的产品失败不影响它。
 
-所以「加一个点」的真实成本是：别名表加一条 + 确认签名；**如果这个签名此前没出现过**，重编会多生成一个 thunk。设施代码仍然不动。
+## 6. 产品侧接口
 
-**构建身份：** 点表带生成时的 `game_build_id`。设施启动时整体校验当前进程的构建 id，不匹配就**一个点都不装**并报告 `build_mismatch`——不能只靠「序言对不上就跳过一个点」，那会让半个设施在跑而没人知道。
-
-**游戏更新后：** 重跑生成器 → 重编 dll。别名不动，只换底下这层。对不上就明确失败（非零退出码 + 说清是哪个别名的哪一项对不上），不回退到模糊匹配。
-
-## 5. 能力
-
-一个点挂**一条 handler + 一个模式**（不是三种 handler）：
-
-- **observe**：记录参数与返回值，然后照常执行原实现。
-- **replace**：不执行原实现，返回值由 handler 给。
-- **call**：由外部发起一次调用，走同一个 thunk，`tc_call_next` 执行原实现。
-
-记录由设施统一做，handler 不参与——所以 `replace` 的点也有记录，替换前后可以对比。
-
-**能力集合在启动注册期固定**：装/停 detour 要求目标线程已暂停，运行时不具备这个条件。运行时只允许 `enable` / `disable`（翻启用位，不动入口字节）。
-
-## 6. 接口
-
-产品侧唯一依赖，`native/agent/facility.h`：
+`native/agent/facility.h` 是产品唯一的依赖。**下面就是它的目标内容**（已用 `gcc -std=c11 -Wall -Wextra -Werror -c` 编译验证）。
+磁盘上那份仍是 v2 的 `tc_attach`/`tc_facility_start`，§16 重写后生效：
 
 ```c
+#ifndef TC_FACILITY_H
+#define TC_FACILITY_H
+
+#include <stdint.h>
+#include <windows.h>
+
+typedef struct tc_product tc_product;
 typedef struct tc_call tc_call;
-typedef enum { TC_OBSERVE, TC_REPLACE, TC_CALL } tc_capability;
-typedef enum { TC_INT, TC_PTR } tc_kind;
+
+typedef enum {
+    TC_OBSERVE = 1,
+    TC_REPLACE = 2,
+    TC_CALL    = 3,
+} tc_capability;
+
+typedef enum {
+    TC_STATE_NONE    = 0,
+    TC_STATE_CLAIMED = 1,
+    TC_STATE_LIVE    = 2,
+    TC_STATE_FAILED  = 3,
+} tc_point_state;
+
+typedef enum {
+    TC_PRODUCT_STARTING = 0,   /* 启动中，还没调 start */
+    TC_PRODUCT_RUNNING  = 1,   /* start 成功，active 位为 1 */
+    TC_PRODUCT_DISABLED = 2,   /* start 失败 / needs 不满足 / 被 disable */
+} tc_product_state;
+
+#define TC_NEED_CAPTURE (1u << 0)
+#define TC_NEED_FRAME   (1u << 1)
+#define TC_NEED_IPC     (1u << 2)
 
 typedef struct {
-    const char* pipe_name;     /* 由 loader 写进 cfg 文件，产品不猜 */
-    const char* capture_root;
-    const char* log_path;
-    uint32_t    protocol_version;
+    const char* cfg_path;
+    unsigned    flags;
 } tc_config;
 
-/* 启动：由 loader 在非 loader-lock 线程上远端调用 */
-int  tc_facility_start(const tc_config* cfg, int (*reg)(void));
+typedef struct {
+    const char* name;
+    unsigned    needs;
+    void*       user;                      /* 产品自用；descriptor 是 const，状态挂这里 */
+    int  (*start)(tc_product*);
+    void (*stop)(tc_product*);
+    void (*tick)(tc_product*, uint64_t now_ms);
+    void (*ready)(tc_product*, int ok);
+} tc_product_desc;
 
-int  tc_attach(const char* alias, tc_capability cap, void (*fn)(tc_call*));
-int  tc_attached(const char* alias);        /* 3 = 已装，2 = 无 handler，1 = 点不存在 */
+/* 引用一次设施符号，防止静态库被链接器整块丢掉 */
+int tc_facility_anchor(void);
 
-/* handler 内 */
-void      tc_call_next(tc_call* c);
-void      tc_return_void(tc_call* c);
-void      tc_set_ret_int(tc_call* c, long long v);
-long long tc_arg_int(const tc_call* c, int i);
-void*     tc_arg_ptr(const tc_call* c, int i);
+#define TC_PRODUCTS(...)                                                           \
+    static const tc_product_desc* const tc_products_arr_[] = { __VA_ARGS__, NULL }; \
+    __declspec(dllexport) const tc_product_desc* const* tc_products(unsigned* n) {  \
+        *n = (unsigned)(sizeof tc_products_arr_ / sizeof tc_products_arr_[0]) - 1u; \
+        (void)tc_facility_anchor();                                                \
+        return tc_products_arr_;                                                   \
+    }                                                                              \
+    BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID reserved) {              \
+        (void)reserved;                                                             \
+        if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(h);            \
+        return TRUE;                                                               \
+    }
 
-/* call 能力：新建一次调用并执行 */
-tc_call*  tc_call_new(const char* alias);
-void      tc_call_set_int(tc_call* c, int i, long long v);
-void      tc_call_set_ptr(tc_call* c, int i, void* p);
-int       tc_call_invoke(tc_call* c);       /* 0 = 成功 */
+#define TC_PRODUCTS_NONE()                                                         \
+    __declspec(dllexport) const tc_product_desc* const* tc_products(unsigned* n) {  \
+        *n = 0u;                                                                   \
+        (void)tc_facility_anchor();                                                \
+        return NULL;                                                               \
+    }                                                                              \
+    BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID reserved) {              \
+        (void)reserved;                                                             \
+        if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(h);            \
+        return TRUE;                                                               \
+    }
+
+__declspec(dllexport) int tc_facility_main(const tc_config* cfg);
+
+int tc_claim_point(tc_product*, const char* alias, tc_capability, void (*fn)(tc_call*));
+/* 把整环落盘到 <cfg 目录>/capture.jsonl（**整环截断重写**，不是追加——环是进程级单例，
+   按产品过滤会让两个产品互相覆盖，所以只提供整体落盘）。 */
+int tc_capture_flush(tc_product*);
+
+/* 上面那个文件的完整路径（指针生命周期到进程结束）。产品**只读**：自己往里写会被下一次
+   flush 的整环重写抹掉。 */
+const char* tc_capture_path(tc_product*);
+
+int tc_claim_verb (tc_product*, const char* verb, size_t reply_cap,
+                   int (*fn)(const char* req, char* reply, size_t cap));
+
+tc_point_state tc_point_state_of(tc_product*, const char* alias);
+
+/* worker 线程。active 只在**入队时**判：已 disable 则返回 TC_ERR_PHASE 且 arg 不动
+   （`start` 窗口内 active 视为 1，所以 start 里可以 post）；
+   一旦返回 0 就保证 fn 跑且只跑一次，arg 由 fn 负责释放（所有权在入队时移交）。
+   disable 不丢弃已入队的任务——stop 会等这条队列清空。 */
+int tc_post  (tc_product*, void (*fn)(void*), void* arg);
+/* 主线程或其它线程都行（worker 除外）。最终都在 pump 上执行；主线程 id 未知时也投 pump。 */
+int tc_invoke(tc_product*, const char* alias, const uint64_t* args, unsigned nargs,
+              unsigned timeout_ms, uint64_t* ret);
+
+void        tc_call_next(tc_call*);
+void        tc_return_void(tc_call*);
+void        tc_set_ret_int(tc_call*, long long v);
+long long   tc_arg_int(const tc_call*, int i);
+void*       tc_arg_ptr(const tc_call*, int i);
+uint64_t    tc_call_result(const tc_call*);
+tc_product* tc_call_product(const tc_call*);   /* handler 里拿回自己的句柄 */
+const char* tc_call_alias(const tc_call*);     /* 本次调用是哪个点 */
+
+#if defined(__GNUC__)
+__attribute__((format(printf, 2, 3)))
+#endif
+void tc_log(tc_product*, const char* fmt, ...);
+
+enum {
+    TC_ERR_NONE = 0, TC_ERR_ARG, TC_ERR_PHASE, TC_ERR_UNKNOWN_ALIAS, TC_ERR_TAKEN,
+    TC_ERR_QUEUE_FULL, TC_ERR_TIMEOUT, TC_ERR_NOT_CALLABLE, TC_ERR_BUSY,
+};
+
+#endif /* TC_FACILITY_H */
 ```
 
-`tc_attach` 的返回值必须被产品处理：它返回非 0 就表示这个点没装上。设施侧另存一份逐点状态供 IPC 查询，不静默降级。
+**三种能力的语义**：
 
-机制侧 `native/hook/hook.h` 保持不变。注意它的 `forward_hook_disable` 是**恢复入口字节并释放 trampoline**，只能在注入窗口内（全线程暂停时）用；运行时的 `disable` 是设施那层的启用位，不是它。
+| 能力 | handler 被调用时 | 调了 `tc_call_next` | 没调 |
+|---|---|---|---|
+| `TC_OBSERVE` | 记录前后各一条，再调 handler | 执行原实现，返回值写回 | **设施自动补调**原实现 |
+| `TC_REPLACE` | 记录前后各一条，再调 handler | 执行原实现，返回值写回 | 不调原实现，返回值用 `tc_set_ret_int` |
+| `TC_CALL` | 不装 detour、`fn` 传 NULL；只由 `tc_invoke` 发起 | 执行原实现，`tc_call_result` 可读 | —（没有 handler） |
 
-## 7. 时序
+`TC_OBSERVE` 下 `tc_call_next` 是**可选**的：想「先看参数再放行」就调，什么都不做也会自动放行。
 
-1. loader 注入 dll → `DllMain` 只存 `HINSTANCE`、`DisableThreadLibraryCalls`、清全局。**不在 `DllMain` 里读文件、建线程、取锁**——那时在 loader lock 下。
-2. loader 在目标进程里新建线程（或复用注入线程），远端调导出的 `tc_facility_start(cfg, &tc_register)`。
-3. 设施校验构建身份 → 解析点表 → 建「别名 → handler」表。
-4. 设施调 `tc_register()`，产品在里面 `tc_attach`。
-5. **注册完成后**才对表里的点装 detour——先注册后装，中间不会出现「点已被拦但没 handler」的窗口。
-6. 游戏执行到点 → thunk 触发 → 设施装 `tc_call`、统一记录 → 调 handler。
-7. handler 可 `tc_call_next` 走 trampoline 执行原函数。
-8. 设施把返回值放进返回寄存器，回到游戏。
-9. Python 侧经 IPC 查状态、读记录、enable/disable（不在调用链上）。
+**handler 的并发**：同一产品的 handler **可能被多个游戏线程同时进入**，产品自己加锁或
+用原子量。
 
-## 8. 观察记录
+## 7. 启动流程（顺序是硬要求）
 
-- 每条：`seq`、`tid`、`qpc`、`alias`、`args`（按点表的 `copy_bytes` 拷贝）、`ret`、`truncated`。
-- `copy_bytes` 由签名表给，生成器写进点表；不给就用签名算出的最小字节数。
-- 回调内立即拷贝定长前缀，不保存调用方指针。
-- 有界环形缓冲，满时丢最旧；`first_seq`/`last_seq`/`dropped` 可查。
-- 落盘 `jsonl`，批量写，不在回调里做 I/O。
+```
+ 1. 校验 PE 三元组；用 `GetWindowThreadProcessId` 记下游戏主线程 id
+ 2. 复制 cfg（loader 那块内存在调用返回后释放）
+ 3. capture_init                      ← 必须在任何 start 之前
+ 4. pump_init
+ 5. ipc_pipe_open                     ← 只建管道，needs 判据要看它
+    失败 → 一个 hook 都不装，返回错误。此时第二个 dll 注进来也会因为同样原因起不来，
+           所以「两个设施都装 hook」不可能发生（§13）
+ 6. 遍历产品表：检查 needs；满足才调 start()      ← 产品的 claim 窗口
+    · `start` 里**禁止调 `tc_invoke`**（detour 还没装、pump 还没起），返回 `TC_ERR_PHASE`
+    · start 返回非 0（含 TC_ERR_TAKEN）：
+      **整批撤销该产品本次已 claim 的点与 verb**，标 TC_PRODUCT_DISABLED，继续下一个。
+      **不调它的 `stop`**：`stop` 只用于「曾经 start 成功、后来被 disable」的产品；
+      它已入队的 `tc_post` 任务照常跑完（`arg` 由 `fn` 释放）
+ 7. 设施自绑帧点 frame.tick                       ← 设施自己的 claim 窗口
+ 8. claim 表冻结（此后任何 claim 返回 TC_ERR_PHASE）
+ 9. 逐点 forward_hook_install         ← 入口字节在这一步变成 jmp
+    前置条件：全线程暂停（loader 保证）
+10. 逐点 bind                         ← 把 install 吐出的 trampoline 交给 dispatch
+11. 计算每个点的状态（LIVE / FAILED），写状态表
+12. 起 worker 线程；ipc_thread_start  ← 表已冻结
+13. 设施升 `TC_FACILITY_READY`（未 disabled 的产品状态置 RUNNING）
+14. 逐产品 ready(ok)；逐点落日志
+```
 
-## 9. 沿用与要改
+第 9/10 不能反：`next`（trampoline）是 `forward_hook_install` 的**输出参数**。
 
-**沿用**（已实现、真机验过）：
+## 8. 六条不变式
+
+1. **claim 只在第 6、7 步**。之后表冻结；运行期唯一可变的是每产品的 `active` 位。
+2. **`tc_product*` 静态令牌**，永不释放，停掉后仍可解引用。
+3. **`stop` 分两段**：`product.disable` 立刻返回（只翻 `active`，不阻塞 IPC）；产品的 `stop`
+   回调**延迟到该产品的在途计数归零之后**（设施每帧检查）。
+   **在途 = 未返回的 handler + `tc_post` 队列里还没跑完的任务**。handler 的进出由 `dispatch.c`
+   调 `tc_product_busy_enter/leave` 记（每产品一个计数，定义在 pump.c）。
+   `active` **只在 `tc_post` 入队时**判：已 disable 就返回 `TC_ERR_PHASE`、`arg` 不动
+   （**`start` 窗口内 `active` 视为 1**，所以 `start` 里可以 `tc_post`）；
+   一旦入队成功就保证 `fn` 跑且只跑一次，`arg` 由 `fn` 释放。**disable 不丢弃已入队的任务**。
+4. **`tick` 在游戏主线程**，`now_ms` = `GetTickCount64()` 毫秒；禁止阻塞；每帧每产品最多一次；
+   顺序按产品表声明序。
+5. **`tc_invoke` 的最终执行地是 pump（游戏主线程）**：主线程调用时直接同步执行，其他线程
+   （包括 worker）投给 pump 并等 `timeout_ms`。
+   主线程 id 在启动第 1 步用 `GetWindowThreadProcessId`（游戏主窗口的线程）取；帧点 handler 只做校验。
+   **id 未知且调用者就是主线程时返回 `TC_ERR_PHASE`**（不自等），其他线程才投 pump 并等。
+   **worker 任务里禁止调 `tc_invoke`**：worker 串行，任务等 pump 会把后续任务饿死到超时。
+6. **claim 排他**：一个点只能一个产品 claim，第二个返回 `TC_ERR_TAKEN` 且只影响它自己。
+   `tc_call_next` 恒为「执行原实现」。
+
+## 9. 执行模型
+
+表的最后一列是**代码最终跑在哪个线程**。
+
+| 想做的事 | 用哪个 | 跑在哪个线程 |
+|---|---|---|
+| 接管函数 | `tc_claim_point`（在 `start` 里） | handler 在各游戏线程上被调 |
+| 每帧算点东西 | `desc.tick`（`TC_NEED_FRAME`） | 游戏主线程（pump） |
+| 写文件、慢操作 | `tc_post` | worker（串行，与 pump 独立） |
+| 发起一次游戏调用 | `tc_invoke` | **最终在 pump（主线程）** |
+| 自定义 IPC 命令 | `tc_claim_verb`（在 `start` 里） | 回调在 IPC 线程 |
+| 记日志 | `tc_log` | 调用者线程（内部加锁） |
+
+## 10. 观测与记录
+
+- 每个被 claim 的点，设施在**调 handler 前后各记一条**（entry 记参数，exit 记返回值）。
+  产品不写一行记录代码。
+- 参数按 `min(copy_bytes, 8*argc)` 拷贝，不跟随指针。
+- 有界环、丢最旧，`first_seq`/`last_seq`/`dropped`/`truncated` 可查。
+- 落盘只在两个时点：`capture.flush`（显式请求）与进程退出；两次都是**整环截断重写文件**，
+  **环本身不清空、水位不重置**（记录还在，重复 flush 得到同一批）。**`product.disable` 不落盘**——
+  它只翻 `active` 位，不碰记录环。
+- **帧点不写 capture**（每帧一条会刷爆环）。
+
+## 11. IPC 协议 v3
+
+- 每个状态点带 `product` 字段。`points.enable` 与 `product.enable` 都只是**翻产品级 `active` 位**，
+  不 install、不碰 detour；区别是前者按点找到 owner、后者按产品名。
+- 新增 `products`（列出产品与状态）、`product.disable <name>`、`product.enable <name>`、
+  `capture.flush`。产品侧另有 `tc_capture_flush(p)` 做同样的事（不经过 IPC）。
+- `product.enable` 的前提是**该产品的 `stop` 已跑完**（否则延迟到达的 `stop` 会拆掉刚重启的）。
+- `agent.stop` 移除（全局停止不存在了）。
+- 版本不符回 `protocol_mismatch`，不静默断连。
+
+## 12. 沿用（已实现、真机验过）
 
 | 部分 | 位置 | 说明 |
 |---|---|---|
-| 注入 | `native/loader` | `--exe` 挂起注入 / `--pid` 暂停线程注入；唯一写目标进程的地方。注入后按**导出名**远端调启动函数（名字改由本设计指定） |
-| hook 机制 | `native/hook` | 5 字节 rel32 → 近地址 stub → 绝对跳；trampoline 拷 prologue；`disable` 恢复入口字节 |
+| 注入 | `native/loader` | `--exe` 挂起注入 / `--pid` 暂停线程注入；唯一写目标进程的地方 |
+| hook 机制 | `native/hook` | 5 字节 rel32 → 近地址 stub → 绝对跳；trampoline 拷序言；`disable` 恢复入口字节 |
 | 记录环 | `native/hook/ring.c` | 有界、丢最旧、可查水位 |
-| 主线程泵 | `native/agent/pump.c` | 单飞 + 在途闸门 + 停摆判据。**帧来源必须变成点表里的普通别名**（如 `frame.tick`），设施不许出现游戏函数名 |
-| IPC | `native/agent/ipc.c` | 命名管道、仅当前用户 DACL、校验客户端 |
-| Python 侧 | `libs/game_ipc.py` | 只做帧与超时 |
+| 签名生成 | `tools/gen_points.py` | 符号表 + 手写签名表 → `points_gen.c` / `thunks_gen.c` |
+| 调度 | `native/agent/dispatch.c` | 按签名生成 thunk、`tc_dispatch`、三种能力的分支 |
 
-**要改**（形状，不是机制）：
+## 13. 失败与安全
 
-- `native/agent/call.c` —— 按函数名找 `sim_do`、签名写死在 C 里，整段删掉，换成 §6 的通用 `call`。
-- `native/agent/hooks.c` —— 现在是四个观察 detour + 一个 call 桩，全删，换成 thunk + handler 表。
-- `native/agent/capture.c` —— `args` 恒 `[]`、`result` 恒 `null`，改成按点表真实记录。
-- `native/agent/ipc.c` —— 里面还有七个游戏函数名（`kKnownTargets`）、`sim_do` 专用分支、状态体直接吐 `targets`/`prologue`/`hookable`/`call_allowed`。状态协议要改成「别名 + 模式 + 命中数 + 记录水位」，不再有业务词。
-- `native/agent/profile.c` 与运行时画像 JSON —— 被编译期点表取代，删。
+- 同一进程已有设施 → loader 探管道拒绝注入，不碰目标进程。
+- **设施自己起不来**（IPC 建不出来）→ 一个 hook 都不装。第二个 dll 注进来会因为同样原因
+  也起不来，所以「两个设施同时装 hook」不可能发生——**不需要额外加命名对象**。
+- 构建身份不匹配 → 整体不装。
+- 单点装不上 → 该点标 `FAILED`，产品在 `ready(ok=0)` 里得知，其余照常。
+- **handler 自身异常：不拦**。没有 VEH，拦下也无法安全续跑。定位手段是 capture 的 entry/exit 缺口。
+- 面包屑：装点之后写一行，含真实装上的点名与数量。
+- 任一点以 replace 模式启用时，跨会话性能结论不可比较。
 
-## 10. 失败与安全
-
-- 同一进程已有设施在跑 → 第二个实例拒绝启动（`TC_FACILITY_ERR_STARTED`），loader 侧直接不注入。
-- 构建身份不匹配 → 整体不装，报 `build_mismatch`。
-- 单个点装不上（序言不符、地址解析失败）→ 该点不装，其余照常，逐点状态可见。
-- **handler 自身异常：不拦。** agent 侧没有 VEH（全仓只有 `backend/simplexc.c` 有），而拦下来也无法安全续跑。定位手段是 capture 的 entry/exit 缺口——entry 有、exit 没，就说明崩在哪个点。这是实现时实测后改的：为一行日志引入 TLS + 全局 VEH 不划算。
-- 面包屑：装点之后写一行，含真实装上的点名与数量；写失败就关掉已装的点（只翻启用位）再返回错误。
-- `<产品>.dll` 的导入表不得含 `SendInput`、`SetForegroundWindow`、`ShowWindow`、`PostMessage`。
-- 任一点以 replace 模式启用时，跨会话性能结论不可比较；状态里必须能看出谁在 replace。
-
-## 11. 验收
+## 14. 验收
 
 1. `tools/gen_points.py` 一条命令打印全部点（别名、模块、RVA、序言、签名、`copy_bytes`）。
 2. 缺签名的别名 → 生成器报错并指出是哪一条，不产出半张表。
 3. `objdump -p <产品>.dll | grep -Ei "SendInput|SetForegroundWindow|ShowWindow|PostMessage"` 无输出。
-4. `observe` 一个点，capture 里出现真实参数值与返回值（当前是 `args: []`、`result: null`）。
-5. `replace` 一个点，游戏行为改变，且前后两次记录能对比出差异。
-6. 同时 `replace` 两个点，互不影响。
-7. 产品 dll 里不出现任何游戏函数名——函数名只存在于点表。**验收用的测试产品除外**（`native/tests/facility_probe.c` 里的 `sim.preorder` 是它自己选的别名，不是设施的一部分）。
-8. 游戏更新后重跑生成器：构建 id 变了但仍然生成成功；把点表换进旧进程应被 `build_mismatch` 拒绝。
+4. `product.disable` 后不再有该产品的新调用，另一个产品不受影响（capture 环是共享的，不算）。
+5. 两个产品各 claim 不同点，各自 `tick` 按声明序执行。
+6. `tc_invoke` 在 handler 内、tick 内、IPC 线程内**串行**各调一次，都不超时。
+7. **`tc_post` 的任务确实跑在非主线程**：任务里打印线程 id，与 `tick` 里打印的不同；
+   两个任务按提交顺序执行（串行）。
+8. **`stop` 确实延迟**：`product.disable` 立刻返回；在 handler 正在跑时 disable，
+   `stop` 直到那次 handler 返回后的第一个 tick 才被调。
+9. 产品 dll 里不出现任何游戏函数名（测试产品除外）。
+10. 游戏更新后重跑生成器成功；把点表换进旧进程被 `build_mismatch` 拒绝。
 
-## 12. 未定
+## 15. 已知限制
 
-- 无符号表模块（`game_engine.dll` 只有导出目录）里非导出点的定位：字节扫描 + 人工确认的流程还没设计。
-- 同一 dll 里多个产品共用设施时的隔离；目前假设一个 dll 一个产品。
-- `copy_bytes` 对输出缓冲参数（如 `generate_source` 那种）怎么表达：现在只能声明「拷贝前 N 字节」，拿不到缓冲区长度。
+1. **一个点只能一个产品**。抢不到的那个标 disabled，不连累别人。
+2. **停掉的产品要等 `stop` 跑完才能 `product.enable`**；装失败的点不能事后启用。
+3. **`stop` 回调要等一帧**：在途归零后的下一个 tick 才调；帧停了就不会来。
+4. **capture 环、pump 队列、worker、IPC 管道是进程级单例**。按产品隔离的只有
+   「哪些 handler 被调用」和「哪些 verb 归你」。
+5. **装 hook 必须在全线程暂停的窗口内**（loader 保证），运行期不能装新点。
+6. **`frame.tick` 保留给设施**，产品 claim 它会拿到 `TC_ERR_ARG`（按 `kind` 拒绝，不是被抢）。
+7. **`g_busy` 是全进程单飞**：两个产品同时 `tc_invoke`，第二个拿 `TC_ERR_BUSY`。
+8. **worker 里不能调 `tc_invoke`**（会与 pump 互等）。
+9. **无符号表模块的非导出点**：字节扫描 + 人工确认的流程还没设计。
+
+## 16. 实现清单
+
+| 文件 | 改动 |
+|---|---|
+| `native/agent/facility.h` | **整份重写**（现在是 v2 的 `tc_attach` API，与 §6 冲突） |
+| `native/CMakeLists.txt` | 新增 `add_library(tc_facility STATIC ...)` + `PUBLIC native_hook native_forward` + `PUBLIC` include；`tc_agent`/`probe_product`/三个测试 target 改成链库 |
+| `native/agent/facility.c` | 重写 14 步；加 `tc_facility_anchor`；设施自绑帧点并在其中记主线程 id |
+| `native/agent/agent.c` / `agent.h` | 入口从 `agent_start(const char*)` 变 `tc_facility_main(const tc_config*)` |
+| `native/agent/dispatch.h` / `dispatch.c` | `tc_point_binding` 加 `owner`；状态分点级；加显式冻结 |
+| `native/agent/call.h` / `call.c` | 结果槽按产品分；主线程同步路径；`TC_ERR_BUSY` |
+| `native/agent/pump.c` / `pump.h` | **pump 队列与 worker 队列是两个独立数组**。`tc_invoke` 的项出队时查 `active`（不是 active 就丢弃，因为投递方还在等结果，会收到 `TC_ERR_NOT_CALLABLE`）；`tc_post` 的项**入队时**已判过 `active`，队列里不再丢。**删 `g_gate` 及两个 enter/leave 声明**；新增 worker 线程与它自己的队列；**在途计数挂每产品**，由 `dispatch.c` 调 `tc_product_busy_enter/leave` 维护（实现在 pump.c） |
+| `native/agent/capture.c` / `capture.h` | 记录加 `product` 字段（来自 `binding->owner`） |
+| `native/agent/ipc.c` / `ipc.h` | 协议 v3；拆 `ipc_pipe_open` / `ipc_thread_start`；加 `products`/`product.disable`/`product.enable`/`capture.flush` |
+| `native/loader/loader.c` | `--dll` 单独可用（自动找进程）；按 `tc_products` 符号找产品表；传 `tc_config` |
+| `libs/game_ipc.py` | `PROTOCOL_VERSION` 升 3；`OPS` 表加四个新命令 |
+| `tools/agent_cli.py` | 加 `products` / `product.disable` / `product.enable` / `capture.flush` |
+| `native/tests/*.c` | 三条测试改用新 API（`facility_probe.c` 尤其，它是验收样例） |
+| `docs/notes/2026-11-08-hook-infra-gap-close.md` 的「做了什么」节 | 「在途闸门」那条冻结/记录 → 改成「已删除，改用在途计数」 |

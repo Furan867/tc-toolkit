@@ -105,3 +105,12 @@ set_target_properties(probe_product PROPERTIES
   PREFIX ""
   OUTPUT_NAME "probe_product")
 target_link_libraries(probe_product PRIVATE tc_facility)
+
+# ---------------------------------------------------------------- 双产品验证件（§14-4/5/7/8）
+# 一个 dll 两个产品：单产品验不了「disable 一个不影响另一个」与「tick 按声明序」。
+# 与 probe_product 同形：只列自己的源文件 + 链 tc_facility。进 ALL，验证时直接拿它跑。
+add_library(dual_product SHARED tests/dual_product.c)
+set_target_properties(dual_product PROPERTIES
+  PREFIX ""
+  OUTPUT_NAME "dual_product")
+target_link_libraries(dual_product PRIVATE tc_facility)

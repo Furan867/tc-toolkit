@@ -32,7 +32,8 @@ typedef enum {
    （x64 每槽都是 8 字节）。 */
 typedef struct {
     uint8_t argc;
-    uint8_t ret; /* tc_kind：0 = void，1 = int，2 = ptr */
+    uint8_t ret;       /* tc_kind：0 = void，1 = int，2 = ptr */
+    uint8_t ret_width; /* 返回值的字节数；0 = void。取 32/64 位靠它，不能一律当 32 位 */
     uint8_t kind[TC_MAX_ARGS];
     uint8_t width[TC_MAX_ARGS];
 } tc_sig;

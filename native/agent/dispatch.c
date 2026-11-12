@@ -212,7 +212,15 @@ int tc_dispatch_invoke(unsigned point_index, const uint64_t* args, unsigned narg
     if (ret != NULL) {
         switch (b->sig->ret) {
         case TC_PTR: *ret = value; break;
-        case TC_INT: *ret = value & UINT64_C(0xffffffff); break; /* 窄返回值的高位是残留 */
+        case TC_INT:
+            /* 按签名宽度掩，不能一律当 32 位：i64 返回值掩到 32 位会把 -1 读成 0xFFFFFFFF。
+               宽的就是原值，窄的高位才是寄存器残留。 */
+            if (b->sig->ret_width >= 8) {
+                *ret = value;
+            } else {
+                *ret = value & ((UINT64_C(1) << (b->sig->ret_width * 8)) - 1);
+            }
+            break;
         default:     *ret = 0; break;
         }
     }

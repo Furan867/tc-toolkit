@@ -1,6 +1,6 @@
 /* 生成物：不要手改。改 tools/signatures.py 后重跑 tools/gen_points.py。
  *
- * tools/gen_points.py v1 | 2026-11-11T13:17:07Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
+ * tools/gen_points.py v1 | 2026-11-12T11:02:01Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
  * 点 8 个，唯一签名 8 个
  *
  * k_points.thunk 是函数指针转成 void*（points.h 里那个字段本来就是 void*）——
@@ -24,48 +24,56 @@ static const uint8_t k_prologue_sim_rotl[] = { 0x48, 0x89, 0xc8, 0x89, 0xd1 };
 static const tc_sig k_sig_2p_1i4_i1 = {
     .argc = 3,
     .ret = 1,
+    .ret_width = 1,
     .kind = { 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
     .width = { 8, 8, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 };
 static const tc_sig k_sig_1p_1i1_1i8_void = {
     .argc = 3,
     .ret = 0,
+    .ret_width = 0,
     .kind = { 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
     .width = { 8, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 };
 static const tc_sig k_sig_10p_void = {
     .argc = 10,
     .ret = 0,
+    .ret_width = 0,
     .kind = { 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0 },
     .width = { 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 0, 0, 0, 0, 0, 0 },
 };
 static const tc_sig k_sig_1p_1i4_void = {
     .argc = 2,
     .ret = 0,
+    .ret_width = 0,
     .kind = { 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
     .width = { 8, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 };
 static const tc_sig k_sig_2i8_i8 = {
     .argc = 2,
     .ret = 1,
+    .ret_width = 8,
     .kind = { 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
     .width = { 8, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 };
 static const tc_sig k_sig_1p_2i4_1p_void = {
     .argc = 4,
     .ret = 0,
+    .ret_width = 0,
     .kind = { 2, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
     .width = { 8, 4, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 };
 static const tc_sig k_sig_8p_void = {
     .argc = 8,
     .ret = 0,
+    .ret_width = 0,
     .kind = { 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0 },
     .width = { 8, 8, 8, 8, 8, 8, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0 },
 };
 static const tc_sig k_sig_1i8_1i4_i8 = {
     .argc = 2,
     .ret = 1,
+    .ret_width = 8,
     .kind = { 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
     .width = { 8, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 };
@@ -179,4 +187,4 @@ const tc_pe_id k_points_pe_id = {
     .timestamp = 0x6aa7a6cdu,
     .checksum = 0x955c2du,
 };
-const char k_points_stamp[] = "tools/gen_points.py v1 | 2026-11-11T13:17:07Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874";
+const char k_points_stamp[] = "tools/gen_points.py v1 | 2026-11-12T11:02:01Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874";

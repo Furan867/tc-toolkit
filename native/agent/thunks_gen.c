@@ -1,6 +1,6 @@
 /* 生成物：不要手改。改 tools/signatures.py 后重跑 tools/gen_points.py。
  *
- * tools/gen_points.py v1 | 2026-11-11T13:17:07Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
+ * tools/gen_points.py v1 | 2026-11-12T11:02:01Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
  *
  * 返回值按 ret_width 掩码，不能改成写窄返回类型：C 不保证高位清零（反汇编实测
  * 无 movzbl），脏高位会让游戏把 false 读成 true。

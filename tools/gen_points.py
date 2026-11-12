@@ -513,6 +513,7 @@ def _sig_initialiser(sig: Signature) -> str:
     return (
         f"    .argc = {sig.argc},\n"
         f"    .ret = {sig.ret},\n"
+        f"    .ret_width = {sig.ret_width},\n"
         f"    .kind = {{ {kinds} }},\n"
         f"    .width = {{ {widths} }},"
     )

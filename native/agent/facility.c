@@ -303,6 +303,9 @@ static void run_product_ticks(void) {
 
 /* tick 在前：返回值要透传就得靠 tc_call_next 写回 call */
 static void frame_handler(tc_call* c) {
+    /* `--exe` 路径注入时主窗口还没建，第 1 步的 find_main_thread() 拿到 0，而帧 handler 本来
+       就在主线程上跑 —— 不在这里补，tc_invoke 从别的线程会永远回 TC_ERR_PHASE。 */
+    if (agent_pump_main_tid() == 0) agent_pump_set_main_tid((unsigned long)GetCurrentThreadId());
     check_pending_stops();
     agent_pump_tick();
     run_product_ticks();
@@ -326,13 +329,25 @@ static int bind_point(unsigned index) {
 static int install_detour(unsigned index) {
     const tc_point* pt = &k_points[index];
     facility_point* p = &g_points[index];
-    if (pt->prologue == NULL || pt->thunk == NULL || pt->prologue_len < 5) return 0;
-    if (p->target == NULL) return 0;
+    /* 装不上的原因必须落盘：§13 说单点失败只影响自己，可没有原因就分不清是「游戏换了」
+       还是「这段内存不可写」，下次只能重来一遍。 */
+    if (pt->prologue == NULL || pt->thunk == NULL || pt->prologue_len < 5) {
+        tc_log(NULL, "install skip point=%u reason=no_gen prologue=%p thunk=%p len=%u\n",
+               index, (const void*)pt->prologue, (const void*)pt->thunk, pt->prologue_len);
+        return 0;
+    }
+    if (p->target == NULL) {
+        tc_log(NULL, "install skip point=%u reason=no_target alias=%s\n", index,
+               pt->alias != NULL ? pt->alias : "?");
+        return 0;
+    }
 
     MEMORY_BASIC_INFORMATION mbi;
     if (VirtualQuery(p->target, &mbi, sizeof mbi) == 0 || mbi.State != MEM_COMMIT ||
         (uintptr_t)p->target + pt->prologue_len >
             (uintptr_t)mbi.BaseAddress + mbi.RegionSize) {
+        tc_log(NULL, "install fail point=%u reason=vmem target=%p state=%lu\n", index,
+               p->target, (unsigned long)mbi.State);
         return 0;
     }
 
@@ -340,12 +355,15 @@ static int install_detour(unsigned index) {
     forward_hook* hook = NULL;
     if (forward_hook_install(p->target, pt->thunk, pt->prologue, pt->prologue_len,
                              pt->prologue_len, &hook, &original) != 0) {
+        tc_log(NULL, "install fail point=%u reason=forward_install target=%p len=%u\n", index,
+               p->target, pt->prologue_len);
         return 0;
     }
     p->hook = hook;
     p->next = original;
     p->installed = 1;
     if (!bind_point(index)) {
+        tc_log(NULL, "install fail point=%u reason=bind target=%p\n", index, p->target);
         forward_hook_disable(hook);
         p->hook = NULL;
         p->next = NULL;
@@ -495,6 +513,14 @@ int tc_facility_product_find(const char* name) {
     return -1;
 }
 
+/* 产品级 active 必须同步给 dispatch：handler 该不该跑是那边 `g_disabled` 决定的。
+   只翻本层的 g_active 会得到一个很坏的中间态——tick 停了、handler 还在跑。 */
+static void apply_active_to_points(unsigned product, int active) {
+    for (unsigned k = 0; k < k_points_count; ++k) {
+        if (g_points[k].owner == (int)product) (void)tc_dispatch_set_enabled(k, active);
+    }
+}
+
 int tc_facility_product_set_active(const char* name, int active) {
     if (active != 0 && active != 1) return TC_ERR_ARG;
     int index = tc_facility_product_find(name);
@@ -507,6 +533,7 @@ int tc_facility_product_set_active(const char* name, int active) {
         if (g_stop_pending[i] != 0) return TC_ERR_BUSY;
         g_active[i] = 1;
         g_state[i] = TC_PRODUCT_RUNNING;
+        apply_active_to_points(i, 1);
         return TC_ERR_NONE;
     }
 
@@ -514,6 +541,7 @@ int tc_facility_product_set_active(const char* name, int active) {
     g_active[i] = 0;
     g_state[i] = TC_PRODUCT_DISABLED;
     g_stop_pending[i] = 1;
+    apply_active_to_points(i, 0);
     return TC_ERR_NONE;
 }
 
@@ -635,9 +663,11 @@ __declspec(dllexport) int tc_facility_main(const tc_config* cfg) {
         g_points[i].claimed = 1;
     }
 
-    /* 8. 冻结：此后 claim 恒失败 */
+    /* 8. 关闭 claim 窗口：此后 claim 恒失败。
+       注意这里只改 g_phase，**不**调 tc_dispatch_freeze：那个函数是「点表不再接受新绑定」，
+       而 bind 是第 10 步的事。早先把它放在这里，结果每个点都在 bind 处回滚成 FAILED
+       （§7 把冻结写在第 8 步、bind 写在第 10 步，而 dispatch 的冻结语义比 §8-1 说的宽）。 */
     g_phase = PHASE_FROZEN;
-    (void)tc_dispatch_freeze();
 
     /* 9~10. 装 detour 与 bind；call 点没 detour，单独走一遍 bind */
     for (unsigned i = 0; i < k_points_count; ++i) {
@@ -655,6 +685,9 @@ __declspec(dllexport) int tc_facility_main(const tc_config* cfg) {
         }
         (void)install_detour(i);
     }
+
+    /* bind 全做完才真正冻结点表：再往后任何改动都是运行期改表，不存在。 */
+    (void)tc_dispatch_freeze();
 
     /* 11. 点状态与产品计数 */
     for (unsigned i = 0; i < k_points_count; ++i) {

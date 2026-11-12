@@ -1,11 +1,14 @@
 #!python3
-"""在游戏进程内那个 agent 的命名管道上敲命令（设计 §7/§8/§9）。
+"""在游戏进程内那个 agent 的命名管道上敲命令（设计 §7-§9/§11）。
 
     py tools/agent_cli.py ping              # 服务端还活着吗
     py tools/agent_cli.py status            # state / 逐 point / capture 水位 / pump
     py tools/agent_cli.py call <alias> --args 1,0x10,3   # 按别名调，实参逐槽给
     py tools/agent_cli.py points.disable sim.do
-    py tools/agent_cli.py capture-read      # 原始捕获的快照（不消费 ring）
+    py tools/agent_cli.py products          # 产品表：state / active / 点计数 / needs
+    py tools/agent_cli.py product-disable simplexc      # 只翻产品级 active 位
+    py tools/agent_cli.py capture-read      # 原始捕获的快照（不消费 ring，也不落盘）
+    py tools/agent_cli.py capture-flush     # 把 capture 环落盘（整环重写，环不清空）
 
 默认连 `tmp/agent/` 下**启动时间最新**的那一趟（loader 每注入一次建一个
 `<pid>_<starttime>/` 子目录）。带上 `--pid` 只在那一个进程的实例里挑最新。
@@ -56,6 +59,10 @@ OPS = {
     "points.enable": "points.enable",
     "points.disable": "points.disable",
     "capture-read": "capture.read",
+    "products": "products",
+    "product-disable": "product.disable",
+    "product-enable": "product.enable",
+    "capture-flush": "capture.flush",
 }
 
 _INSTANCE_NAME = re.compile(r"^(\d+)_(\d+)$")
@@ -153,18 +160,63 @@ def print_status(body: dict[str, Any]) -> None:
 
 
 def _print_points(points: Sequence[object]) -> None:
-    rows = [point for point in points if isinstance(point, dict)]
-    alias_width = max(len(str(row.get("alias", ""))) for row in rows)
+    """逐点一行。`owner` 是 v3 的字段：产品索引，或 `facility` / `none` 两个哨兵。"""
+    rows = [game_ipc.PointStatus.from_json(point) for point in points]
+    alias_width = max(len(row.alias) for row in rows)
     header = (f"{'alias'.ljust(alias_width)}  {'module':<12}  {'cap':<8}  "
-              f"{'installed':<9}  {'enabled':<7}  {'hits':>8}  rva")
+              f"{'installed':<9}  {'active':<6}  {'owner':<8}  {'hits':>8}  rva")
     print(header)
     for row in rows:
-        print(f"{str(row.get('alias', '-')).ljust(alias_width)}  "
-              f"{str(row.get('module', '-')):<12}  "
-              f"{str(row.get('cap', '-')):<8}  "
-              f"{_flag(row.get('installed')):<9}  "
-              f"{_flag(row.get('enabled')):<7}  "
-              f"{str(row.get('hits', '-')):>8}  {row.get('rva', '-')}")
+        print(f"{row.alias.ljust(alias_width)}  "
+              f"{row.module:<12}  "
+              f"{row.cap:<8}  "
+              f"{_flag(row.installed):<9}  "
+              f"{_flag(row.active):<6}  "
+              f"{_owner_label(row.owner):<8}  "
+              f"{row.hits:>8}  {row.rva}")
+
+
+def _owner_label(owner: int) -> str:
+    if owner == game_ipc.OWNER_FACILITY:
+        return "facility"
+    if owner == game_ipc.OWNER_NONE:
+        return "none"
+    return str(owner)
+
+
+def _needs_label(needs: object) -> str:
+    """`needs` 是位掩码：印成名字。剩下的位照原值印 —— 它只能来自版本错位，不能悄悄消失。"""
+    if not isinstance(needs, int):
+        return str(needs)
+    names: list[str] = []
+    known = 0
+    for name, bit in game_ipc.NEEDS.items():
+        known |= bit
+        if needs & bit:
+            names.append(name)
+    rest = needs & ~known
+    if rest:
+        names.append(f"0x{rest:x}")
+    return ",".join(names) if names else "-"
+
+
+def print_products(body: dict[str, Any]) -> None:
+    """`products`：一行一个产品。`points_*` 是 claim 的三个计数（owned 里 live 是真装上的）。"""
+    products = [row for row in body.get("products") or [] if isinstance(row, dict)]
+    if not products:
+        print("products      （空：这份构建里没有产品）")
+        return
+    name_width = max(len(str(row.get("name", ""))) for row in products)
+    print(f"{'name'.ljust(name_width)}  {'state':<9}  {'active':<6}  "
+          f"{'points_owned':>12}  {'points_live':>11}  {'points_failed':>13}  needs")
+    for row in products:
+        print(f"{str(row.get('name', '-')).ljust(name_width)}  "
+              f"{str(row.get('state', '-')):<9}  "
+              f"{_flag(row.get('active')):<6}  "
+              f"{str(row.get('points_owned', '-')):>12}  "
+              f"{str(row.get('points_live', '-')):>11}  "
+              f"{str(row.get('points_failed', '-')):>13}  "
+              f"{_needs_label(row.get('needs'))}")
 
 
 def print_capture(body: dict[str, Any]) -> None:
@@ -200,6 +252,8 @@ def _print_body(command: str, body: object) -> int:
             print_status(body)
         elif command == "capture-read":
             print_capture(body)
+        elif command == "products":
+            print_products(body)
         else:
             print_body(body)
         return EXIT_OK
@@ -211,11 +265,14 @@ def _print_body(command: str, body: object) -> int:
     return EXIT_REQUEST_FAILED
 
 
-def _payload(command: str, args: argparse.Namespace) -> object:
-    if command == "call":
+def _payload(op: str, args: argparse.Namespace) -> object:
+    """按 **op 名**而不是子命令名分支：`product-disable` → `product.disable`，两者拼写不同。"""
+    if op == "call":
         return {"target": args.alias, "args": list(args.args)}
-    if command in ("points.enable", "points.disable"):
+    if op in ("points.enable", "points.disable"):
         return {"alias": args.alias}
+    if op in ("product.enable", "product.disable"):
+        return {"name": args.name}
     return None
 
 
@@ -231,12 +288,17 @@ def run(command: str, instance: AgentInstance, args: argparse.Namespace) -> int:
         return EXIT_NO_AGENT
     with client:
         try:
-            body = client.request(OPS[command], _payload(command, args),
+            body = client.request(OPS[command], _payload(OPS[command], args),
                                   timeout=_request_timeout(args))
         except (game_ipc.IpcError, OSError) as exc:
             print(f"{command} 失败（pid {instance.pid}）：{exc}", file=sys.stderr)
             return EXIT_REQUEST_FAILED
-    return _print_body(command, body)
+    try:
+        return _print_body(command, body)
+    except ValueError as exc:
+        print(f"agent 回的 {command} 不合协议 v{game_ipc.PROTOCOL_VERSION}：{exc}",
+              file=sys.stderr)
+        return EXIT_REQUEST_FAILED
 
 
 def _request_timeout(args: argparse.Namespace) -> float | None:
@@ -294,7 +356,15 @@ def build_parser() -> argparse.ArgumentParser:
     enable.add_argument("alias", help="点表别名，例如 sim.do")
     disable = commands.add_parser("points.disable", help="停用一个点（别名）")
     disable.add_argument("alias", help="点表别名，例如 sim.do")
-    commands.add_parser("capture-read", help="原始捕获快照（不消费 ring）")
+    commands.add_parser("capture-read", help="原始捕获快照（不消费 ring，也不落盘）")
+    commands.add_parser("capture-flush", help="把 capture 环落盘（整环截断重写，环不清空）")
+    commands.add_parser("products", help="列出产品：state / active / 点计数 / needs")
+    product_enable = commands.add_parser(
+        "product-enable", help="按产品名重新启用（只翻 active 位；stop 跑完才允许）")
+    product_enable.add_argument("name", help="产品名，例如 simplexc")
+    product_disable = commands.add_parser(
+        "product-disable", help="按产品名停用（只翻 active 位，stop 延迟到下一个 tick）")
+    product_disable.add_argument("name", help="产品名，例如 simplexc")
     return parser
 
 

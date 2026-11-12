@@ -1,32 +1,26 @@
-/* 主线程调用通道：按别名向点表里的任意点发起一次调用，排队、等待与错误归因都在这里。
+/* 按别名向点表里的任意点发起一次调用。
    原函数碰的是关卡/仿真状态，那些状态只在主线程被读改写（见 dispatch.h），所以发起方
-   （IPC 线程）只能把任务投给 pump。 */
+   （IPC 线程、worker）只能把任务投给 pump；主线程自己调就直接同步跑，不绕队列。 */
 #ifndef AGENT_CALL_H
 #define AGENT_CALL_H
 
 #include <stdint.h>
 
-typedef enum {
-    AGENT_CALL_OK = 0,
-    AGENT_CALL_BAD_ALIAS,    /* 点表里没这个别名，或 nargs 超过签名的 argc */
-    AGENT_CALL_NOT_CALLABLE, /* 有别名但没有原入口：模块没加载 / 序言不符 / 没绑上 */
-    AGENT_CALL_PUMP_MISSING, /* 帧点没装上：任务投出去也没人执行 */
-    AGENT_CALL_PUMP_STALLED, /* 投出去之后帧停了 */
-    AGENT_CALL_BUSY,         /* 已有一次在途 */
-    AGENT_CALL_TIMEOUT,      /* 超时 */
-} agent_call_err;
-
 /**
  * @brief 发起一次调用并等结果。
  *
- * @param args      按别名签名逐槽填，nargs <= 签名的 argc，少的槽按 0 传。
- * @param ret       可为 NULL；非 NULL 时写回返回值（void 点恒 0）。
+ * @param owner      发起方（产品索引，或 `TC_OWNER_FACILITY`）；共用一条单飞槽。
+ * @param args       按别名签名逐槽填，nargs <= 签名的 argc，少的槽按 0 传。
+ * @param ret        可为 NULL；非 NULL 时写回返回值（void 点恒 0）。
  * @param timeout_ms 整个等待的总预算，0 = 默认 10 s。
- * @return agent_call_err 的一档。
- * @warning 一次只允许一个在途调用，第二次立刻回 BUSY，不排队。超时/停摆之后那条任务可能还在
- *          队列里、之后某一帧照样执行——拿到非 OK 就不要再假定游戏状态。
+ * @return `TC_ERR_*` 的一档：`TC_ERR_NONE` 成功；`TC_ERR_UNKNOWN_ALIAS` 没这个别名；
+ *         `TC_ERR_ARG` nargs 超签名；`TC_ERR_NOT_CALLABLE` 没有原入口；
+ *         `TC_ERR_PHASE` 调用者是主线程但主线程 id 未知（不自等）,或 pump 没装；
+ *         `TC_ERR_BUSY` 已有一次在途；`TC_ERR_TIMEOUT` 超时或帧停摆。
+ * @note 一次只允许一个在途调用，第二次立刻回 BUSY，不排队。超时/停摆之后那条任务可能还在
+ *       队列里、之后某一帧照样执行——拿到非 NONE 就不要再假定游戏状态。
  */
-agent_call_err agent_call_submit(const char* alias, const uint64_t* args, unsigned nargs,
-                                 unsigned timeout_ms, uint64_t* ret);
+int tc_call_submit(int owner, const char* alias, const uint64_t* args, unsigned nargs,
+                   unsigned timeout_ms, uint64_t* ret);
 
 #endif /* AGENT_CALL_H */

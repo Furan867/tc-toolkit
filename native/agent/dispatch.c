@@ -1,23 +1,28 @@
+/* 绑定表与三种能力的通路：thunk 进来 → 记 entry → handler → 原实现 → 记 exit；另有一条不经 detour
+   的路（tc_dispatch_invoke，tc_invoke 发起）只调原实现。
+   表在启动期写完就冻结（spec §7 第 8 步），热路径上只读不可变数据 + 一个启用位，所以这里没有锁。 */
 #include "dispatch.h"
 
 #include "capture.h"
+#include "facility_internal.h" /* tc_facility_product_at：owner 索引 → 产品令牌 */
+#include "pump.h"              /* 在途计数：产品的 stop 延迟到它归零 */
 
 #include <windows.h>
 
 #include <stddef.h>
-#include <string.h>
 
 #define TC_DISPATCH_MAX_POINTS 64
 
+/* 一次调用。handler 返回后它就失效（在 tc_dispatch 的栈上），别存到 handler 之外。 */
 struct tc_call {
-    unsigned        point;
+    const char*     alias;       /* 指向点表，进程生命期内有效 */
     const tc_sig*   sig;
-    const uint64_t* args;
-    uint64_t*       args_owned;
-    void*           next;
+    const uint64_t* param_block; /* thunk 搬过来的实参：寄存器到这儿已经还原不回去了 */
+    void*           next;        /* 原实现入口（现实里是 trampoline），NULL = 这个点没装上 */
+    unsigned        point;
+    int             owner;       /* 产品索引 / TC_OWNER_FACILITY / TC_OWNER_NONE */
     uint64_t        ret;
-    int             next_done;
-    int             ret_set;
+    int             next_called; /* handler 走过 tc_call_next / tc_return_void 吗 */
 };
 
 static tc_point_binding g_points[TC_DISPATCH_MAX_POINTS];
@@ -29,6 +34,9 @@ static unsigned char g_disabled[TC_DISPATCH_MAX_POINTS];
 /* 只数真进到 handler 的那一次：bypass 与没绑 handler 的调用不算，否则「被拦过」会当成「热」 */
 static volatile LONG64 g_hits[TC_DISPATCH_MAX_POINTS];
 
+/* 启动期单线程写完即冻结，之后只读：用 int 而不是原子量，热路径因此不用付一次锁前缀 */
+static int g_frozen;
+
 uint64_t tc_dispatch_hits(unsigned point_index)
 {
     if (point_index >= TC_DISPATCH_MAX_POINTS) return 0;
@@ -37,23 +45,47 @@ uint64_t tc_dispatch_hits(unsigned point_index)
 
 int tc_dispatch_set_enabled(unsigned point_index, int enabled)
 {
-    if (point_index >= TC_DISPATCH_MAX_POINTS) return 1;
+    if (point_index >= TC_DISPATCH_MAX_POINTS) return TC_ERR_ARG;
+    if (enabled != 0 && enabled != 1) return TC_ERR_ARG;
     g_disabled[point_index] = enabled ? 0u : 1u;
     return 0;
 }
 
+int tc_dispatch_freeze(void)
+{
+    if (g_frozen) return TC_ERR_PHASE;
+    g_frozen = 1;
+    return 0;
+}
+
+int tc_dispatch_frozen(void)
+{
+    return g_frozen;
+}
+
 int tc_dispatch_bind(unsigned point_index, const tc_point_binding* binding)
 {
-    if (binding == NULL || binding->sig == NULL) return 0;
-    if (binding->sig->argc > TC_MAX_ARGS) return 0;
-    if (binding->sig->ret != 0 && binding->sig->ret != TC_INT && binding->sig->ret != TC_PTR) return 0;
-    if (binding->cap != TC_OBSERVE && binding->cap != TC_REPLACE && binding->cap != TC_CALL) return 0;
-    if (point_index >= TC_DISPATCH_MAX_POINTS) return 1;
-    if (binding->cap != TC_CALL && binding->handler == NULL) return 2;
+    if (g_frozen) return TC_ERR_PHASE;
+    if (binding == NULL || binding->sig == NULL) return TC_ERR_ARG;
+    if (binding->sig->argc > TC_MAX_ARGS) return TC_ERR_ARG;
+    /* tc_sig 是生成物，ret 只可能是三档；这里还拦得住「改了 signatures.py 没重跑生成器」 */
+    if (binding->sig->ret != TC_VOID && binding->sig->ret != TC_INT && binding->sig->ret != TC_PTR)
+        return TC_ERR_ARG;
+    if (binding->cap != TC_OBSERVE && binding->cap != TC_REPLACE && binding->cap != TC_CALL)
+        return TC_ERR_ARG;
+    if (point_index >= TC_DISPATCH_MAX_POINTS) return TC_ERR_ARG;
+    if (binding->cap != TC_CALL && binding->handler == NULL) return TC_ERR_ARG;
 
     g_points[point_index] = *binding;
     if (g_points_bound <= point_index) g_points_bound = point_index + 1;
-    return 3;
+    return 0;
+}
+
+int tc_dispatch_owner(unsigned point_index)
+{
+    if (point_index >= TC_DISPATCH_MAX_POINTS) return TC_OWNER_NONE;
+    if (g_points[point_index].sig == NULL) return TC_OWNER_NONE;
+    return g_points[point_index].owner;
 }
 
 static const tc_point_binding* point_binding(unsigned point_index)
@@ -113,108 +145,94 @@ static uint64_t invoke_original(void* target, const uint64_t* a, unsigned argc)
 long long tc_arg_int(const tc_call* c, int i)
 {
     if (c == NULL || i < 0 || (unsigned)i >= c->sig->argc) return 0;
-    return (long long)c->args[i];
+    return (long long)c->param_block[i];
 }
 
 void* tc_arg_ptr(const tc_call* c, int i)
 {
     if (c == NULL || i < 0 || (unsigned)i >= c->sig->argc) return NULL;
-    return (void*)(uintptr_t)c->args[i];
+    return (void*)(uintptr_t)c->param_block[i];
 }
 
 void tc_set_ret_int(tc_call* c, long long v)
 {
     if (c == NULL) return;
     c->ret = (uint64_t)v;
-    c->ret_set = 1;
 }
 
 void tc_return_void(tc_call* c)
 {
     if (c == NULL) return;
     c->ret = 0;
-    c->ret_set = 1;
-    c->next_done = 1;
+    c->next_called = 1;
 }
 
 void tc_call_next(tc_call* c)
 {
-    if (c == NULL || c->next_done) return;
-    c->next_done = 1;
+    if (c == NULL || c->next_called) return;
+    c->next_called = 1;
     if (c->next == NULL) return;
-
-    const uint64_t* args = c->args;
-    unsigned argc = c->sig->argc;
-    uint64_t ret = invoke_original(c->next, args, argc);
-    c->ret = ret;
-    c->ret_set = 1;
+    c->ret = invoke_original(c->next, c->param_block, c->sig->argc);
+    /* void 点不拿 RAX 里的残留冒充返回值 */
+    if (c->sig->ret == TC_VOID) c->ret = 0;
 }
 
-static int alias_point_index(const char* alias)
+uint64_t tc_call_result(const tc_call* c)
 {
-    if (alias == NULL || alias[0] == '\0') return -1;
-    for (unsigned i = 0; i < k_points_count; ++i) {
-        if (k_points[i].alias != NULL && strcmp(k_points[i].alias, alias) == 0) return (int)i;
-    }
-    return -1;
-}
-
-tc_call* tc_call_new(const char* alias)
-{
-    int index = alias_point_index(alias);
-    if (index < 0) return NULL;
-    const tc_sig* sig = k_points[index].sig;
-    if (sig == NULL || sig->argc > TC_MAX_ARGS) return NULL;
-
-    size_t need = sizeof(tc_call) + (size_t)sig->argc * sizeof(uint64_t);
-    tc_call* c = (tc_call*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, need);
-    if (c == NULL) return NULL;
-    c->point = (unsigned)index;
-    c->sig = sig;
-    c->args_owned = sig->argc > 0 ? (uint64_t*)(c + 1) : NULL;
-    c->args = c->args_owned;
-    return c;
-}
-
-void tc_call_set_int(tc_call* c, int i, long long v)
-{
-    if (c == NULL || c->args_owned == NULL) return;
-    if (i < 0 || (unsigned)i >= c->sig->argc) return;
-    c->args_owned[i] = (uint64_t)v;
-}
-
-void tc_call_set_ptr(tc_call* c, int i, void* p)
-{
-    if (c == NULL || c->args_owned == NULL) return;
-    if (i < 0 || (unsigned)i >= c->sig->argc) return;
-    c->args_owned[i] = (uint64_t)(uintptr_t)p;
-}
-
-int tc_call_invoke(tc_call* c)
-{
-    if (c == NULL) return 1;
-    const tc_point_binding* b = point_binding(c->point);
-    if (b == NULL || b->next == NULL) return 2;
-
-    const uint64_t* args = c->args;
-    unsigned argc = b->sig->argc;
-    uint64_t ret = invoke_original(b->next, args, argc);
-    c->ret = b->sig->ret == 0 ? 0u : ret;
-    c->ret_set = 1;
-    c->next_done = 1;
-    return 0;
-}
-
-uint64_t tc_call_ret(const tc_call* c)
-{
-    if (c == NULL || !c->ret_set) return 0;
+    if (c == NULL) return 0;
     return c->ret;
 }
 
-void tc_call_free(tc_call* c)
+tc_product* tc_call_product(const tc_call* c)
 {
-    if (c == NULL) return;
-    HeapFree(GetProcessHeap(), 0, c);
+    /* 设施自留点与自己伪造的 owner 都不是产品，没有令牌可给 */
+    if (c == NULL || c->owner < 0) return NULL;
+    return tc_facility_product_at((unsigned)c->owner);
+}
+
+const char* tc_call_alias(const tc_call* c)
+{
+    if (c == NULL) return NULL;
+    return c->alias;
+}
+
+int tc_dispatch_invoke(unsigned point_index, const uint64_t* args, unsigned nargs, uint64_t* ret)
+{
+    if (point_index >= TC_DISPATCH_MAX_POINTS) return TC_ERR_ARG;
+    const tc_point_binding* b = point_binding(point_index);
+    if (b == NULL || b->next == NULL) return TC_ERR_NOT_CALLABLE;
+    if (nargs > (unsigned)b->sig->argc) return TC_ERR_ARG;
+    if (args == NULL && nargs > 0) return TC_ERR_ARG;
+
+    /* 缺的槽按 0 传：调用方只填它知道的那几个，剩下的由签名补零，而不是读栈上的残留 */
+    uint64_t slots[TC_MAX_ARGS] = {0};
+    for (unsigned i = 0; i < nargs; ++i) slots[i] = args[i];
+
+    const uint64_t value = invoke_original(b->next, slots, (unsigned)b->sig->argc);
+    if (ret != NULL) {
+        switch (b->sig->ret) {
+        case TC_PTR: *ret = value; break;
+        case TC_INT: *ret = value & UINT64_C(0xffffffff); break; /* 窄返回值的高位是残留 */
+        default:     *ret = 0; break;
+        }
+    }
+    return TC_ERR_NONE;
+}
+
+/* 在途计数只认产品：设施自留点（TC_OWNER_FACILITY）与没绑的点扣不到「哪个产品还在跑」上 */
+static int owner_is_product(int owner)
+{
+    return owner >= 0;
+}
+
+static void call_handler(const tc_point_binding* b, tc_call* c)
+{
+    InterlockedIncrement64(&g_hits[c->point]);
+    /* 成对且同判据：中途不留半次计数，否则产品的 stop 永远等不到归零 */
+    const int counted = owner_is_product(b->owner);
+    if (counted) tc_product_busy_enter((unsigned)b->owner);
+    b->handler(c);
+    if (counted) tc_product_busy_leave((unsigned)b->owner);
 }
 
 uint64_t tc_dispatch(unsigned point_index, const uint64_t* param_block)
@@ -225,34 +243,35 @@ uint64_t tc_dispatch(unsigned point_index, const uint64_t* param_block)
     const tc_point* point = point_index < k_points_count ? &k_points[point_index] : NULL;
     /* 帧点是设施内部拨帧用的，不是观察对象：每帧记一条，一秒就把环刷满、把真记录挤掉。 */
     const int record = point == NULL || point->kind != TC_POINT_FRAME;
-    if (record) agent_capture_note_enter(point_index, point, param_block);
+    if (record) agent_capture_note_enter(b->owner, point_index, point, param_block);
 
     /* 停用只跳过 handler：入口字节仍是 jmp，原实现照跑；call 点不看这一位（它没装 detour） */
     const int bypass = g_disabled[point_index] != 0;
 
     tc_call c;
-    c.point = point_index;
+    c.alias = point != NULL ? point->alias : NULL;
     c.sig = b->sig;
-    c.args = param_block;
+    c.param_block = param_block;
     c.next = b->next;
+    c.point = point_index;
+    c.owner = b->owner;
     c.ret = 0;
-    c.next_done = 0;
-    c.ret_set = 0;
+    c.next_called = 0;
 
     switch (b->cap) {
     case TC_OBSERVE:
-        if (!bypass && b->handler != NULL) {
-            InterlockedIncrement64(&g_hits[point_index]);
-            b->handler(&c);
-        }
-        if (!c.next_done && !c.ret_set) tc_call_next(&c);
+        if (!bypass && b->handler != NULL) call_handler(b, &c);
+        /* observe 下 tc_call_next 是可选的：handler 什么都不做也要放行原实现 */
+        if (!c.next_called) tc_call_next(&c);
         break;
     case TC_REPLACE:
-        if (!bypass && b->handler != NULL) {
-            InterlockedIncrement64(&g_hits[point_index]);
-            b->handler(&c);
+        if (bypass || b->handler == NULL) {
+            /* 停用与没 handler 都退回原实现，与「从来没被接管过」一致 */
+            tc_call_next(&c);
+        } else {
+            /* 不补调：返回值只来自 handler（没调 next 就是 tc_set_ret_int 设的那个） */
+            call_handler(b, &c);
         }
-        if (bypass) tc_call_next(&c);
         break;
     case TC_CALL:
     default:
@@ -260,8 +279,8 @@ uint64_t tc_dispatch(unsigned point_index, const uint64_t* param_block)
         break;
     }
 
-    if (record) agent_capture_note_exit(point_index, point, c.ret);
+    if (record) agent_capture_note_exit(b->owner, point_index, point, c.ret);
 
-    if (b->sig->ret == 0) return 0;
+    if (b->sig->ret == TC_VOID) return 0;
     return c.ret;
 }

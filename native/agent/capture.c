@@ -11,6 +11,7 @@
 #define CAPTURE_CAPACITY 4096
 #define CAPTURE_SLOT sizeof(agent_capture_entry)
 #define CAPTURE_LINE 1024
+#define CAPTURE_NAME "capture.jsonl"
 
 static forward_ring* g_ring;
 static char g_capture_path[MAX_PATH];
@@ -20,7 +21,7 @@ static volatile LONG64 g_args_clamped;
 typedef char capture_slot_is_packed[
     sizeof(agent_capture_entry) == 32 + AGENT_CAPTURE_ARGS_MAX ? 1 : -1];
 
-static void fill_header(agent_capture_entry* rec, uint32_t target_index,
+static void fill_header(agent_capture_entry* rec, int owner, uint32_t target_index,
                         agent_capture_target_source source, agent_capture_phase phase) {
     LARGE_INTEGER qpc;
     QueryPerformanceCounter(&qpc);
@@ -30,28 +31,36 @@ static void fill_header(agent_capture_entry* rec, uint32_t target_index,
     rec->target_index = target_index;
     rec->phase = (uint8_t)phase;
     rec->target_source = (uint8_t)source;
+    rec->product = (int16_t)owner;
+}
+
+/* <cfg 目录>/capture.jsonl：cfg_path 是 `<cfg 目录>/<某个文件>`，只取目录名，不猜 tmp/。
+   拼完再规范成绝对路径——IPC 侧把它报给人看时要能直接拿去开。 */
+static void resolve_path(const char* cfg_path) {
+    const char* sep = strrchr(cfg_path, '\\');
+    const char* fwd = strrchr(cfg_path, '/');
+    if (fwd != NULL && (sep == NULL || fwd > sep)) sep = fwd;
+    size_t dir_len = sep != NULL ? (size_t)(sep - cfg_path) + 1u : 0u;
+    size_t name_len = sizeof CAPTURE_NAME; /* 含 NUL */
+    if (dir_len + name_len > sizeof g_capture_path) return;
+    char joined[MAX_PATH];
+    memcpy(joined, cfg_path, dir_len);
+    memcpy(joined + dir_len, CAPTURE_NAME, name_len);
+    DWORD n = GetFullPathNameA(joined, (DWORD)sizeof g_capture_path, g_capture_path, NULL);
+    if (n == 0 || (size_t)n >= sizeof g_capture_path) g_capture_path[0] = '\0';
 }
 
 static uint8_t ret_width_of(const tc_sig* sig) {
-    if (sig == NULL || sig->ret == 0) return 0;
+    if (sig == NULL || sig->ret == TC_VOID) return 0;
     return sig->ret == TC_PTR ? 8 : 4;
 }
 
-int agent_capture_init(const char* cfg) {
+int agent_capture_init(const char* cfg_path) {
     if (g_ring != NULL) return 0;
     g_ring = forward_ring_create(CAPTURE_CAPACITY, CAPTURE_SLOT);
     InterlockedExchange64(&g_args_clamped, 0);
     g_capture_path[0] = '\0';
-    if (cfg != NULL && cfg[0] != '\0') {
-        const char* slash = strrchr(cfg, '\\');
-        if (slash != NULL) {
-            size_t dir_len = (size_t)(slash - cfg) + 1;
-            if (dir_len + sizeof "capture.jsonl" <= sizeof g_capture_path) {
-                memcpy(g_capture_path, cfg, dir_len);
-                memcpy(g_capture_path + dir_len, "capture.jsonl", sizeof "capture.jsonl");
-            }
-        }
-    }
+    if (cfg_path != NULL && cfg_path[0] != '\0') resolve_path(cfg_path);
     return g_ring == NULL ? 1 : 0;
 }
 
@@ -61,11 +70,11 @@ void agent_capture_shutdown(void) {
     g_capture_path[0] = '\0';
 }
 
-void agent_capture_note_enter(uint32_t point_index, const tc_point* point,
+void agent_capture_note_enter(int owner, uint32_t point_index, const tc_point* point,
                               const uint64_t* param_block) {
     if (g_ring == NULL) return;
     agent_capture_entry rec;
-    fill_header(&rec, point_index, AGENT_CAPTURE_TARGET_POINT, AGENT_CAPTURE_ENTRY);
+    fill_header(&rec, owner, point_index, AGENT_CAPTURE_TARGET_POINT, AGENT_CAPTURE_ENTRY);
     if (point != NULL && point->sig != NULL && param_block != NULL) {
         /* 上限是 min(copy_bytes, 8*argc)：copy_bytes 是生成器手写的值、可能写大，照它拷就读到 param_block 末尾之外 */
         size_t block_bytes = (size_t)point->sig->argc * 8u;
@@ -82,10 +91,11 @@ void agent_capture_note_enter(uint32_t point_index, const tc_point* point,
     (void)forward_ring_write(g_ring, &rec, sizeof rec);
 }
 
-void agent_capture_note_exit(uint32_t point_index, const tc_point* point, uint64_t ret) {
+void agent_capture_note_exit(int owner, uint32_t point_index, const tc_point* point,
+                             uint64_t ret) {
     if (g_ring == NULL) return;
     agent_capture_entry rec;
-    fill_header(&rec, point_index, AGENT_CAPTURE_TARGET_POINT, AGENT_CAPTURE_EXIT);
+    fill_header(&rec, owner, point_index, AGENT_CAPTURE_TARGET_POINT, AGENT_CAPTURE_EXIT);
     uint8_t width = ret_width_of(point != NULL ? point->sig : NULL);
     rec.ret_width = width;
     /* void 点记 0 且 ret_width = 0：落盘写 null，别拿 0 冒充真返回值 */
@@ -163,29 +173,49 @@ static int format_record(char* line, size_t cap, uint64_t seq, const agent_captu
                   rec->truncated != 0 ? "true" : "false");
 }
 
-void agent_capture_flush(void) {
-    if (g_ring == NULL || g_capture_path[0] == '\0') return;
+int agent_capture_flush(void) {
+    if (g_ring == NULL) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return (int)ERROR_INVALID_HANDLE;
+    }
+    if (g_capture_path[0] == '\0') {
+        SetLastError(ERROR_PATH_NOT_FOUND);
+        return (int)ERROR_PATH_NOT_FOUND;
+    }
     uint64_t first_seq = 0;
     uint64_t last_seq = 0;
     agent_capture_stats(&first_seq, &last_seq, NULL, NULL);
     size_t count = last_seq >= first_seq && first_seq != 0 ? (size_t)(last_seq - first_seq + 1) : 0;
     if (count > CAPTURE_CAPACITY) count = CAPTURE_CAPACITY;
-    if (count == 0) return;
+
     /* 一条记录 160 字节，整环 640KB：别放栈上（ipc 线程的栈没这么大） */
-    agent_capture_entry* entries =
-        (agent_capture_entry*)HeapAlloc(GetProcessHeap(), 0, count * sizeof *entries);
-    if (entries == NULL) return;
-    size_t n = agent_capture_read(entries, count);
+    agent_capture_entry* entries = count == 0 ? NULL
+        : (agent_capture_entry*)HeapAlloc(GetProcessHeap(), 0, count * sizeof *entries);
+    if (count != 0 && entries == NULL) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return (int)ERROR_NOT_ENOUGH_MEMORY;
+    }
+    size_t n = count == 0 ? 0 : agent_capture_read(entries, count);
+
+    /* CREATE_ALWAYS 而不是 OPEN_ALWAYS：整环截断重写，上一轮的记录一条都不留 */
     HANDLE file = CreateFileA(g_capture_path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file != INVALID_HANDLE_VALUE) {
-        char line[CAPTURE_LINE];
-        for (size_t i = 0; i < n; ++i) {
-            if (!format_record(line, sizeof line, first_seq + i, &entries[i])) continue;
-            DWORD wrote = 0;
-            (void)WriteFile(file, line, (DWORD)strlen(line), &wrote, NULL);
-        }
-        CloseHandle(file);
+    if (file == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();
+        if (entries != NULL) HeapFree(GetProcessHeap(), 0, entries);
+        return (int)err;
     }
-    HeapFree(GetProcessHeap(), 0, entries);
+    char line[CAPTURE_LINE];
+    for (size_t i = 0; i < n; ++i) {
+        if (!format_record(line, sizeof line, first_seq + i, &entries[i])) continue;
+        DWORD wrote = 0;
+        (void)WriteFile(file, line, (DWORD)strlen(line), &wrote, NULL);
+    }
+    CloseHandle(file);
+    if (entries != NULL) HeapFree(GetProcessHeap(), 0, entries);
+    return 0;
+}
+
+const char* agent_capture_path(void) {
+    return g_capture_path[0] == '\0' ? NULL : g_capture_path;
 }

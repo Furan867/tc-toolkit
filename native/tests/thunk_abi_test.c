@@ -82,7 +82,7 @@ int main(void) {
     binding.next = page; /* 现实里是 trampoline，这里直接是可执行页 */
     binding.cap = TC_OBSERVE;
     binding.handler = observe_nothing;
-    CHECK(tc_dispatch_bind(0, &binding) == 3);
+    CHECK(tc_dispatch_bind(0, &binding) == TC_ERR_NONE);
 
     uint64_t ret = tc_pt_frame_tick(NULL, NULL, 0);
 

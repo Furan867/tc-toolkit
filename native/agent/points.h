@@ -5,7 +5,8 @@
 
 #include <stdint.h>
 
-#include "facility.h" /* TC_MAX_ARGS */
+/* 签名里最多几个参数。属于点表属性，产品看不到它。 */
+#define TC_MAX_ARGS 16
 
 typedef enum {
     TC_MOD_EXE         = 1,
@@ -20,11 +21,18 @@ typedef enum {
     TC_POINT_FRAME = 1,
 } tc_point_kind;
 
+/* 参数/返回值的种类。0/1/2 是 tools/gen_points.py 直接写进 points_gen.c 的值，改了就与生成物错开。 */
+typedef enum {
+    TC_VOID = 0,
+    TC_INT  = 1,
+    TC_PTR  = 2,
+} tc_kind;
+
 /* width 是参数字节数（指针恒 8）：只用于返回值取 32/64 位和 capture 拷多少，不决定寄存器分配
    （x64 每槽都是 8 字节）。 */
 typedef struct {
     uint8_t argc;
-    uint8_t ret; /* 0 = void，否则 tc_kind */
+    uint8_t ret; /* tc_kind：0 = void，1 = int，2 = ptr */
     uint8_t kind[TC_MAX_ARGS];
     uint8_t width[TC_MAX_ARGS];
 } tc_sig;

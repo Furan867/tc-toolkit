@@ -1,16 +1,19 @@
-/* 本地命名管道端点：帧编解码 + ping/status。
+/* 本地命名管道端点：帧编解码 + 控制面命令（协议 v3，spec §11）。
  *
  * 这里不是网络服务：管道名在本机 `\.\pipe\` 下，单实例、单连接；外部 Python 用
  * libs/game_ipc.py 连接。协议头与 Python 的 HEADER 一致：
  *
  *   [4B total_len][1B version][1B op][2B flags][4B request_id][payload]
  *
- * payload 是 UTF-8 JSON；`status` 回点表（spec §9）：逐点的别名/模块/类别/能力/装上没有/启用位/
- * 命中数/rva，外加 capture 水位与 pump 停摆，以及 agent 自身身份；`hello` 按 §7 冻结的字段回
- * 协议版本与边界。请求 payload 只有 `call` / `points.enable` / `points.disable` / `call.poll` /
- * `call.cancel` 解析，其余忽略。
+ * payload 是 UTF-8 JSON。v3 里开关只剩**产品级** active 位：`points.enable`/`points.disable`
+ * 按点的 owner 找到产品再翻位，与 `product.enable`/`product.disable` 是同一件事的两种寻址方式，
+ * 都不 install、不碰 detour。所以 `status` 的 points[] 带 `owner` 与 `active`（那是 owner 的
+ * 启用位，不是点自己的），`products` 列产品表。请求 payload 只有 `call` / `points.*` /
+ * `product.*` / `call.poll` / `call.cancel` 解析，其余忽略。
  *
- * 安全边界（§7）：管道只在本会话、只给当前用户；连上之后再按 PID/session/SID 认一次身份 ——
+ * 入口两段都在这里（为什么分见 `ipc.h`）：`ipc_thread_start` 没有管道时直接失败，不自己补建。
+ *
+ * 安全边界（§13）：管道只在本会话、只给当前用户；连上之后再按 PID/session/SID 认一次身份 ——
  * 管道名里带着 pid、可以猜，「谁能连」不能只靠 DACL。
  * 所有字节读写都做短读/短写循环，不能用一次 ReadFile/WriteFile 的返回值当完整帧。
  */
@@ -19,7 +22,9 @@
 #include "agent.h"
 #include "call.h"
 #include "capture.h"
+#include "dispatch.h" /* TC_OWNER_FACILITY / TC_OWNER_NONE */
 #include "facility.h"
+#include "facility_internal.h" /* 产品表与点表快照：只给控制面，产品看不到 */
 #include "forward.h"
 #include "points.h"
 #include "pump.h"
@@ -38,25 +43,29 @@
 #define IPC_OP_HELLO 1u
 #define IPC_OP_PING 2u
 #define IPC_OP_STATUS 3u
+#define IPC_OP_POINTS_ENABLE 4u
+#define IPC_OP_POINTS_DISABLE 5u
 #define IPC_OP_CAPTURE_READ 6u
 #define IPC_OP_CALL 7u
 #define IPC_OP_CALL_POLL 8u
 #define IPC_OP_CALL_CANCEL 9u
-#define IPC_OP_POINTS_ENABLE 4u
-#define IPC_OP_POINTS_DISABLE 5u
-#define IPC_OP_AGENT_STOP 10u
+/* 10 是 v3 移除的 `agent.stop`（全局停止不存在了）：**留空不复用** —— 复用它会让「新客户端对
+   旧 agent」错位一个码，而不是在帧头版本上就断开。Python 的 OPS 里同一句话。 */
+#define IPC_OP_PRODUCTS 11u
+#define IPC_OP_PRODUCT_DISABLE 12u
+#define IPC_OP_PRODUCT_ENABLE 13u
+#define IPC_OP_CAPTURE_FLUSH 14u
 #define IPC_PIPE_BUFFER (64u * 1024u)
-/* status 的 body 上限：点表每条一百多字节，设施静态表封顶 64 条（facility.c 的
-   TC_FACILITY_MAX_POINTS）。装不下时不发半截 JSON（客户端连「哪段坏了」都看不出来），改发
-   一条明确的错误。 */
-#define IPC_STATUS_BODY (16u * 1024u)
+/* 一次性 body 的上限：status 是最大的那个（点表每条一百多字节 × 封顶 64 条），capture 与
+   products 都比它小，三者共用这一块。装不下时不发半截 JSON（客户端连「哪段坏了」都看不出
+   来），改发一条明确的错误。 */
+#define IPC_BODY_MAX (16u * 1024u)
 /* 别名缓冲：生成器写出来的别名是 `sim.parse_state` / `frame.tick` 这种（最长的十几个字节），
    48 留足余量。**唯一拼写处就在这里**，别再从别处借同名常量。装不下的名字在请求解析那一层
    直接算形状不符，不会截断后拿去查表。 */
 #define IPC_NAME_MAX 48
 /* agent 自身 sha256 的十六进制 + NUL（forward_sha256_hex 的写法）。 */
 #define IPC_SHA_MAX 65
-#define IPC_CAPTURE_BODY (16u * 1024u)
 #define IPC_CAPTURE_MAX_RECORDS 64u
 
 /* agent 自身 dll 的 sha 只算一次；读的文件大小封顶（forward_sha256_hex 同样按 64 MiB 收）。 */
@@ -401,6 +410,17 @@ static void json_uint(json_buf* out, unsigned long long value) {
     json_raw(out, text + used);
 }
 
+/* owner 是 -1 / -2（TC_OWNER_*），json_uint 印不了负数。 */
+static void json_int(json_buf* out, long long value) {
+    if (value >= 0) {
+        json_uint(out, (unsigned long long)value);
+        return;
+    }
+    json_raw(out, "-");
+    /* 先加一、取反、再加一：LLONG_MIN 直接取反是溢出 */
+    json_uint(out, (unsigned long long)(-(value + 1)) + 1ull);
+}
+
 /* 点表的静态身份里 status 要发的一部分：module 枚举 → 协议里的拼写。 */
 static const char* module_name(uint8_t module) {
     switch (module) {
@@ -431,40 +451,62 @@ static const char* kind_name(uint8_t kind) {
     }
 }
 
-/* 别名 → 点表下标。facility.h 只按 index 报快照，没有按名字查的接口；点表是编译期常量
-   （静态表封顶 64 条），逐条比别名比再加一份映射表便宜，也少一处会过期的副本。
+/* 产品状态（§11 的 products）：拼写是跨语言契约，与 Python 侧一字不差。 */
+static const char* product_state_name(tc_product_state state) {
+    switch (state) {
+    case TC_PRODUCT_STARTING: return "starting";
+    case TC_PRODUCT_RUNNING: return "running";
+    case TC_PRODUCT_DISABLED: return "disabled";
+    default: return "unknown"; /* 枚举之外的值：设施写错才会出现 */
+    }
+}
+
+/* 别名 → 点表下标。设施只按 index 报快照，没有按名字查的接口；点表是编译期常量（静态表封顶
+   64 条），逐条比别名比再加一份映射表便宜，也少一处会过期的副本。
    不存在回 -1 —— `call` 与运行期开关都靠它把「表外的名字」拦在设施之前。 */
 static int point_index_of(const char* alias) {
-    unsigned count = tc_point_count();
-    for (unsigned i = 0; i < count; ++i) {
-        tc_point_status point;
-        if (tc_point_status_at(i, &point) != 0) return -1;
-        if (point.alias != NULL && strcmp(point.alias, alias) == 0) return (int)i;
+    for (unsigned i = 0; i < k_points_count; ++i) {
+        if (k_points[i].alias != NULL && strcmp(k_points[i].alias, alias) == 0) return (int)i;
     }
     return -1;
 }
 
+/* 一个点的设施快照。设施还没登记这张表时给一份「没绑、没装」的零值而不报错：status 要能列出
+   整张静态点表，而不是在设施起来之前回一个空数组。 */
+static void point_snapshot(unsigned index, tc_point_info* out) {
+    memset(out, 0, sizeof *out);
+    out->owner = TC_OWNER_NONE;
+    if (index >= k_points_count) return;
+    (void)tc_facility_point_info(index, out);
+}
+
+/* 点现在会不会被调用：v3 的开关在产品上，所以从 owner 取。设施自己的点恒开（跟着主循环），
+   没绑的点恒关。 */
+static int owner_active(int owner) {
+    if (owner == TC_OWNER_FACILITY) return 1;
+    if (owner < 0) return 0;
+    tc_product_info product;
+    if (tc_facility_product_info((unsigned)owner, &product) != 0) return 0;
+    return product.active != 0;
+}
+
 /* 整张点表的状态（§9 的三层里 agent 能看见的那部分）：
- *   absent  — 点表还是零值快照：tc_facility_start 没跑过。agent 先起设施、再起管道，所以正常
- *             看不见它；真看见就是「这个进程里的设施没起来」，逐点没有可报的状态。
+ *   absent  — 设施还没到 READY（启动第 13 步）：逐点报也说不清是「没登记」还是「还没轮到」。
  *   partial — 有点登记了 observe/replace 却没装上（序言不符 / 模块没加载）：handler 不会被调，
  *             而它看着像在工作。call 点按定义不装 detour，不算没装上。
  *   loaded  — 其余：装上的装上了，没注册的本来就不需要装。
  */
 static const char* points_state(void) {
-    int touched = 0;
-    int partial = 0;
-    unsigned count = tc_point_count();
-    for (unsigned i = 0; i < count; ++i) {
-        tc_point_status point;
-        if (tc_point_status_at(i, &point) != 0) break;
-        /* 零值快照的判据：三项全是零。enabled 也算 —— 点表里可能一个点都没登记上（模块不在），
-           那时只有这一位能分辨「解析过」与「没解析过」。 */
-        if (point.enabled || point.installed || point.cap != 0) touched = 1;
-        if ((point.cap == TC_OBSERVE || point.cap == TC_REPLACE) && !point.installed) partial = 1;
+    if (!tc_facility_is_ready()) return "absent";
+    for (unsigned i = 0; i < k_points_count; ++i) {
+        tc_point_info point;
+        point_snapshot(i, &point);
+        if ((point.cap == TC_OBSERVE || point.cap == TC_REPLACE) &&
+            point.state != TC_STATE_LIVE) {
+            return "partial";
+        }
     }
-    if (!touched) return "absent";
-    return partial ? "partial" : "loaded";
+    return "loaded";
 }
 
 /* agent 自身文件 sha 与构建时间（§9）：status 与 hello 都带（hello 的字段顺序见 §7）。
@@ -477,25 +519,28 @@ static void json_agent_identity(json_buf* out) {
     json_uint(out, g_agent_build_time);
 }
 
-/* 逐点的一条：别名/模块/rva 来自静态点表（设施快照里没有 rva），装上没有/启用位/命中数来自
-   设施的状态表（`tc_point_status_at` 的口径：hits 是 handler 真被执行过的次数）。 */
-static void json_point(json_buf* out, const tc_point_status* point, uint32_t rva) {
+/* 逐点的一条：别名/模块/kind/rva 来自静态点表，owner/装上没有/命中数来自设施快照。
+   `active` 是**那个 owner 的**启用位，不是点自己的 —— v3 没有点级开关，叫 enabled 会让读的
+   人以为还能逐点开关。字段名与 Python 的 PointStatus 逐条对应。 */
+static void json_point(json_buf* out, unsigned index, const tc_point_info* point) {
     json_raw(out, "{\"alias\":");
-    json_string(out, point->alias);
+    json_string(out, point->alias != NULL ? point->alias : k_points[index].alias);
     json_raw(out, ",\"module\":");
-    json_string(out, module_name(point->module));
+    json_string(out, module_name(k_points[index].module));
     json_raw(out, ",\"kind\":");
-    json_string(out, kind_name(point->kind));
+    json_string(out, kind_name(k_points[index].kind));
     json_raw(out, ",\"cap\":");
-    json_string(out, cap_name(point->cap));
+    json_string(out, cap_name((uint8_t)point->cap));
     json_raw(out, ",\"installed\":");
-    json_raw(out, point->installed ? "true" : "false");
-    json_raw(out, ",\"enabled\":");
-    json_raw(out, point->enabled ? "true" : "false");
+    json_raw(out, point->state == TC_STATE_LIVE ? "true" : "false");
+    json_raw(out, ",\"active\":");
+    json_raw(out, owner_active(point->owner) ? "true" : "false");
     json_raw(out, ",\"hits\":");
     json_uint(out, point->hits);
     json_raw(out, ",\"rva\":");
-    json_uint(out, rva);
+    json_uint(out, k_points[index].rva);
+    json_raw(out, ",\"owner\":");
+    json_int(out, point->owner);
     json_raw(out, "}");
 }
 
@@ -521,14 +566,11 @@ static void build_status_body(char* out, size_t cap) {
     json_raw(&body, ",\"build_id\":");
     json_uint(&body, k_points_build_id);
     json_raw(&body, ",\"points\":[");
-    int first = 1;
-    unsigned count = tc_point_count();
-    for (unsigned i = 0; i < count; ++i) {
-        tc_point_status point;
-        if (tc_point_status_at(i, &point) != 0) break;
-        if (!first) json_raw(&body, ",");
-        first = 0;
-        json_point(&body, &point, k_points[i].rva);
+    for (unsigned i = 0; i < k_points_count; ++i) {
+        tc_point_info point;
+        point_snapshot(i, &point);
+        if (i != 0) json_raw(&body, ",");
+        json_point(&body, i, &point);
     }
     json_raw(&body, "],\"capture\":{\"first_seq\":");
     uint64_t first_seq = 0, last = 0, dropped = 0, truncated = 0;
@@ -556,7 +598,44 @@ static void build_status_body(char* out, size_t cap) {
     }
 }
 
-/* hello（§7）：字段名就是协议 —— 加/改任一字段都要升 protocol_version。帧头版本不匹配由
+/* products（§11）：产品表快照。产品数很小（一个 dll 就几个），与 status 共用一块 body 缓冲。 */
+static void build_products_body(char* out, size_t cap) {
+    if (cap == 0) return;
+    out[0] = '\0';
+    json_buf body = {out, cap, 0, 0};
+    json_raw(&body, "{\"ok\":true,\"products\":[");
+    unsigned count = tc_facility_product_count();
+    int first = 1;
+    for (unsigned i = 0; i < count; ++i) {
+        tc_product_info product;
+        if (tc_facility_product_info(i, &product) != 0) continue;
+        if (!first) json_raw(&body, ",");
+        first = 0;
+        json_raw(&body, "{\"name\":");
+        json_string(&body, product.name != NULL ? product.name : "");
+        json_raw(&body, ",\"state\":");
+        json_string(&body, product_state_name(product.state));
+        json_raw(&body, ",\"active\":");
+        json_raw(&body, product.active != 0 ? "true" : "false");
+        json_raw(&body, ",\"points_owned\":");
+        json_uint(&body, product.points_owned);
+        json_raw(&body, ",\"points_live\":");
+        json_uint(&body, product.points_live);
+        json_raw(&body, ",\"points_failed\":");
+        json_uint(&body, product.points_failed);
+        json_raw(&body, ",\"needs\":");
+        json_uint(&body, product.needs);
+        json_raw(&body, "}");
+    }
+    json_raw(&body, "]}");
+    if (body.overflow) {
+        static const char kFallback[] = "{\"ok\":false,\"error\":\"products_overflow\"}";
+        if (sizeof kFallback <= cap) memcpy(out, kFallback, sizeof kFallback);
+        else out[0] = '\0';
+    }
+}
+
+/* hello（§11）：字段名就是协议 —— 加/改任一字段都要升 protocol_version。帧头版本不匹配由
    serve_one 先拦；这里的 protocol_version 是让对端必要时再核一次。 */
 static void build_hello_body(char* out, size_t cap) {
     if (cap == 0) return;
@@ -583,11 +662,10 @@ static void build_hello_body(char* out, size_t cap) {
     }
 }
 
-/* capture.read：只读快照，不消费；请求体不解析（第一版没有游标参数）。 */
+/* capture.read：只读环，不消费、也不落盘（§10 说落盘只在 capture.flush 与进程退出）。 */
 static void build_capture_body(char* out, size_t cap) {
     if (cap == 0) return;
     out[0] = 0;
-    agent_capture_flush();
     json_buf body = {out, cap, 0, 0};
     agent_capture_entry entries[IPC_CAPTURE_MAX_RECORDS];
     size_t count = agent_capture_read(entries, IPC_CAPTURE_MAX_RECORDS);
@@ -695,10 +773,72 @@ static int find_json_args(const char* json, uint64_t* out, unsigned cap) {
     }
 }
 
+/* `tc_facility_product_set_active` 的返回值 → 协议里的错误码（§11）。名字只有三个：
+   phase = 设施还没到 READY；busy = 上次 disable 的拆除还没跑完（这时 enable 会把刚启的拆掉）；
+   arg = 没这个产品或 active 不是 0/1。不在这一档里的码也报 arg —— 把设施的内部码原样扔给
+   客户端，它连这个码是好是坏都分不出。 */
+static void write_active_reply(int rc, int active, char* out, size_t cap) {
+    if (rc == TC_ERR_NONE) {
+        snprintf(out, cap, "{\"ok\":true,\"active\":%s}", active ? "true" : "false");
+        return;
+    }
+    const char* error = "arg";
+    if (rc == TC_ERR_PHASE) error = "phase";
+    else if (rc == TC_ERR_BUSY) error = "busy";
+    snprintf(out, cap, "{\"ok\":false,\"error\":\"%s\"}", error);
+}
+
+/* points.enable / points.disable：按点的 owner 找到产品，翻那个产品级的 active 位。v3 没有点级
+   开关，也不 install、不碰 detour（§11）。 */
+static void point_set_active(const char* payload, int active, char* out, size_t cap) {
+    char alias[IPC_NAME_MAX];
+    if (!find_json_string(payload, "alias", alias, sizeof alias)) {
+        /* 没给、不是字符串、或者太长：都是请求形状不符，不是「表外的名字」。 */
+        snprintf(out, cap, "{\"ok\":false,\"error\":\"bad_args\"}");
+        return;
+    }
+    int index = point_index_of(alias);
+    if (index < 0) {
+        snprintf(out, cap, "{\"ok\":false,\"error\":\"unknown_alias\"}");
+        return;
+    }
+    tc_point_info point;
+    point_snapshot((unsigned)index, &point);
+    /* 设施自己的点跟着主循环走，没绑的点没有 owner：两个都不是能翻的对象。 */
+    if (point.owner < 0) {
+        snprintf(out, cap, "{\"ok\":false,\"error\":\"arg\"}");
+        return;
+    }
+    tc_product_info product;
+    if (tc_facility_product_info((unsigned)point.owner, &product) != 0 ||
+        product.name == NULL) {
+        snprintf(out, cap, "{\"ok\":false,\"error\":\"arg\"}");
+        return;
+    }
+    write_active_reply(tc_facility_product_set_active(product.name, active), active, out, cap);
+}
+
+/* product.enable / product.disable：按名字翻 active 位（§11）。enable 的前提是该产品的 `stop`
+   已经跑完，没跑完由设施回 TC_ERR_BUSY —— 这里只转述。 */
+static void product_set_active(const char* payload, int active, char* out, size_t cap) {
+    char name[IPC_NAME_MAX];
+    if (!find_json_string(payload, "name", name, sizeof name)) {
+        snprintf(out, cap, "{\"ok\":false,\"error\":\"bad_args\"}");
+        return;
+    }
+    /* 先按名字查一次：没这个产品是请求写错了，与设施当前在哪一步无关，不该报成 phase。 */
+    if (tc_facility_product_find(name) < 0) {
+        snprintf(out, cap, "{\"ok\":false,\"error\":\"arg\"}");
+        return;
+    }
+    write_active_reply(tc_facility_product_set_active(name, active), active, out, cap);
+}
+
 /* 一次连接内的请求循环。未知 op 回错误 JSON，不崩。 */
 static int serve_one(HANDLE pipe) {
-    /* status 的 body 只在这条线程上用（16 KiB），不占全局也不每次堆分配。 */
-    char status[IPC_STATUS_BODY];
+    /* 一次性 body 缓冲：status / hello / products / capture.read 各自独占一个分支，共用这一块，
+       不占全局也不每次堆分配。 */
+    char body_buf[IPC_BODY_MAX];
     char error_body[192];
 
     for (;;) {
@@ -709,9 +849,9 @@ static int serve_one(HANDLE pipe) {
         unsigned char op = header[5];
         uint16_t flags = get_u16(header + 6);
         uint32_t request_id = get_u32(header + 8);
-        if (total < IPC_HEADER_SIZE || total > IPC_MAX_FRAME) return 0; /* 长度不一致直接断连（§7） */
+        if (total < IPC_HEADER_SIZE || total > IPC_MAX_FRAME) return 0; /* 长度不一致直接断连（§13） */
         if (version != IPC_VERSION) {
-            /* 版本不兼容**不是断连**（§7）：先说清 expected/got，再关；否则对端只看到「连不上」，
+            /* 版本不兼容**不是断连**（§11）：先说清 expected/got，再关；否则对端只看到「连不上」，
                分不出「agent 版本不对」与「没起来」。*/
             snprintf(error_body, sizeof error_body,
                      "{\"status\":\"error\",\"error\":\"protocol_mismatch\","
@@ -762,24 +902,30 @@ static int serve_one(HANDLE pipe) {
                          "{\"ok\":false,\"phase\":\"failed\",\"call_id\":%u,"
                          "\"error\":\"unimplemented_async_call\"}", request_id);
             } else {
-                /* 请求里的名字就是点表别名（不再有画像口径的映射层）。实参按请求逐槽给：
-                   多的由 call.c 按签名 argc 拒，少的槽它按 0 传。真正的执行在主线程
-                   （agent_call_submit 投给 pump），这里只等结果。 */
+                /* 请求里的名字就是点表别名。实参按请求逐槽给：多的由 call.c 按签名 argc 拒，
+                   少的槽它按 0 传。真正的执行在主线程（tc_call_submit 投给 pump），这里只等
+                   结果；owner 是设施自己 —— IPC 上来的调用不属于任何产品。 */
                 uint64_t ret = 0;
-                agent_call_err rc = agent_call_submit(target, args, (unsigned)nargs, 0u, &ret);
+                int rc = tc_call_submit(TC_OWNER_FACILITY, target, args, (unsigned)nargs, 0u,
+                                        &ret);
                 const char* error = NULL;
-                if (rc == AGENT_CALL_BAD_ALIAS) error = "bad_alias";
-                else if (rc == AGENT_CALL_NOT_CALLABLE) error = "not_callable";
-                else if (rc == AGENT_CALL_PUMP_MISSING) error = "pump_missing";
-                else if (rc == AGENT_CALL_PUMP_STALLED) error = "pump_stalled";
-                else if (rc == AGENT_CALL_BUSY) error = "busy";
-                else if (rc == AGENT_CALL_TIMEOUT) error = "timeout";
+                if (rc == TC_ERR_UNKNOWN_ALIAS) error = "bad_alias";
+                else if (rc == TC_ERR_ARG) error = "bad_args";
+                else if (rc == TC_ERR_NOT_CALLABLE) error = "not_callable";
+                /* 调用者是 IPC 线程、不是主线程 —— 所以 PHASE 只可能是「pump 没装」。 */
+                else if (rc == TC_ERR_PHASE) error = "pump_missing";
+                else if (rc == TC_ERR_QUEUE_FULL) error = "queue_full";
+                else if (rc == TC_ERR_BUSY) error = "busy";
+                /* 超时与「帧停了」分开报：前者是这次调用太久，后者是根本没人取队列。 */
+                else if (rc == TC_ERR_TIMEOUT) {
+                    error = agent_pump_stalled() ? "pump_stalled" : "timeout";
+                }
                 /* 名字来自请求，必须转义：一个没转义的引号就能把整个响应帧拆坏，而调用方
                    会把那当成 transport 故障。 */
                 char target_json[IPC_NAME_MAX * 6 + 2];
                 json_buf target_body = {target_json, sizeof target_json, 0, 0};
                 json_string(&target_body, target);
-                int ok = rc == AGENT_CALL_OK;
+                int ok = rc == TC_ERR_NONE;
                 /* void 点没有返回值：把槽里的 0 当 result 发出去，调用方会以为它真返回了 0。 */
                 char result_json[32] = "";
                 if (ok && k_points[index].sig != NULL && k_points[index].sig->ret != 0) {
@@ -807,47 +953,35 @@ static int serve_one(HANDLE pipe) {
                          "\"error\":\"unimplemented_async_call\"}", id);
             }
         } else if (op == IPC_OP_HELLO) {
-            build_hello_body(status, sizeof status);
-            body = status;
+            build_hello_body(body_buf, sizeof body_buf);
+            body = body_buf;
         } else if (op == IPC_OP_PING) {
             snprintf(small, sizeof small, "{\"ok\":true,\"pid\":%lu}",
                      (unsigned long)GetCurrentProcessId());
         } else if (op == IPC_OP_STATUS) {
-            build_status_body(status, sizeof status);
-            body = status;
+            build_status_body(body_buf, sizeof body_buf);
+            body = body_buf;
         } else if (op == IPC_OP_POINTS_ENABLE || op == IPC_OP_POINTS_DISABLE) {
-            /* 运行期开关是 per-point 的：请求只带一个 `alias`，没有「全部 re-arm」——
-               点表口径下那等于「把所有点各自调一遍」，让调用方说清楚要动哪个。 */
-            int enabled = op == IPC_OP_POINTS_ENABLE;
-            char alias[IPC_NAME_MAX];
-            if (!find_json_string((char*)payload, "alias", alias, sizeof alias)) {
-                /* 没给、不是字符串、或者太长：都是请求形状不符，不是「表外的名字」。 */
-                snprintf(small, sizeof small, "{\"ok\":false,\"error\":\"bad_args\"}");
+            /* 请求只带一个 `alias`，没有「全部 re-arm」：那等于把每个点的 owner 各翻一遍，
+               让调用方说清楚要动哪个。 */
+            point_set_active((const char*)payload, op == IPC_OP_POINTS_ENABLE, small,
+                             sizeof small);
+        } else if (op == IPC_OP_PRODUCTS) {
+            build_products_body(body_buf, sizeof body_buf);
+            body = body_buf;
+        } else if (op == IPC_OP_PRODUCT_ENABLE || op == IPC_OP_PRODUCT_DISABLE) {
+            product_set_active((const char*)payload, op == IPC_OP_PRODUCT_ENABLE, small,
+                               sizeof small);
+        } else if (op == IPC_OP_CAPTURE_FLUSH) {
+            /* §10 的两个落盘时点之一（另一个是进程退出）。环本身不清空，重复 flush 同一批。 */
+            if (agent_capture_flush() == 0) {
+                snprintf(small, sizeof small, "{\"ok\":true}");
             } else {
-                int rc = tc_point_set_enabled(alias, enabled);
-                if (rc == (int)TC_ATTACH_LIVE) {
-                    /* 名字不回显 —— 调用方刚发过；实际生效与否看 status 里那个点的 enabled。 */
-                    snprintf(small, sizeof small, "{\"ok\":true,\"%s\":true}",
-                             enabled ? "enabled" : "disabled");
-                } else if (rc == (int)TC_ATTACH_UNKNOWN) {
-                    snprintf(small, sizeof small,
-                             "{\"ok\":false,\"error\":\"unknown_alias\"}");
-                } else {
-                    /* 0 = 设施还没解析点表：写进去的位会被启动时的清表冲掉，不能假装成功。 */
-                    snprintf(small, sizeof small,
-                             "{\"ok\":false,\"error\":\"facility_not_started\"}");
-                }
+                snprintf(small, sizeof small, "{\"ok\":false,\"error\":\"flush_failed\"}");
             }
-        } else if (op == IPC_OP_AGENT_STOP) {
-            /* 停观测、不停服务：点全停用（之后还能 points.enable 再开），capture 落盘，
-               IPC 本身留着 —— 否则回完这一帧调用方就再问不到 status 了。 */
-            tc_facility_disable_all();
-            agent_capture_flush();
-            snprintf(small, sizeof small, "{\"ok\":true,\"stopped\":true}");
         } else if (op == IPC_OP_CAPTURE_READ) {
-            char capture[IPC_CAPTURE_BODY];
-            build_capture_body(capture, sizeof capture);
-            body = capture;
+            build_capture_body(body_buf, sizeof body_buf);
+            body = body_buf;
         } else {
             snprintf(small, sizeof small, "{\"ok\":false,\"error\":\"unknown_op\"}");
         }
@@ -869,8 +1003,8 @@ static DWORD WINAPI server_thread(LPVOID arg) {
     }
 }
 
-int ipc_start(void) {
-    if (g_thread != NULL) return 0;
+int ipc_pipe_open(void) {
+    if (g_pipe != NULL) return 0;
 
     /* 身份与边界先就位：管道一旦 accept，客户端校验与 hello/status 的字段都要用它们。
        sha 算不出来只让字段变 null，不影响起管道；DACL 建不出来则拒绝起管道（见下）。 */
@@ -891,7 +1025,8 @@ int ipc_start(void) {
     SECURITY_ATTRIBUTES sa;
     if (!owner_known || !build_pipe_security(&sa, &descriptor, &acl)) {
         /* 显式 DACL 建不出来就不起管道：退回 NULL 等于用一个我们说不清内容的描述符，
-           而 §7 的「只允许当前用户」是拒绝服务的理由，不是可以降级的东西。 */
+           而 §13 的「只允许当前用户」是拒绝服务的理由，不是可以降级的东西。 */
+        SetLastError(ERROR_ACCESS_DENIED);
         return 1;
     }
 
@@ -903,12 +1038,19 @@ int ipc_start(void) {
     if (pipe == INVALID_HANDLE_VALUE) return 1;
 
     g_pipe = pipe;
-    g_thread = CreateThread(NULL, 0, server_thread, pipe, 0, NULL);
-    if (g_thread == NULL) {
-        CloseHandle(pipe);
-        g_pipe = NULL;
+    return 0;
+}
+
+int ipc_thread_start(void) {
+    if (g_thread != NULL) return 0;
+    if (g_pipe == NULL) {
+        /* 管道是接收线程的前提：第 5 步失败了就不该走到第 12 步，这里也不替它补建 ——
+           补建成功的管道会让「IPC 起不来 → 一个 hook 都不装」这条承诺失效。 */
+        SetLastError(ERROR_INVALID_HANDLE);
         return 1;
     }
+    g_thread = CreateThread(NULL, 0, server_thread, g_pipe, 0, NULL);
+    if (g_thread == NULL) return 1; /* g_pipe 留着：ipc_stop 照样能关它 */
     return 0;
 }
 

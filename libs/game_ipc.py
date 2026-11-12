@@ -1,10 +1,13 @@
 #!python3
 """agent 命名管道上的 transport：帧编解码、按请求 id 匹配、超时、错误码。
 
-设计见 `docs/specs/2026-11-08-game-hook-control-infrastructure.md` §7-§8。本模块
+设计见 `docs/specs/2026-11-08-game-hook-control-infrastructure.md` §7-§8、§11。本模块
 **只做 transport**：不认识游戏函数名、`phase`、target 表、拓扑。响应体里的业务错误码
 （`pump_missing` / `unknown_target` …）原样交给上层，不翻译成异常 —— 一翻译，
 「连不上 agent」和「连上了但那次调用失败」就混成同一种，调用方没法分别处理。
+
+`status` 的 `points[]` 是唯一例外：它的字段模型（`PointStatus`）在这里，因为那些字段名
+是跨语言契约，只能有一处拼写。
 
 帧（小端，`total_len` 含 12 字节头，payload 是 UTF-8 JSON）：
 
@@ -21,6 +24,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ctypes.wintypes as wt
 import json
@@ -29,9 +33,11 @@ import threading
 import time
 from dataclasses import dataclass
 
-from libs import paths
+# `import libs.x as x` 而不是 `from libs import x`：pi-lens 只按 `libs/__init__.py` 里
+# 有没有这个名字判子模块，后者会被报成「未知符号」。
+import libs.paths as paths
 
-PROTOCOL_VERSION = 2   # 与 native/agent/ipc.h 的 IPC_VERSION 同值：改一处必须改另一处
+PROTOCOL_VERSION = 3   # 与 native/agent/ipc.h 的 IPC_VERSION 同值：改一处必须改另一处
 MAX_FRAME = 64 * 1024
 MAX_REQUEST_ID = 0xFFFFFFFF
 DEFAULT_TIMEOUT = 30.0
@@ -40,7 +46,9 @@ DEFAULT_CONNECT_TIMEOUT = 5.0
 HEADER = struct.Struct("<IBBHI")
 HEADER_SIZE = HEADER.size
 
-# 第一版 op（§7）。码值由 C 侧 agent 决定并与这里逐条一致。
+# 协议 v3 的 op（§7/§11）。码值由 C 侧 agent 决定并与这里逐条一致。
+# 10 是 v3 移除的 `agent.stop`（全局停止不存在了），留空不复用 —— 复用会让「新客户端对旧
+# agent」这一对错位一个码，而不是在帧头版本上就断开。
 OPS = {
     "hello": 1,
     "ping": 2,
@@ -51,8 +59,58 @@ OPS = {
     "call": 7,
     "call.poll": 8,
     "call.cancel": 9,
-    "agent.stop": 10,
+    "products": 11,
+    "product.disable": 12,
+    "product.enable": 13,
+    "capture.flush": 14,
 }
+
+# 点的 owner（v3）：产品索引从 0 起，负数两个是哨兵。与 native/agent/dispatch.h 的
+# `TC_OWNER_*` 同值 —— 改一处必须改另一处。
+OWNER_FACILITY = -1   # 设施自己持有（例如 frame.tick）
+OWNER_NONE = -2       # 还没绑到任何产品
+
+# 产品的 `needs` 位掩码，与 native/agent/facility.h 的 `TC_NEED_*` 同值。
+NEEDS = {
+    "capture": 1 << 0,
+    "frame": 1 << 1,
+    "ipc": 1 << 2,
+}
+
+
+@dataclass(frozen=True)
+class PointStatus:
+    """`status` 的 `points[]` 一项。
+
+    v3 把「谁在用这个点」变成字段而不是让调用方自己猜：`owner` 是产品索引，或
+    `OWNER_FACILITY` / `OWNER_NONE`。`active` 是**那个 owner 的**启用位，不是点自己的 ——
+    所以「装上了但 owner 停了」与「根本没装」现在分得开。无默认值：旧形状里没有 owner，
+    给它一个占位值就等于把「设施自己」和「没绑」合成同一种。
+    """
+
+    alias: str
+    module: str
+    kind: str
+    cap: str
+    installed: bool
+    active: bool
+    hits: int
+    rva: int
+    owner: int
+
+    @classmethod
+    def from_json(cls, raw: object) -> PointStatus:
+        """一行 JSON 对象 → 这里。缺字段/类型不对是协议不符，`ValueError` 带上原样的行。"""
+        if not isinstance(raw, dict):
+            raise ValueError(f"points[] 的一项不是 JSON 对象：{raw!r}")
+        try:
+            return cls(alias=str(raw["alias"]), module=str(raw["module"]),
+                       kind=str(raw["kind"]), cap=str(raw["cap"]),
+                       installed=raw["installed"], active=raw["active"],
+                       hits=int(raw["hits"]), rva=int(raw["rva"]),
+                       owner=int(raw["owner"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"points[] 的一项不合 v3（{exc}）：{raw!r}") from exc
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -246,10 +304,8 @@ class FrameStream:
     def close(self) -> None:
         closer = getattr(self.raw, "close", None)
         if closer is not None:
-            try:
-                closer()
-            except OSError:
-                pass   # 关一个已经断掉的管道不该再抛
+            with contextlib.suppress(OSError):
+                closer()   # 关一个已经断掉的管道不该再抛
 
     def _read_exact(self, count: int, *, frame_start: bool) -> bytes:
         """收满 `count` 字节。
@@ -495,7 +551,7 @@ class Client:
         """
         code = OPS.get(op)
         if code is None:
-            raise ValueError(f"未知 op {op!r}；第一版只有 {sorted(OPS)}")
+            raise ValueError(f"未知 op {op!r}；协议里只有 {sorted(OPS)}")
         with self._lock:
             request_id = self._next_id
             self._next_id = 1 if request_id >= MAX_REQUEST_ID else request_id + 1
@@ -506,10 +562,9 @@ class Client:
             frame = self.stream.recv()
         if frame.request_id != request_id:
             raise IpcRequestMismatch(f"等的是 {request_id}，收到 {frame.request_id}")
-        if isinstance(frame.body, dict) and "id" in frame.body:
-            if frame.body["id"] != request_id:
-                raise IpcRequestMismatch(
-                    f"响应体里的 id {frame.body['id']} 不是 {request_id}")
+        body_id = frame.body.get("id") if isinstance(frame.body, dict) else None
+        if body_id is not None and body_id != request_id:
+            raise IpcRequestMismatch(f"响应体里的 id {body_id} 不是 {request_id}")
         return frame.body
 
     def close(self) -> None:
@@ -518,5 +573,5 @@ class Client:
     def __enter__(self) -> Client:
         return self
 
-    def __exit__(self, *exc_info: object) -> None:
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
         self.close()

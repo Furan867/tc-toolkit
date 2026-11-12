@@ -1,4 +1,4 @@
-# native/ 的构建定义：目前只出两个骨架产物 —— tc_agent.dll（游戏进程内）与 tc_loader.exe（注入方）。
+# native/ 的构建定义：设施静态库 tc_facility、宿主 dll tc_agent.dll（游戏进程内）与 tc_loader.exe（注入方）。
 #
 # 为什么单独一份而不是挂进 simplexc：`native/CMakeLists.txt` 是 native 侧目标的**唯一**定义处
 # （docs/specs/2026-11-08-game-hook-control-infrastructure.md §4）；机制库本身的定义又下沉到
@@ -37,17 +37,28 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 add_subdirectory(forward)
 add_subdirectory(hook)
 
+# ---------------------------------------------------------------- tc_facility（设施静态库）
+# 设施的全部实现（spec §3/§16）：产品只 include `facility.h`、只链这一份库。
+# 全套都进库而不是只放 facility.c：产品链 `-ltc_facility` 就要拿到 `tc_dispatch_*` /
+# `tc_capture_*` / `tc_pump_*` / `tc_ipc_*`，缺一个就是产品侧链接期未定义符号。
+add_library(tc_facility STATIC
+  agent/facility.c agent/dispatch.c agent/capture.c agent/pump.c agent/ipc.c agent/call.c
+  agent/points_gen.c agent/thunks_gen.c)
+# PUBLIC：`facility.h` 与设施实现共用的内部头都在 agent/ 下，产品的 include 路径跟着库走。
+# 机制的 include 与库同样 PUBLIC 传递 —— 产品链 `-ltc_facility` 就够，不必自己再写 hook / forward。
+target_include_directories(tc_facility PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/agent")
+target_link_libraries(tc_facility PUBLIC native_hook native_forward)
+
 # ---------------------------------------------------------------- tc_agent.dll
-# 游戏进程内的 agent 壳（spec §5.3/§6）：DllMain 只保存 HINSTANCE / 关线程通知 / 清全局，
-# 真正的初始化由导出的 `agent_start` 触发。
-add_library(tc_agent SHARED agent/agent.c agent/ipc.c agent/capture.c agent/pump.c agent/call.c
-  agent/dispatch.c agent/points_gen.c agent/thunks_gen.c agent/facility.c)
+# 游戏进程内的设施宿主 dll（spec §5.3/§6）：入口是 `tc_facility_main`，由 loader 远端调用。
+# 静态库不改导出表，所以 dll 需要一个自己编译的 TU 产生导出（agent/host.c）；它顺带引用一次入口，
+# 保证链接器把库里的成员拉进来（否则全套设施都在 .a 里，一个都不进 dll）。
+add_library(tc_agent SHARED agent/host.c)
 # 产物名是 tc_agent.dll（不是 libtc_agent.dll）：loader 与部署脚本按这个名字找它。
 set_target_properties(tc_agent PROPERTIES
   PREFIX ""
   OUTPUT_NAME "tc_agent")
-target_include_directories(tc_agent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent")
-target_link_libraries(tc_agent PRIVATE native_forward native_hook)
+target_link_libraries(tc_agent PRIVATE tc_facility)
 
 # ---------------------------------------------------------------- tc_loader.exe
 # 注入方（spec §5.1）：native 侧**唯一**允许写目标进程 / 改线程上下文的地方。
@@ -69,36 +80,28 @@ add_executable(tc_ring_test EXCLUDE_FROM_ALL tests/ring_test.c)
 target_link_libraries(tc_ring_test PRIVATE native_hook)
 
 # ---------------------------------------------------------------- thunk 返回值掩码离线判据
-# 链接 agent/ 下的真设施（dispatch + 生成物），假原函数放在测试自建的可执行页上：判据是
+# 链接设施静态库（dispatch + 生成物），假原函数放在测试自建的可执行页上：判据是
 # 「thunk 把窄返回值的高位清掉」，不需要游戏也不需要真 hook（见 tests/thunk_abi_test.c 头部）。
-# 与 probe_product 同样重编生成物而不是链 tc_agent.dll：判据要拿到 tc_dispatch_bind 与那份
-# 静态状态表，链 dll 只拿得到导出符号。capture.c 得一起给 —— dispatch 无条件调它的两条记
-# 录函数（没 init 时是空操作）；native_hook 是 capture 的记录环（ring.h 在 hook/ 下）。
-add_executable(thunk_abi_test EXCLUDE_FROM_ALL tests/thunk_abi_test.c
-  agent/dispatch.c agent/capture.c agent/points_gen.c agent/thunks_gen.c)
-target_include_directories(thunk_abi_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent")
-target_link_libraries(thunk_abi_test PRIVATE native_hook)
+# 链 tc_facility 而不是 tc_agent.dll：判据要拿 tc_dispatch_bind 与那份静态状态表，链 dll 只拿
+# 得到导出符号。静态库给这个测试自己的那份静态状态，与 dll 互不影响。
+add_executable(thunk_abi_test EXCLUDE_FROM_ALL tests/thunk_abi_test.c)
+target_link_libraries(thunk_abi_test PRIVATE tc_facility)
 
 # ---------------------------------------------------------------- call 能力离线判据
 # tc_call_new/set_int/invoke/ret/free 走的是 dispatch.c 里的那条通路，假原函数放在测试自建的
-# 可执行页上：不需要游戏，也不需要真 hook（见 tests/call_api_test.c 头部）。重编生成物而不是链
-# tc_agent.dll 的理由同 thunk_abi_test：判据要拿那份静态点表绑定。
-add_executable(call_api_test EXCLUDE_FROM_ALL tests/call_api_test.c
-  agent/dispatch.c agent/capture.c agent/points_gen.c agent/thunks_gen.c)
-target_include_directories(call_api_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent")
-target_link_libraries(call_api_test PRIVATE native_hook)
+# 可执行页上：不需要游戏，也不需要真 hook（见 tests/call_api_test.c 头部）。链 tc_facility 的
+# 理由同 thunk_abi_test：判据要拿那份静态点表绑定。
+add_executable(call_api_test EXCLUDE_FROM_ALL tests/call_api_test.c)
+target_link_libraries(call_api_test PRIVATE tc_facility)
 
 # ---------------------------------------------------------------- 产品 dll 最小验证（facility_probe）
-# 一张点表 + dispatch + facility 能不能真在进程里装上一个 hook：探针走产品的路（tc_facility_start
-# + tc_attach），但导出名与签名跟 tc_agent.dll 一样，于是 loader 零改动就能驱动它
-# （见 tests/facility_probe.c 头部）。它重编 agent/ 下的设施源码而不是链 tc_agent.dll：两者要各持
-# 一份设施静态状态，链 dll 只会拿到导出符号、拿不到 tc_facility_start。
+# 一张点表 + facility 能不能真在进程里装上一个 hook：探针走产品的路（`TC_PRODUCTS` + `tc_claim_point`），
+# 导出名 `tc_facility_main` 由设施那边给，于是 loader 零改动就能驱动它（见 tests/facility_probe.c 头部）。
+# 只列探针自己的源文件、链 `-ltc_facility`：这就是产品 dll 的构建方式，多列设施源码就等于在验证
+# 一种产品不会用的链接形态。
 # 进 ALL：探针本身就是判据产物，`cmake --build native/build` 之后要能直接拿它去真机跑。
-add_library(probe_product SHARED tests/facility_probe.c
-  agent/facility.c agent/dispatch.c agent/capture.c agent/points_gen.c agent/thunks_gen.c agent/pump.c agent/ipc.c
-  agent/call.c)
+add_library(probe_product SHARED tests/facility_probe.c)
 set_target_properties(probe_product PROPERTIES
   PREFIX ""
   OUTPUT_NAME "probe_product")
-target_include_directories(probe_product PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agent")
-target_link_libraries(probe_product PRIVATE native_forward native_hook)
+target_link_libraries(probe_product PRIVATE tc_facility)

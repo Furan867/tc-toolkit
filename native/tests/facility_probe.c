@@ -1,15 +1,12 @@
-/* facility_probe：最小的"产品 dll"，用来证明"点表 + dispatch + facility"这条链在进程里真能装上 hook。
+/* facility_probe：最小的「产品 dll」，也是验收样例 —— 它证明「产品是编译期常量」这条链在进程里
+ * 真能装上 hook，而且产品侧没有一行装配代码。
  *
- * 导出名与签名跟 tc_agent.dll 一样（见 agent.h），因为 loader 只按名字 `agent_start` 远端调用、
- * 不关心被调的是哪个产品 —— 于是这份探针不需要碰 loader 就能被注入器驱动起来。
+ * 与 v2 的差别就是验收本身：这里不再 import capture.h / pump.h / ipc.h，不再自己起子设施，
+ * 也不再写 DllMain（TC_PRODUCTS 展开它）。产品只依赖 facility.h 一个头。
  *
- * 每一步的返回值都写进固定路径的 log：验收就是读那个文件，不看返回值猜。
+ * 每一步的返回值都写进固定路径的 log：验收是读那个文件，不看返回值猜。
  */
-#include "agent.h" /* agent_start 的签名与导出名：loader 按名字找入口，抄一份就可能抄错 */
-#include "capture.h"
 #include "facility.h"
-#include "ipc.h"
-#include "pump.h"
 
 #include <windows.h>
 
@@ -17,22 +14,11 @@
 #include <stdint.h>
 #include <stdio.h>
 
-/* 固定路径，不跟 loader 给的 cfg 走：验收要知道去哪看文件，而"日志路径怎么来"不该成为
-   被验证项的一部分（真机跑时不改 loader 参数也能看）。 */
+/* 固定路径，不跟 loader 给的 cfg 走：验收要知道去哪看文件，而「日志路径怎么来」不该成为
+   被验证项的一部分。 */
 #define PROBE_LOG_PATH "C:\\Users\\Furan\\AppData\\Local\\Temp\\probe-breadcrumb.log"
 
-BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
-    (void)reserved;
-    if (reason == DLL_PROCESS_ATTACH) {
-        /* 这里在 loader lock 里：LoadLibrary / 建线程 / 文件 I/O 会死锁或拖慢整个游戏启动，
-           所以除关线程通知外一个字都不做。装配全在 agent_start（facility.h 的调用约定）。 */
-        DisableThreadLibraryCalls(instance);
-    }
-    return TRUE;
-}
-
-/* 一行一次 open/append/close：探针不做缓冲，崩在 handler 里也要留下之前那几行。
-   截断的行是错的行，宁可不写。 */
+/* 一行一次 open/append/close：探针不做缓冲，崩在 handler 里也要留下之前那几行。 */
 static void probe_log(const char* fmt, ...) {
     char line[256];
     va_list ap;
@@ -49,67 +35,69 @@ static void probe_log(const char* fmt, ...) {
     CloseHandle(file);
 }
 
-/* 两个点的签名见 points_gen.c：sim.preorder 是 8 个指针，sim.parse_state 是 ptr,int,int,ptr。 */
+/* 签名见 points_gen.c：sim.preorder 是 8 个指针，sim.parse_state 是 ptr,int,int,ptr。 */
 static void on_preorder(tc_call* c) {
-    probe_log("hit sim.preorder attached=%d a0=%p a1=%p\n", tc_attached("sim.preorder"),
-              tc_arg_ptr(c, 0), tc_arg_ptr(c, 1));
+    probe_log("hit sim.preorder a0=%p a1=%p\n", tc_arg_ptr(c, 0), tc_arg_ptr(c, 1));
     tc_call_next(c);
 }
 
 static void on_parse_state(tc_call* c) {
     /* 第 2 个实参在签名里是 int，这里仍用 tc_arg_ptr 打槽位值：只看它是多少、在不在变，
        不当指针解引用。 */
-    probe_log("hit sim.parse_state attached=%d a0=%p a1=%p\n", tc_attached("sim.parse_state"),
-              tc_arg_ptr(c, 0), tc_arg_ptr(c, 1));
+    probe_log("hit sim.parse_state a0=%p a1=%p\n", tc_arg_ptr(c, 0), tc_arg_ptr(c, 1));
     tc_call_next(c);
 }
 
-static int probe_register(void) {
-    /* 两个点都用 TC_REPLACE，但 handler 里调 tc_call_next、不改写返回值——行为与 observe
-       等价，走的是 replace 分支。这样一次关卡能同时验「单点 replace」与「同时 replace 两个点」。 */
-    int preorder = tc_attach("sim.preorder", TC_REPLACE, &on_preorder);
-    probe_log("attach sim.preorder=%d\n", preorder);
-    int parse_state = tc_attach("sim.parse_state", TC_REPLACE, &on_parse_state);
-    probe_log("attach sim.parse_state=%d\n", parse_state);
-    /* 两个纯函数点：TC_CALL 不装 detour，只把 next 指向函数本身，供 agent_cli call 验证
-       成功路径。它们没有 handler，也不该有——call 模式从不走 handler。 */
-    int rotl = tc_attach("sim.rotl", TC_CALL, NULL);
-    probe_log("attach sim.rotl=%d\n", rotl);
-    int vmax = tc_attach("sim.max", TC_CALL, NULL);
-    probe_log("attach sim.max=%d\n", vmax);
-    /* 恒回 0：注册函数返回非 0，设施会一个 detour 都不装（facility.c 的 TC_FACILITY_ERR_REG），
-       那样第二个点的结果就看不见了。码已经写进 log，由人判读。 */
-    return 0;
-}
-
-AGENT_EXPORT int agent_start(const char* cfg) {
-    /* cfg 是 loader 给的面包屑路径；探针不用它定位日志，只原样记一行 —— 这一行证明"确实是
-       loader 按名字调进来的"，而不是谁手敲的。 */
-    probe_log("probe agent_start pid=%lu cfg=%s\n", (unsigned long)GetCurrentProcessId(),
-              cfg != NULL ? cfg : "(null)");
-
-    /* 设施只读 log_path（facility.c 的入参校验），其余字段是 agent 壳那侧的东西：产品不猜，
-       给 0/NULL 就是能编过且不假装知道（facility.h "由 loader 写进 cfg，产品不猜这些值"）。 */
-    const tc_config facility_cfg = {
-        .pipe_name = NULL,
-        .capture_root = NULL,
-        .log_path = PROBE_LOG_PATH,
-        .protocol_version = 0u,
+static int probe_start(tc_product* me) {
+    probe_log("probe start\n");
+    struct {
+        const char*   alias;
+        tc_capability cap;
+        void (*fn)(tc_call*);
+    } claims[] = {
+        {"sim.preorder", TC_OBSERVE, on_preorder},
+        {"sim.parse_state", TC_OBSERVE, on_parse_state},
+        /* 两个纯函数点：TC_CALL 不装 detour，也不该有 handler —— call 模式从不走 handler，
+           设施定成 fn 传 NULL。 */
+        {"sim.rotl", TC_CALL, NULL},
+        {"sim.max", TC_CALL, NULL},
     };
 
-    /* capture 与 IPC 是设施的一部分，不是 agent 壳的专利：探针要看真实记录，就得自己起。
-       agent_capture_init 的入参是 cfg 路径（capture.jsonl 落同目录）。 */
-    (void)agent_capture_init(cfg);
-    (void)agent_pump_init();
-
-    int rc = tc_facility_start(&facility_cfg, &probe_register);
-    /* 注册期的 tc_attach 正常只回 2（detour 还没装）；"到底装上了没有"要看启动完成后的
-       tc_attached（facility.h 的 tc_attached 注释），所以这一行才是关键证据。 */
-    probe_log("probe facility_rc=%d attached_preorder=%d attached_parse_state=%d\n", rc,
-              tc_attached("sim.preorder"), tc_attached("sim.parse_state"));
-    if (rc == 0) {
-        int ipc = ipc_start();
-        probe_log("probe ipc_start=%d\n", ipc);
+    for (size_t i = 0; i < sizeof claims / sizeof claims[0]; ++i) {
+        int rc = tc_claim_point(me, claims[i].alias, claims[i].cap, claims[i].fn);
+        probe_log("claim %s=%d\n", claims[i].alias, rc);
+        /* 恒回 0 之外还要真检查：claim 失败说明这个探针已经证明不了别的事了，
+           早点让设施把本产品标 disabled，比带着半张表继续跑更清楚。 */
+        if (rc != TC_ERR_NONE) return rc;
     }
-    return rc;
+    return TC_ERR_NONE;
 }
+
+static void probe_ready(tc_product* me, int ok) {
+    probe_log("probe ready ok=%d preorder=%d parse_state=%d rotl=%d max=%d\n", ok,
+              (int)tc_point_state_of(me, "sim.preorder"),
+              (int)tc_point_state_of(me, "sim.parse_state"),
+              (int)tc_point_state_of(me, "sim.rotl"), (int)tc_point_state_of(me, "sim.max"));
+}
+
+/* 每帧写一行会刷爆磁盘，所以只在第 1 次和第 600 次（约 10 秒）各记一行：既证明 tick 在跑，
+   又能在 log 上看出一条时间线。 */
+static void probe_tick(tc_product* me, uint64_t now_ms) {
+    static uint64_t seen;
+    (void)me;
+    seen += 1;
+    if (seen == 1 || seen == 600) {
+        probe_log("tick #%llu now=%llu\n", (unsigned long long)seen, (unsigned long long)now_ms);
+    }
+}
+
+static const tc_product_desc probe = {
+    .name = "probe",
+    .needs = TC_NEED_CAPTURE | TC_NEED_FRAME | TC_NEED_IPC,
+    .start = probe_start,
+    .ready = probe_ready,
+    .tick = probe_tick,
+};
+
+/* 展开 DllMain、tc_products 与锚点引用。产品自己不能再写 DllMain。 */
+TC_PRODUCTS(&probe)

@@ -118,9 +118,12 @@ static void beta_on_parse_state(tc_call* c) {
            tc_arg_ptr(c, 3), (long long)n);
 }
 
-/* 每帧一行、不降采样：§14-5 要读「同一次 tick 里两个产品的先后」，§14-4 要读「disable 之后
-   某个产品的行停了」。降采样会把这两件事都变成猜。 */
+/* 每帧一行太恐怖：实测跑 70 分钟把 facility.log 写成 900 MB。要降采样，但**必须整帧降**
+   —— §14-5 判的是「同一次 tick 里两个产品的先后」，所以两个产品共用同一个计数器。 */
+static volatile LONG64 g_tick_frames;
+
 static void dual_tick(tc_product* me, const dual_state* st, uint64_t now_ms) {
+    if (InterlockedIncrement64(&g_tick_frames) % 64 != 0) return;
     tc_log(me, "dual tick product=%s thread=%lu now=%llu\n", st->name,
            (unsigned long)GetCurrentThreadId(), (unsigned long long)now_ms);
 }

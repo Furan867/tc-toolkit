@@ -174,6 +174,18 @@ int tc_facility_anchor(void);
         return TRUE;                                                               \
     }
 
+/* 启动结果。与 TC_ERR_* 不是一回事：那些是「产品调设施」的错误码，这些是「loader 问设施起来没有」。
+   分开是因为失败原因属于不同层：PE 不匹配不可能是产品造成的。 */
+typedef enum {
+    TC_START_OK               = 0,
+    TC_START_NO_CONFIG        = 1,  /* cfg 是 NULL */
+    TC_START_ALREADY_STARTED  = 2,  /* 这个 dll 实例里已经起过 */
+    TC_START_BUILD_MISMATCH   = 3,  /* PE 三元组不等：不是同一份 exe，整批不装 */
+    TC_START_IPC              = 4,  /* 管道建不出来；一个 hook 都没装 */
+    TC_START_PRODUCTS         = 5,  /* 产品表读不出来 */
+    TC_START_BREADCRUMB       = 6,  /* 面包屑写不出来（Win32 错误码在 GetLastError） */
+} tc_start_result;
+
 __declspec(dllexport) int tc_facility_main(const tc_config* cfg);
 
 int tc_claim_point(tc_product*, const char* alias, tc_capability, void (*fn)(tc_call*));
@@ -240,7 +252,8 @@ enum {
  1. 校验 PE 三元组；用 `GetWindowThreadProcessId` 记下游戏主线程 id
  2. 复制 cfg（loader 那块内存在调用返回后释放）
  3. capture_init                      ← 必须在任何 start 之前
- 4. pump_init
+ 4. pump_init                        ← 建两条队列**并起 worker 线程**（第 6 步的 start 里
+                                      允许 tc_post，所以不能晚于这里）
  5. ipc_pipe_open                     ← 只建管道，needs 判据要看它
     失败 → 一个 hook 都不装，返回错误。此时第二个 dll 注进来也会因为同样原因起不来，
            所以「两个设施都装 hook」不可能发生（§13）
@@ -256,7 +269,7 @@ enum {
     前置条件：全线程暂停（loader 保证）
 10. 逐点 bind                         ← 把 install 吐出的 trampoline 交给 dispatch
 11. 计算每个点的状态（LIVE / FAILED），写状态表
-12. 起 worker 线程；ipc_thread_start  ← 表已冻结
+12. ipc_thread_start                ← 表已冻结（worker 第 4 步已起）
 13. 设施升 `TC_FACILITY_READY`（未 disabled 的产品状态置 RUNNING）
 14. 逐产品 ready(ok)；逐点落日志
 ```
@@ -373,14 +386,14 @@ enum {
 |---|---|
 | `native/agent/facility.h` | **整份重写**（现在是 v2 的 `tc_attach` API，与 §6 冲突） |
 | `native/CMakeLists.txt` | 新增 `add_library(tc_facility STATIC ...)` + `PUBLIC native_hook native_forward` + `PUBLIC` include；`tc_agent`/`probe_product`/三个测试 target 改成链库 |
-| `native/agent/facility.c` | 重写 14 步；加 `tc_facility_anchor`；设施自绑帧点并在其中记主线程 id |
+| `native/agent/facility.c` | 重写 14 步；加 `tc_facility_anchor`；第 1 步取主线程 id，帧点 handler 只做校验 |
 | `native/agent/agent.c` / `agent.h` | 入口从 `agent_start(const char*)` 变 `tc_facility_main(const tc_config*)` |
 | `native/agent/dispatch.h` / `dispatch.c` | `tc_point_binding` 加 `owner`；状态分点级；加显式冻结 |
 | `native/agent/call.h` / `call.c` | 结果槽按产品分；主线程同步路径；`TC_ERR_BUSY` |
 | `native/agent/pump.c` / `pump.h` | **pump 队列与 worker 队列是两个独立数组**。`tc_invoke` 的项出队时查 `active`（不是 active 就丢弃，因为投递方还在等结果，会收到 `TC_ERR_NOT_CALLABLE`）；`tc_post` 的项**入队时**已判过 `active`，队列里不再丢。**删 `g_gate` 及两个 enter/leave 声明**；新增 worker 线程与它自己的队列；**在途计数挂每产品**，由 `dispatch.c` 调 `tc_product_busy_enter/leave` 维护（实现在 pump.c） |
 | `native/agent/capture.c` / `capture.h` | 记录加 `product` 字段（来自 `binding->owner`） |
 | `native/agent/ipc.c` / `ipc.h` | 协议 v3；拆 `ipc_pipe_open` / `ipc_thread_start`；加 `products`/`product.disable`/`product.enable`/`capture.flush` |
-| `native/loader/loader.c` | `--dll` 单独可用（自动找进程）；按 `tc_products` 符号找产品表；传 `tc_config` |
+| `native/loader/loader.c` | `--dll` 单独可用（自动找进程）；只知道远端调 `tc_facility_main`，产品表由设施在进程内读；传 `tc_config` |
 | `libs/game_ipc.py` | `PROTOCOL_VERSION` 升 3；`OPS` 表加四个新命令 |
 | `tools/agent_cli.py` | 加 `products` / `product.disable` / `product.enable` / `capture.flush` |
 | `native/tests/*.c` | 三条测试改用新 API（`facility_probe.c` 尤其，它是验收样例） |

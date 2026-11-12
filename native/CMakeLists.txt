@@ -94,6 +94,12 @@ target_link_libraries(thunk_abi_test PRIVATE tc_facility)
 add_executable(call_api_test EXCLUDE_FROM_ALL tests/call_api_test.c)
 target_link_libraries(call_api_test PRIVATE tc_facility)
 
+# ---------------------------------------------------------------- 点级停用／启用离线判据
+# spec §14-4 的真机判据拿不到稳定触发源（点表里除 frame.tick 外的点全是编译路径，不改电路就不调）。
+# 但那条链本身是确定性的：set_enabled(0) → bypass → 跳 handler、原实现照跑。这里直接验它。
+add_executable(dispatch_disable_test EXCLUDE_FROM_ALL tests/dispatch_disable_test.c)
+target_link_libraries(dispatch_disable_test PRIVATE tc_facility)
+
 # ---------------------------------------------------------------- 产品 dll 最小验证（facility_probe）
 # 一张点表 + facility 能不能真在进程里装上一个 hook：探针走产品的路（`TC_PRODUCTS` + `tc_claim_point`），
 # 导出名 `tc_facility_main` 由设施那边给，于是 loader 零改动就能驱动它（见 tests/facility_probe.c 头部）。

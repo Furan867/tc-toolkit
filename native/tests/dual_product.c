@@ -20,7 +20,10 @@
 #include <stdint.h>
 
 #define ALPHA_POINT "sim.rotl"
-#define BETA_POINT  "sim.max"
+/* beta 原本 claim `sim.max`（`max__...Zsave95mongerZcommon...`）：那是个存档数据模型的工具函数，
+   实测按 Ctrl+S 也不被调，命中数纹风不动 —— §14-4 需要一个「游戏会反复自己调」的点。
+   `sim.do` 是仿真主循环里逐个元件调的，才能在 disable 前后看出 handler 停没停。 */
+#define BETA_POINT  "sim.parse_state"
 
 /* §14-6 只需要「handler 里确实能调通」，而 rotl 在热路径上：每次命中都等一次 pump
    （timeout 上限 1000ms）会把游戏拖慢到看不清别的行，所以只调前几次。 */
@@ -39,6 +42,7 @@ static dual_state g_beta  = { .name = "beta",  .point = BETA_POINT  };
 
 /* 只属于 alpha 的计数：tc_invoke 打到第几次 */
 static volatile LONG64 g_alpha_invokes;
+static volatile LONG64 g_beta_invokes;
 
 typedef struct {
     dual_state* state;
@@ -102,11 +106,16 @@ static void alpha_on_rotl(tc_call* c) {
            (unsigned long long)ret);
 }
 
-/* max 的签名是 (i64 a, i64 b) -> i64：纯比较，接管它对游戏无副作用 */
-static void beta_on_max(tc_call* c) {
+/* sim.parse_state 的签名是 (ptr, i32, i32, ptr) -> void：v2 真机时注入后立刻就出现命中，
+   不像 sim.do / sim.max 那样依赖“用户恰巧做某个操作”，才适合反复验 disable 隔离。 */
+static void beta_on_parse_state(tc_call* c) {
     tc_call_next(c);
-    tc_log(tc_call_product(c), "dual handler product=beta point=%s a=%lld b=%lld next=%lld\n",
-           tc_call_alias(c), tc_arg_int(c, 0), tc_arg_int(c, 1), (long long)tc_call_result(c));
+    const LONG64 n = InterlockedIncrement64(&g_beta_invokes);
+    if (n % 512 != 0) return;
+    tc_log(tc_call_product(c),
+           "dual handler product=beta point=%s p0=%p i1=%lld i2=%lld p3=%p seen=%lld\n",
+           tc_call_alias(c), tc_arg_ptr(c, 0), tc_arg_int(c, 1), tc_arg_int(c, 2),
+           tc_arg_ptr(c, 3), (long long)n);
 }
 
 /* 每帧一行、不降采样：§14-5 要读「同一次 tick 里两个产品的先后」，§14-4 要读「disable 之后
@@ -154,10 +163,10 @@ static void beta_stop(tc_product* me) { dual_stop(me, &g_beta); }
    所以「失败一次」不会留下半条 claim，beta 记下 rc 继续 start 是安全的。
    参数里 fn 必须非 NULL：TC_OBSERVE 下 fn==NULL 先撞上 TC_ERR_ARG，走不到别名查找。 */
 static int beta_start(tc_product* me) {
-    const int rc_bad = tc_claim_point(me, "no.such.point", TC_OBSERVE, beta_on_max);
+    const int rc_bad = tc_claim_point(me, "no.such.point", TC_OBSERVE, beta_on_parse_state);
     tc_log(me, "dual start product=beta claim no.such.point=%d expect=%d\n", rc_bad,
            TC_ERR_UNKNOWN_ALIAS);
-    return dual_start_claim(me, &g_beta, beta_on_max);
+    return dual_start_claim(me, &g_beta, beta_on_parse_state);
 }
 
 static const tc_product_desc desc_alpha = {

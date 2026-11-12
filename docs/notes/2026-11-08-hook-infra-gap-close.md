@@ -14,7 +14,7 @@
 - spec §4 改成「每个机制库在自己目录里定义一次」：`forward/CMakeLists.txt` 出 `native_forward`
   （只有 `forward.c`）、`hook/CMakeLists.txt` 出 `native_hook`（`hook.c` + `ring.c`）；
   simplexc 用 `add_subdirectory(native/forward)` 只引转发机制，**不引** hook/ring
-- spec §6.3 冻结 500 ms 停摆判据与 preorder 在途闸门
+- spec §6.3 冻结 500 ms 停摆判据与 preorder 在途闸门 —— **v5 已删除**：闸门（`g_gate` 与 `agent_pump_gate_enter/leave`）全仓无调用者，改成每产品的在途计数（handler + `tc_post` 任务），`stop` 延迟到计数归零
 - spec §7 冻结 hello 的九个字段与 `protocol_mismatch` 的回帧形态
 - spec §9 冻结三层状态各由谁产出（absent 归客户端）
 - spec §10 面包屑改成「装 hook 之后写真实数量」，并写明写失败要 disarm

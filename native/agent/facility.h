@@ -48,6 +48,10 @@ typedef struct {
 /* 引用一次设施符号，防止静态库被链接器整块丢掉 */
 int tc_facility_anchor(void);
 
+/* dll 卸载前由宏展开的 DllMain 调一次。不调的话进程退出时 capture 环里最后那批记录
+   永远不会落盘：§10 只给了两个落盘时点，另一个是 capture.flush，而退出前没人会去敲 IPC。 */
+void tc_facility_detach(void);
+
 #define TC_PRODUCTS(...)                                                           \
     static const tc_product_desc* const tc_products_arr_[] = { __VA_ARGS__, NULL }; \
     __declspec(dllexport) const tc_product_desc* const* tc_products(unsigned* n) {  \
@@ -58,6 +62,7 @@ int tc_facility_anchor(void);
     BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID reserved) {              \
         (void)reserved;                                                             \
         if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(h);            \
+        else if (reason == DLL_PROCESS_DETACH) tc_facility_detach();               \
         return TRUE;                                                               \
     }
 
@@ -70,6 +75,7 @@ int tc_facility_anchor(void);
     BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID reserved) {              \
         (void)reserved;                                                             \
         if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(h);            \
+        else if (reason == DLL_PROCESS_DETACH) tc_facility_detach();               \
         return TRUE;                                                               \
     }
 
@@ -106,7 +112,9 @@ tc_point_state tc_point_state_of(tc_product*, const char* alias);
    一旦返回 0 就保证 fn 跑且只跑一次，arg 由 fn 负责释放（所有权在入队时移交）。
    disable 不丢弃已入队的任务——stop 会等这条队列清空。 */
 int tc_post  (tc_product*, void (*fn)(void*), void* arg);
-/* 主线程或其它线程都行（worker 除外）。最终都在 pump 上执行；主线程 id 未知时也投 pump。 */
+/* 主线程或其它线程都行（worker 除外）。最终都在 pump 上执行。
+   主线程 id 未知时**一律**回 TC_ERR_PHASE：那时分不出调用者是不是主线程，而“投进队列，然后自己等
+   自己”是死锁，代价比“启动极早期拒绝一次 invoke”大得多。 */
 int tc_invoke(tc_product*, const char* alias, const uint64_t* args, unsigned nargs,
               unsigned timeout_ms, uint64_t* ret);
 

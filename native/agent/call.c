@@ -1,7 +1,8 @@
 #include "call.h"
 
+#include "dispatch.h"        /* TC_OWNER_FACILITY：出队时判 active 要用它认出「设施自己」 */
 #include "facility.h"          /* TC_ERR_*：本文件的返回值就是这一档 */
-#include "facility_internal.h" /* tc_dispatch_invoke */
+#include "facility_internal.h" /* tc_dispatch_invoke / tc_facility_product_info */
 #include "points.h"            /* 别名 → 点索引：签名只有点表知道 */
 #include "pump.h"
 
@@ -39,6 +40,7 @@ static int pump_ready(void) {
 typedef struct {
     volatile LONG refs;
     HANDLE        done;
+    int           owner; /* 发起方：出队时靠它判 active（TC_OWNER_FACILITY = 设施自己） */
     unsigned      point;
     unsigned      nargs;
     int           rc;
@@ -52,7 +54,7 @@ static void job_release(call_job* job) {
     HeapFree(GetProcessHeap(), 0, job);
 }
 
-static call_job* job_new(unsigned point, const uint64_t* args, unsigned nargs) {
+static call_job* job_new(int owner, unsigned point, const uint64_t* args, unsigned nargs) {
     call_job* job = (call_job*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *job);
     if (job == NULL) return NULL;
     job->done = CreateEventA(NULL, TRUE, FALSE, NULL);
@@ -61,24 +63,41 @@ static call_job* job_new(unsigned point, const uint64_t* args, unsigned nargs) {
         return NULL;
     }
     job->refs = 2;
+    job->owner = owner;
     job->point = point;
     job->nargs = nargs;
     for (unsigned i = 0; i < nargs; ++i) job->args[i] = args[i];
     return job;
 }
 
+/* 出队时再判一次 active：入队那刻产品还活着，等轮到它跑时可能已经被 disable 了 —— 那还是为一个
+   已停的产品碰关卡/仿真状态。投递方还在等结果，所以不能安静丢掉：写 NOT_CALLABLE 让它知道没执行。
+   设施自己发起的（TC_OWNER_FACILITY）不判：没有产品能 disable 它。 */
+static int owner_active(int owner) {
+    if (owner == TC_OWNER_FACILITY) return 1;
+    if (owner < 0) return 0;
+    tc_product_info info;
+    if (tc_facility_product_info((unsigned)owner, &info) != 0) return 0;
+    return info.active != 0;
+}
+
 /* 跑在 pump（游戏主线程）。写 rc/value 在 SetEvent 之前，等的人看到信号就看得到结果 */
 static void run_job(void* arg) {
     call_job* job = (call_job*)arg;
     job->value = 0;
-    job->rc = tc_dispatch_invoke(job->point, job->args, job->nargs, &job->value);
+    if (owner_active(job->owner)) {
+        job->rc = tc_dispatch_invoke(job->point, job->args, job->nargs, &job->value);
+    } else {
+        job->rc = TC_ERR_NOT_CALLABLE;
+    }
     SetEvent(job->done);
     job_release(job);
 }
 
 int tc_call_submit(int owner, const char* alias, const uint64_t* args, unsigned nargs,
                    unsigned timeout_ms, uint64_t* ret) {
-    (void)owner; /* 单飞槽是全进程一条（§15.7），owner 只决定「这次调用算谁的在途」，不参与互斥 */
+    /* 单飞槽是全进程一条（§15.7），owner 不参与互斥：它只决定这次调用算谁的在途，
+       以及出队时该问哪个产品还 active（见 run_job）。 */
     if (ret != NULL) *ret = 0;
 
     /* NULL 与「查不到」要分开：前者是调用方写错，后者是点表里真没这个名字。
@@ -121,7 +140,7 @@ int tc_call_submit(int owner, const char* alias, const uint64_t* args, unsigned 
         goto out;
     }
 
-    call_job* job = job_new((unsigned)index, args, nargs);
+    call_job* job = job_new(owner, (unsigned)index, args, nargs);
     if (job == NULL) {
         err = TC_ERR_QUEUE_FULL; /* 没有「内存不足」这一档：收不下这次调用，与队列满同等对待 */
         goto out;

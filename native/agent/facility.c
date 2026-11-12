@@ -196,6 +196,8 @@ static int load_products(void) {
 static int needs_satisfied(unsigned needs) {
     if ((needs & TC_NEED_CAPTURE) != 0 && agent_capture_path() == NULL) return 0;
     if ((needs & TC_NEED_IPC) != 0 && !g_ipc_up) return 0;
+    /* TC_NEED_FRAME 不参与判据（恒真）：帧点是设施在第 7 步自绑的，与本产品有没有 claim 到点
+       无关。判在这里等于「帧点还没装上就把产品禁用」，而那时它本来也还没到能跑的时机。 */
     return 1;
 }
 
@@ -286,10 +288,24 @@ static void check_pending_stops(void) {
     }
 }
 
+/* now_ms 每帧只取一次：同一帧里各产品看到的时间必须一致，否则窗口配对（两次 tick 相减）会把
+   取时钟的那点抖动记成产品自己的耗时。顺序按产品表声明序，也是给窗口配对用的。 */
+static void run_product_ticks(void) {
+    const uint64_t now_ms = GetTickCount64();
+    for (unsigned i = 0; i < g_product_count; ++i) {
+        const tc_product_desc* desc = g_descs[i];
+        if (!g_active[i]) continue;
+        if ((desc->needs & TC_NEED_FRAME) == 0) continue;
+        if (desc->tick == NULL) continue;
+        desc->tick(&g_tokens[i], now_ms);
+    }
+}
+
 /* tick 在前：返回值要透传就得靠 tc_call_next 写回 call */
 static void frame_handler(tc_call* c) {
     check_pending_stops();
     agent_pump_tick();
+    run_product_ticks();
     tc_call_next(c);
 }
 
@@ -678,6 +694,18 @@ __declspec(dllexport) int tc_facility_main(const tc_config* cfg) {
     }
     breadcrumb(&probed, bound, installed);
     return (int)TC_START_OK;
+}
+
+/* DETACH：进程正在拆，这里只做「环里的记录落盘」这一件事。停线程、关管道、调产品 stop 一概不碰
+   —— 那些都要等别的线程（worker / IPC），而它们此刻可能已经随进程没了，等下去就是死锁；
+   产品的静态状态也未必还完整。
+
+   落盘必须调 flush 而不是只调 shutdown：capture 的 shutdown 只拆环，落盘是 flush 的职责，只调前者
+   会让 spec §10 的「进程退出」这个时点变成空话。写不写得出来不管（(void)）：退出路径上报错只添噪声。 */
+void tc_facility_detach(void) {
+    if (g_phase == PHASE_IDLE) return;
+    (void)agent_capture_flush();
+    agent_capture_shutdown();
 }
 
 int tc_facility_anchor(void) { return 1; }

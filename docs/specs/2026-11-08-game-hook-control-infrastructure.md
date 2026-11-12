@@ -389,7 +389,7 @@ enum {
 | `native/agent/facility.c` | 重写 14 步；加 `tc_facility_anchor`；第 1 步取主线程 id，帧点 handler 只做校验 |
 | `native/agent/agent.c` / `agent.h` | 入口从 `agent_start(const char*)` 变 `tc_facility_main(const tc_config*)` |
 | `native/agent/dispatch.h` / `dispatch.c` | `tc_point_binding` 加 `owner`；状态分点级；加显式冻结 |
-| `native/agent/call.h` / `call.c` | 结果槽按产品分；主线程同步路径；`TC_ERR_BUSY` |
+| `native/agent/call.h` / `call.c` | 结果槽**全进程单飞一条**（与 §15-7 一致；早稿写“按产品分”与 §15-7 矛盾，以 §15-7 为准）；主线程同步路径；`TC_ERR_BUSY` |
 | `native/agent/pump.c` / `pump.h` | **pump 队列与 worker 队列是两个独立数组**。`tc_invoke` 的项出队时查 `active`（不是 active 就丢弃，因为投递方还在等结果，会收到 `TC_ERR_NOT_CALLABLE`）；`tc_post` 的项**入队时**已判过 `active`，队列里不再丢。**删 `g_gate` 及两个 enter/leave 声明**；新增 worker 线程与它自己的队列；**在途计数挂每产品**，由 `dispatch.c` 调 `tc_product_busy_enter/leave` 维护（实现在 pump.c） |
 | `native/agent/capture.c` / `capture.h` | 记录加 `product` 字段（来自 `binding->owner`） |
 | `native/agent/ipc.c` / `ipc.h` | 协议 v3；拆 `ipc_pipe_open` / `ipc_thread_start`；加 `products`/`product.disable`/`product.enable`/`capture.flush` |

@@ -173,3 +173,9 @@
 - 别对**同一个进程**注入第二个要装 hook 的 dll —— loader 的流程是「暂停全部线程 → 远端调
   `agent_start` → 恢复」，实测第二次注入会卡在调用之前（dll 已进模块列表、`agent_start`
   一次没跑、游戏冻结且 IPC 不再响应）。要两个产品就编进同一个 dll。
+- 别把 `agent_capture_shutdown` 当成「落盘 + 清理」——它只 `forward_ring_destroy` 加清路径，
+  一条记录都不写。落盘是 `agent_capture_flush` 的职责（整环截断重写）。进程退出时点必须两者
+  都调，只调前者会让 spec §10 的「退出时落盘」变成空话。
+- 别用 `-Wcast-function-type` 的写法把 `LoadLibraryW` 直接塞进 `LPTHREAD_START_ROUTINE`
+  —— GCC 会报错；经 `uintptr_t` 搬运，且注释写清为什么不能在本地包一层壳
+  （壳函数返回后 `LoadLibrary` 的调用者就找不到了）。

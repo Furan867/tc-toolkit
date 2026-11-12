@@ -14,27 +14,30 @@ ABI 形状。
 | `frame.tick` | ptr, ptr, int(4) | bool | `game_engine!igInvisibleButton`；ABI 上只有 al 有定义，回写时按宽度掩码（见文末「待验证」） |
 | `sim.do` | ptr, u8, i64 | void | 第 2 参占 `dl`、第 3 参占 `rdx`（窄整型仍占满一个槽） |
 | `sim.gen_source` | 10 × ptr | void | 第 1 参是 **sret 输出指针**，向 `*rcx` 写 16 字节 |
+| `sim.rotl` | i64, i32 | i64 | `ROL64(x, n & 63)`；9 字节序言只读 `edx` 低 32 位。纯函数，`call` 的安全目标 |
+| `sim.max` | i64, i64 | i64 | `max(a, b)`；11 字节序言，两参均 int64。纯函数，`call` 的安全目标 |
 
 验证：
-- 前五个：`native/agent/hooks.c` 的 typedef（逐行注释了寄存器分配）+ `native/agent/call.c:12`，
-  且真机装过 hook 并跑通过（静态核对 + 实跑）
+- 前五个：`tools/signatures.py` 对应条目的逐行注释（已实测装 hook 并跑通）
 - `sim.gen_source`：`objdump -d --start-address=0x140251e10 --stop-address=0x14025e2c0` 的逐参指令证据。
   sret 由出口 `mov 0x7d0(%rsp),%rax` → `movups %xmm6,(%rax)` 证实；10 个实参由唯一调用点
   `0x140260f1e`（`process_request__modelZsimulationZcompile95thread` 内）的 6 个栈槽 + 4 个寄存器证实。
-最后验证：2026-11-10（game_build_id 25294874）
+- `sim.rotl` / `sim.max`：`python tools/gen_points.py --check` 输出的签名串与序言长度；
+  两者都是纯函数，所以被选作 `call` 的真机安全目标（见 `docs/status.md` 的真机证据）
+最后验证：2026-11-12（game_build_id 25294874）
 
-## 六个点的签名两两不同
+## 八个点的签名两两不同
 
-按「唯一签名去重」省不到东西；能省的是**ABI 族**：五个是「整型槽 + void 返回」，
-`frame.tick` 因为返回 1 字节 bool 必须单独处理。但每个点仍要一份 thunk——`point_index`
-是内嵌在机器码里的常量，同族不能共用同一份码。
+按「唯一签名去重」省不到东西；能省的是**ABI 族**：六个是「整型槽 + void 返回」，
+`frame.tick` 因为返回 1 字节 bool 必须单独处理，`sim.rotl` / `sim.max` 是唯二**有返回值**的
+纯函数。但每个点仍要一份 thunk——`point_index` 是内嵌在机器码里的常量，同族不能共用同一份码。
 
-验证：`python tools/gen_points.py --check` 输出「6 个点，6 个唯一签名」。
-最后验证：2026-11-10
+验证：`python tools/gen_points.py --check` 输出「8 个点，8 个唯一签名」。
+最后验证：2026-11-12
 
 ## 没有浮点参数
 
-六个点的序言都不溢出传入的 `xmm0-3`（`sim.gen_source` 只保存 `xmm6/8/10/12`，是 callee-saved）。
+八个点的序言都不溢出传入的 `xmm0-3`（`sim.gen_source` 只保存 `xmm6/8/10/12`，是 callee-saved）。
 所以设施第一版只支持整型与指针参数是够的，不是妥协。
 
 验证：`objdump -d` 各点序言段；`sim.gen_source` 的 `0x140251e10-0x140251e44` 只有 push + `sub $0x788` + 存 xmm6/8/10/12。

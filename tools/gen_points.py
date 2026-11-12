@@ -292,6 +292,28 @@ def locator_of(alias: str, entry: dict) -> tuple[str, str]:
     return ("symbol", entry["symbol"]) if has_symbol else ("export", entry["export"])
 
 
+def check_required_aliases() -> None:
+    """没有它，删掉一条别名照样 exit 0：点只是不在了，而且签名表里再没有第二处记着它该在。
+
+    反向只提示不算错：新增点还没核实签名时，先让它进表是允许的。
+    """
+    missing = [alias for alias in signatures.REQUIRED_ALIASES
+               if alias not in signatures.SIGNATURES]
+    if missing:
+        listed = "、".join(f"`{alias}`" for alias in missing)
+        raise TableError(
+            f"别名 {listed} 不在 tools/signatures.py 的 SIGNATURES 里：那个点会从点表里消失，"
+            f"而其余环节都只看签名表 —— 要真删，就连 REQUIRED_ALIASES 一起删并写明理由"
+        )
+    extra = sorted(alias for alias in signatures.SIGNATURES
+                   if alias not in signatures.REQUIRED_ALIASES)
+    if extra:
+        listed = "、".join(f"`{alias}`" for alias in extra)
+        print(f"提示：别名 {listed} 在 SIGNATURES 里但不在 REQUIRED_ALIASES 里 —— "
+              f"新增点是合法的；核实签名后补进 REQUIRED_ALIASES，否则它哪天消失也没人喊",
+              file=sys.stderr)
+
+
 # ------------------------------------------------------------------ 一个点
 
 @dataclass(frozen=True)
@@ -443,6 +465,7 @@ def _assert_pe32_plus(path: Path) -> None:
 
 
 def build_table(game_dir: Path) -> Table:
+    check_required_aliases()   # 纯数据校验，先做：签名表本身对不上的话，后面的游戏文件都不用碰
     certificate = tc_common.game_exe()
     if not certificate.is_file():
         raise RuntimeError(f"找不到 {certificate} —— 点表的 RVA 只能从当前 PE 现取")

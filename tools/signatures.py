@@ -119,3 +119,18 @@ SIGNATURES: dict[str, dict] = {
         "copy_bytes": 64,
     },
 }
+
+# 点是从 SIGNATURES 的键推导出来的：整条删掉一个别名，生成器照样 exit 0，只是少产出一个
+# 点，没有任何环节会喊；签名表的其余校验只看得见「还在的那些」。这份清单是唯一记着
+# 「这个点该在」的地方 —— 生成器逐条对照，少一条就报错，多出来的（新点）只提示，
+# 等人工核实签名后补进来。
+REQUIRED_ALIASES: tuple[str, ...] = (
+    "frame.tick",
+    "sim.do",
+    "sim.gen_source",
+    "sim.jit",
+    "sim.max",
+    "sim.parse_state",
+    "sim.preorder",
+    "sim.rotl",
+)

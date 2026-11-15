@@ -57,7 +57,7 @@ target_include_directories(tc_forward_objects PRIVATE "${CMAKE_CURRENT_SOURCE_DI
 target_compile_options(tc_forward_objects PRIVATE -Wall -Werror)
 
 add_library(tc_facility STATIC
-  agent/facility.c agent/dispatch.c agent/capture.c agent/pump.c agent/ipc.c agent/call.c
+  agent/facility.c agent/dispatch.c agent/capture.c agent/pump.c agent/worker.c agent/ipc.c agent/call.c
   agent/core_product.c agent/core_point.c agent/core_runtime.c agent/core_phase.c
   agent/facility.cc
   agent/points_gen.c agent/thunks_gen.c

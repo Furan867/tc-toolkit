@@ -1,5 +1,6 @@
-/* 主线程 pump 与后台 worker：两条独立队列，前者在游戏主线程跑（替游戏调函数），后者串行跑慢活
-   （写文件）。设施不认识任何业务调用，队列里只有「要执行的函数」。
+/* 主线程 pump：队列在游戏主线程上推进（替游戏调函数）。后台 worker 是另一条队列、另一条线程，
+   在 `worker.h`。
+
    主线程 id 与在途计数不在这个文件 —— 它们要跨模块被读（调用层读 id，attach 与生命周期读在途），
    放在队列实现里会让两个模块为一个共享量而依赖队列。它们在 `core_runtime.h`。 */
 #ifndef AGENT_PUMP_H
@@ -8,13 +9,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* 两条队列的任务形状：pump 与 worker 收的是同一个函数指针类型，所以只在这里定义一次，
+   `worker.h` 拿它去。 */
 typedef void (*agent_pump_task)(void* arg);
 
-/** @brief 建两条队列并起 worker 线程。
- *  @return 0 = 可用；1 = worker 线程起不来（此时 pump 仍可用，`tc_post` 恒回 `TC_ERR_QUEUE_FULL`）。 */
-int agent_pump_init(void);
-
-void agent_pump_shutdown(void);
+/** @brief 记下停摆起点。队列本身是静态数组，没有别的初始状态要建。
+ *  @note 不记这个起点，「游戏停在菜单、泵从未被调用」会显示成「没停摆」。 */
+void agent_pump_init(void);
 
 /** @brief 跑一轮 pump 队列。只在游戏主线程的帧点 handler 里调。 */
 void agent_pump_tick(void);
@@ -23,13 +24,8 @@ void agent_pump_tick(void);
  *  @return 0 = 已入队；`TC_ERR_QUEUE_FULL` = 队列满，`fn`/`arg` 都没动。 */
 int agent_pump_post(agent_pump_task fn, void* arg);
 
-/** @brief 投给 worker（串行执行）。
- *  @return 0 = 已入队（此后保证 `fn` 跑且只跑一次）；非 0 = 队列满，`fn`/`arg` 都没动。 */
-int agent_worker_post(agent_pump_task fn, void* arg);
-
 uint64_t agent_pump_ticks(void);
 size_t   agent_pump_queued(void);
-size_t   agent_worker_queued(void);
 
 /** @brief 一次调用已经卡了多久（毫秒）。
  *  @note pump 停摆时 `tc_call_submit` 靠它判超时，而不是只靠墙钟——帧停了墙钟照样走，

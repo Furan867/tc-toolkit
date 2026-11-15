@@ -21,6 +21,7 @@
 #include "lifecycle_internal.h"
 #include "points.h"
 #include "pump.h"
+#include "worker.h"
 
 #include <windows.h>
 
@@ -523,8 +524,10 @@ __declspec(dllexport) int tc_facility_main(const tc_config* cfg) {
     /* 3. 记录环（needs 判据要看它成不成） */
     (void)agent_capture_init(tc_core_config_path());
 
-    /* 4. 两条队列 + worker：第 6 步的 start 里允许 tc_post，所以不能晚 */
-    (void)agent_pump_init();
+    /* 4. 两条队列 + worker：第 6 步（下面的 load_products + start 窗口）里就允许 tc_post，
+       所以不能晚。两条队列各自 init —— `tc_post` 走 worker，`tc_call_submit` 走 pump。 */
+    agent_pump_init();
+    (void)agent_worker_init();
 
     /* 5. 只建管道：失败就一个 hook 都不装 */
     tc_core_set_ipc_up(ipc_pipe_open() == 0);

@@ -14,7 +14,7 @@ post / invoke 全经它作用域化。
 
 ## 已落地
 
-- **公开接口**：`native/agent/facility.h`。两条最值钱的不变式：claim 只在启动期、之后只翻
+- **公开接口**：`native/facility/include/facility.h`。两条最值钱的不变式：claim 只在启动期、之后只翻
   `active` 位（热路径无锁）；`stop` 分两段（`disable` 立刻返回，产品 `stop` 延迟到在途归零）。
 - **启动 14 步**：PE 三元组 → cfg → capture → pump（含 worker）→ 管道 → 产品 start（唯一 claim
   窗口）→ 自绑 `frame.tick` → 关 claim 窗口 → 装 detour → bind → 算点状态 → **冻结点表** →

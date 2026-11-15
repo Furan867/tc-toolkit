@@ -1,7 +1,7 @@
 # 游戏侧可 hook 的点与签名
 
 别名是稳定身份。RVA / 序言字节由 `tools/gen_points.py` 从当前构建生成，落在
-`native/agent/points_gen.c`，**不作为事实入档**——游戏一更新就变。这里只记长期为真的
+`native/facility/attach/points_gen.c`，**不作为事实入档**——游戏一更新就变。这里只记长期为真的
 ABI 形状。
 
 ## 签名
@@ -61,4 +61,4 @@ thunk 仍然按 `ret_width` 掩码，理由改成无偿硬化（让「整 64 位
 ## 相关
 
 - 点表怎么生成：`tools/gen_points.py`；签名手写表：`tools/signatures.py`
-- 设施接口面：`native/agent/facility.h`；thunk 合同：`native/agent/thunk_abi.h`
+- 设施接口面：`native/facility/include/facility.h`；thunk 合同：`native/facility/attach/thunk_abi.h`

@@ -37,7 +37,7 @@ from dataclasses import dataclass
 # 有没有这个名字判子模块，后者会被报成「未知符号」。
 import libs.paths as paths
 
-PROTOCOL_VERSION = 3   # 与 native/agent/ipc.h 的 IPC_VERSION 同值：改一处必须改另一处
+PROTOCOL_VERSION = 3   # 与 native/facility/control/ipc.hh 的 IPC_VERSION 同值：改一处必须改另一处
 MAX_FRAME = 64 * 1024
 MAX_REQUEST_ID = 0xFFFFFFFF
 DEFAULT_TIMEOUT = 30.0
@@ -65,12 +65,12 @@ OPS = {
     "capture.flush": 14,
 }
 
-# 点的 owner（v3）：产品索引从 0 起，负数两个是哨兵。与 native/agent/dispatch.h 的
+# 点的 owner（v3）：产品索引从 0 起，负数两个是哨兵。与 native/facility/attach/dispatch.hh 的
 # `TC_OWNER_*` 同值 —— 改一处必须改另一处。
 OWNER_FACILITY = -1   # 设施自己持有（例如 frame.tick）
 OWNER_NONE = -2       # 还没绑到任何产品
 
-# 产品的 `needs` 位掩码，与 native/agent/facility.h 的 `TC_NEED_*` 同值。
+# 产品的 `needs` 位掩码，与 native/facility/include/facility.h 的 `TC_NEED_*` 同值。
 NEEDS = {
     "capture": 1 << 0,
     "frame": 1 << 1,

@@ -1,3 +1,5 @@
+/* 产品接口：一个头一个读者 —— 这个头只给**产品**，宿主/loader 看 facility_host.h、
+   外部程序看 facility_wire.h。三者混在一起时，产品侧能看见「启动设施」这种它不该有的能力。 */
 #ifndef TC_FACILITY_H
 #define TC_FACILITY_H
 
@@ -29,11 +31,6 @@ typedef enum {
 #define TC_NEED_CAPTURE (1u << 0)
 #define TC_NEED_FRAME   (1u << 1)
 #define TC_NEED_IPC     (1u << 2)
-
-typedef struct {
-    const char* cfg_path;
-    unsigned    flags;
-} tc_config;
 
 typedef struct {
     const char* name;
@@ -79,19 +76,7 @@ void tc_facility_detach(void);
         return TRUE;                                                               \
     }
 
-/* 启动结果。与 TC_ERR_* 不是一回事：那些是「产品调设施」的错误码，这些是「loader 问设施起来没有」。
-   分开是因为失败原因属于不同层：PE 不匹配不可能是产品造成的。 */
-typedef enum {
-    TC_START_OK               = 0,
-    TC_START_NO_CONFIG        = 1,  /* cfg 是 NULL */
-    TC_START_ALREADY_STARTED  = 2,  /* 这个 dll 实例里已经起过 */
-    TC_START_BUILD_MISMATCH   = 3,  /* PE 三元组不等：不是同一份 exe，整批不装 */
-    TC_START_IPC              = 4,  /* 管道建不出来；一个 hook 都没装 */
-    TC_START_PRODUCTS         = 5,  /* 产品表读不出来 */
-    TC_START_BREADCRUMB       = 6,  /* 面包屑写不出来（Win32 错误码在 GetLastError） */
-} tc_start_result;
-
-__declspec(dllexport) int tc_facility_main(const tc_config* cfg);
+/* 启动入口与它的参数结构、返回码在 `facility_host.h`：那是宿主/loader 的事，产品不启动设施。 */
 
 int tc_claim_point(tc_product*, const char* alias, tc_capability, void (*fn)(tc_call*));
 /* 把整环落盘到 <cfg 目录>/capture.jsonl（**整环截断重写**，不是追加——环是进程级单例，
@@ -114,7 +99,10 @@ tc_point_state tc_point_state_of(tc_product*, const char* alias);
 int tc_post  (tc_product*, void (*fn)(void*), void* arg);
 /* 主线程或其它线程都行（worker 除外）。最终都在 pump 上执行。
    主线程 id 未知时**一律**回 TC_ERR_PHASE：那时分不出调用者是不是主线程，而“投进队列，然后自己等
-   自己”是死锁，代价比“启动极早期拒绝一次 invoke”大得多。 */
+   自己”是死锁，代价比“启动极早期拒绝一次 invoke”大得多。
+
+   注：这个能力整体要下架（调用游戏函数只走外部协议）。它连同实现与两个测试一起在第 3 步删；
+   本步只搬头，声明因此原样留着。 */
 int tc_invoke(tc_product*, const char* alias, const uint64_t* args, unsigned nargs,
               unsigned timeout_ms, uint64_t* ret);
 

@@ -12,6 +12,7 @@
 #include "call.h"
 #include "capture.h"
 #include "dispatch.h"
+#include "facility_host.h" /* tc_config / TC_START_* / tc_facility_main：启动入口归宿主 */
 #include "facility_internal.h"
 #include "hook.h"
 #include "ipc.h"

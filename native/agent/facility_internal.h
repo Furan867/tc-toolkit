@@ -8,6 +8,7 @@
 #include <stddef.h>
 
 #include "facility.h"
+#include "facility_host.h"  /* tc_config：tc_facility_config 的返回类型 */
 
 /* 一个产品的对外快照。字段都是拷贝，调用方拿到之后产品表冻结也是安全的。 */
 typedef struct {

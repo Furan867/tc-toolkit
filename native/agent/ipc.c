@@ -25,6 +25,7 @@
 #include "dispatch.h" /* TC_OWNER_FACILITY / TC_OWNER_NONE */
 #include "facility.h"
 #include "facility_internal.h" /* 产品表与点表快照：只给控制面，产品看不到 */
+#include "facility_wire.h"    /* IPC_VERSION / IPC_OP_* / 帧头偏移：线上契约 */
 #include "forward.h"
 #include "points.h"
 #include "pump.h"
@@ -38,23 +39,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define IPC_MAX_FRAME (64u * 1024u)
-#define IPC_HEADER_SIZE 12u
-#define IPC_OP_HELLO 1u
-#define IPC_OP_PING 2u
-#define IPC_OP_STATUS 3u
-#define IPC_OP_POINTS_ENABLE 4u
-#define IPC_OP_POINTS_DISABLE 5u
-#define IPC_OP_CAPTURE_READ 6u
-#define IPC_OP_CALL 7u
-#define IPC_OP_CALL_POLL 8u
-#define IPC_OP_CALL_CANCEL 9u
-/* 10 是 v3 移除的 `agent.stop`（全局停止不存在了）：**留空不复用** —— 复用它会让「新客户端对
-   旧 agent」错位一个码，而不是在帧头版本上就断开。Python 的 OPS 里同一句话。 */
-#define IPC_OP_PRODUCTS 11u
-#define IPC_OP_PRODUCT_DISABLE 12u
-#define IPC_OP_PRODUCT_ENABLE 13u
-#define IPC_OP_CAPTURE_FLUSH 14u
 #define IPC_PIPE_BUFFER (64u * 1024u)
 /* 一次性 body 的上限：status 是最大的那个（点表每条一百多字节 × 封顶 64 条），capture 与
    products 都比它小，三者共用这一块。装不下时不发半截 JSON（客户端连「哪段坏了」都看不出
@@ -345,11 +329,11 @@ static int send_body(HANDLE pipe, unsigned char op, unsigned char flags, uint32_
     if (total > IPC_MAX_FRAME) return 0;
 
     unsigned char header[IPC_HEADER_SIZE];
-    put_u32(header + 0, (uint32_t)total);
-    header[4] = IPC_VERSION;
-    header[5] = op;
-    put_u16(header + 6, flags);
-    put_u32(header + 8, request_id);
+    put_u32(header + TC_WIRE_HDR_TOTAL, (uint32_t)total);
+    header[TC_WIRE_HDR_VERSION] = IPC_VERSION;
+    header[TC_WIRE_HDR_OP] = op;
+    put_u16(header + TC_WIRE_HDR_FLAGS, flags);
+    put_u32(header + TC_WIRE_HDR_REQUEST_ID, request_id);
     if (!write_exact(pipe, header, (DWORD)sizeof header)) return 0;
     if (body_len != 0 && !write_exact(pipe, body, (DWORD)body_len)) return 0;
     return 1;
@@ -844,11 +828,11 @@ static int serve_one(HANDLE pipe) {
     for (;;) {
         unsigned char header[IPC_HEADER_SIZE];
         if (!read_exact(pipe, header, (DWORD)sizeof header)) return 0;
-        uint32_t total = get_u32(header + 0);
-        unsigned char version = header[4];
-        unsigned char op = header[5];
-        uint16_t flags = get_u16(header + 6);
-        uint32_t request_id = get_u32(header + 8);
+        uint32_t total = get_u32(header + TC_WIRE_HDR_TOTAL);
+        unsigned char version = header[TC_WIRE_HDR_VERSION];
+        unsigned char op = header[TC_WIRE_HDR_OP];
+        uint16_t flags = get_u16(header + TC_WIRE_HDR_FLAGS);
+        uint32_t request_id = get_u32(header + TC_WIRE_HDR_REQUEST_ID);
         if (total < IPC_HEADER_SIZE || total > IPC_MAX_FRAME) return 0; /* 长度不一致直接断连（§13） */
         if (version != IPC_VERSION) {
             /* 版本不兼容**不是断连**（§11）：先说清 expected/got，再关；否则对端只看到「连不上」，

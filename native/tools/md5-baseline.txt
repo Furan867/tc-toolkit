@@ -1,0 +1,14 @@
+# 产物 md5 基线（设计 §4「md5 基线」、§五 第 1 步的判据）
+#
+# 用法：同一份源码在两个独立构建目录各编一次，三个产物必须逐字节相同（实测稳定，连编两次一致）；
+# 改完源码再编一次，与本文件比 —— 只挪声明 / 只改 include / 只换 #define 时必须不变。
+#
+#     cmake -S native -B <dir> -G Ninja && cmake --build <dir>
+#     md5sum <dir>/tc_agent.dll <dir>/probe_product.dll <dir>/dual_product.dll
+#
+# 这组值取自 HEAD 578ab59 + 工作区那批驱动点改动（frame.pump 点、call.c/facility.c 改造、
+# 重新生成的点表）之后的构建，也就是第 1 步「纯搬家」开始前的状态。
+# 工具链：w64devkit GCC 14.2.0 / Ninja。
+40ac001af7d1e3757aa1f5442b869b3c  tc_agent.dll
+5baa988ce14aa85006562b17da220159  probe_product.dll
+adf9d4a0222397441e59191ccb3305eb  dual_product.dll

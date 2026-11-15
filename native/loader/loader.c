@@ -1,4 +1,4 @@
-/* tc_loader：把产品 dll 注入目标游戏，再远端调用它的入口 `tc_facility_main`（facility.h）。
+/* tc_loader：把产品 dll 注入目标游戏，再远端调用它的入口 `tc_facility_main`（facility_host.h）。
  *
  * 为什么只有这里能写别人的进程：写目标进程内存 / 改线程上下文只允许出现在 `native/loader/`
  * （spec §5.1）；`libs/winmem.py` 保持只读，`native/forward/` 不认识进程外的世界。
@@ -34,7 +34,9 @@
    相对路径是因为 native/CMakeLists.txt 没给 tc_loader 加 agent/ 的 include 目录。 */
 #include "../agent/agent.h"
 /* `tc_config` / `tc_start_result`：远端参数要按它的字段布局拼内存，返回码要按那组值翻成人话。 */
-#include "../agent/facility.h"
+#include "../agent/facility_host.h"
+/* 管道名模板：与外部程序共享的线上契约，不在 `agent.h`（那个头只管导出名）。 */
+#include "../agent/facility_wire.h"
 
 #define TC_EXIT_OK 0
 #define TC_EXIT_FAILED 1
@@ -626,7 +628,7 @@ done:
 
 /* 目标进程里是否已经有设施在跑。
  *
- * 判据是它启动时建的命名管道（名字与 agent.h 的 AGENT_PIPE_NAME_FMT 同源，本文件已用它写
+ * 判据是它启动时建的命名管道（名字与 facility_wire.h 的 AGENT_PIPE_NAME_FMT 同源，本文件已用它写
  * 发现文件）。**不用互斥量之类运行时同步原语**：这里不是并发场景，没有谁会和谁同时注入，
  * 注入前查一次就够。实测两个都带设施的 dll 注进同一进程后 pump 从 1800 次/秒飙到 24 万次/秒、
  * UI 失去响应（spec §3），所以这件事要在源头拒，不是出了事再修。

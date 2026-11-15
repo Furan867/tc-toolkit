@@ -89,7 +89,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 ### 2.1 `facility.h`（产品，C）
 
-现有 19 个声明，减 `tc_facility_main`（归 host）、减 `tc_invoke`（删除），**17 个留这里**：
+现有 19 个声明，减 `tc_facility_main`（归 host）→ **18 个留这里**。
+
+其中 `tc_invoke` 的声明**第 1 步不动**：删声明会让 `native/tests/dual_product.c:102` 编不过
+（它只 include `facility.h` 就在 handler 里调 `tc_invoke`），从而 `dual_product.dll` 产不出、
+第 1 步的 md5 判据失效。声明、实现、测试三件事一起在第 3 步做。
 
 | 函数 | 语义要点 |
 | --- | --- |
@@ -299,7 +303,7 @@ control ↔ lifecycle、attach → capture：已批准的双向边
 | --- | --- | --- |
 | -1 | 建 `check.py`；修 `gen_points.py --check` 让它真比对 | `--self-test` 通过；`--check` 在人为改一字节后非 0 |
 | 0 | 升 C17 / C++23（`project()` 加 `CXX`） | `check.py` 全绿 |
-| 1 | 拆四头：`facility.h` 去掉 `tc_facility_main`/`tc_invoke`；新建 `facility_host.h`/`facility_wire.h`；`ipc.c` 改用帧头具名常量 | `check.py` 全绿 + md5 一致 |
+| 1 | 拆四头：`facility.h` 去掉 `tc_facility_main`（**保留 `tc_invoke` 声明**）；新建 `facility_host.h`/`facility_wire.h`；`ipc.c` 改用帧头具名常量 | `check.py` 全绿 + **三个产物** md5 全部一致 |
 | 2 | `facility.h` 加 `extern "C"`；新增 `facility.hh` + `facility.cc`；`TC_MAX_POINTS` 提到 `facility.h` | C++ 产品样例能编（新增 `cpp_product_probe.cc`）；C 样例产物不变 |
 | 3 | 删 `tc_invoke` 实现；改两个测试（见第〇节） | `check.py` 全绿 + 协议层判据 |
 | 4 | `core/` 落地（按第三节切法）+ 拆内部头 | `check.py` 全绿 + `deps` 无新违规 |

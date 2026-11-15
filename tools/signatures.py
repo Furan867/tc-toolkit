@@ -14,7 +14,7 @@
 
 签名出处（真机跑通过的 typedef，别凭记忆改）：sim.* 见 `native/agent/hooks.c` 与
 `call.c` 的同名 `*_fn`；frame.tick 是 game_engine.dll 导出 `igInvisibleButton`，
-返回 bool 只写 al。
+返回 bool 只写 al；frame.pump 是 EXE 主循环里的一个 void(void) 收尾调用。
 """
 from __future__ import annotations
 
@@ -106,9 +106,21 @@ SIGNATURES: dict[str, dict] = {
         "ret_width": 8,
         "copy_bytes": 16,
     },
+    "frame.pump": {
+        # void(void)：游戏唯一主循环 `main__main_u1036` 里的一次收尾调用（exe 0x27bf70，
+        # 调用点 0x4828a0 在场景分支汇合之后），主菜单与编辑器每帧都到。
+        # 它是**唯一每帧必到**的帧来源：frame.tick 挂在编辑器 UI 构建代码上，不进编辑器不触发，
+        # 于是主菜单里 pump 不转 —— 产品 tick、跨线程 tc_invoke、退出落盘全停摆。
+        "module": MODULE_EXE,
+        "kind": POINT_FRAME,
+        "symbol": r"^deallocate_textures__presenterZrendererZtextureZtexture(_u\d+)?$",
+        "args": [],
+        "ret": TC_VOID,
+    },
     "frame.tick": {
         # (const char* id, const void* size, int flags) -> bool；返回是 1 字节，只在 al。
         # 帧点：设施自己接管，靠它每帧拨一次 pump（产品不需要、也不该登记它）。
+        # 它的 76 个调用点全在 UI 构建代码里、不在帧循环直线上，所以它只是备份来源。
         "module": MODULE_GAME_ENGINE,
         "kind": POINT_FRAME,
         "export": "igInvisibleButton",
@@ -125,6 +137,7 @@ SIGNATURES: dict[str, dict] = {
 # 「这个点该在」的地方 —— 生成器逐条对照，少一条就报错，多出来的（新点）只提示，
 # 等人工核实签名后补进来。
 REQUIRED_ALIASES: tuple[str, ...] = (
+    "frame.pump",
     "frame.tick",
     "sim.do",
     "sim.gen_source",

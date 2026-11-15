@@ -46,6 +46,14 @@ static const tc_sig k_frame_tick_sig = {
 /* observe 的 handler：什么都不做 —— 不动返回值，dispatch 于是补调原实现。 */
 static void observe_nothing(tc_call* call) { (void)call; }
 
+/* 点索引由点表决定，不写死：写死一个数字就与生成器的点序绑在一起，换一次生成会悄悄测错点 */
+static unsigned find_point(const char* alias) {
+    for (unsigned i = 0; i < k_points_count; ++i) {
+        if (k_points[i].alias != NULL && strcmp(k_points[i].alias, alias) == 0) return i;
+    }
+    return k_points_count; /* 越界哨兵 */
+}
+
 /* 假原函数返回值的形状：低 8 位是 al 里的正确值，其余全 1。DIRTY_MASK 除了低 8 位之外
  * 全是 1 —— 「thunk 该清掉的那部分」。 */
 #define DIRTY_MASK 0xFFFFFFFFFFFFFF00ull
@@ -58,9 +66,16 @@ static const unsigned char k_dirty_code[] = {
 };
 
 int main(void) {
+    /* 按别名找点，不写死下标：点表是按别名排序生成的，新增一个帧点就会把所有人的下标挤一位，
+       而写死的数字不会报错 —— 它只会让判据静默去测另一个点（手法同 dispatch_disable_test.c）。 */
+    const unsigned point = find_point("frame.tick");
+    if (point >= k_points_count) {
+        fprintf(stderr, "point frame.tick not found\n");
+        return 2;
+    }
     /* 0 号点是 frame.tick：thunk 里内嵌的 point_index 是常量 0，这里绑错点就测不到那条路径。 */
     CHECK(k_points_count > 0);
-    CHECK(k_points[0].alias != NULL && strcmp(k_points[0].alias, "frame.tick") == 0);
+    CHECK(k_points[point].sig != NULL);
 
     unsigned char* page = (unsigned char*)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE,
                                                        PAGE_EXECUTE_READWRITE);
@@ -82,7 +97,7 @@ int main(void) {
     binding.next = page; /* 现实里是 trampoline，这里直接是可执行页 */
     binding.cap = TC_OBSERVE;
     binding.handler = observe_nothing;
-    CHECK(tc_dispatch_bind(0, &binding) == TC_ERR_NONE);
+    CHECK(tc_dispatch_bind(point, &binding) == TC_ERR_NONE);
 
     uint64_t ret = tc_pt_frame_tick(NULL, NULL, 0);
 
@@ -91,7 +106,7 @@ int main(void) {
     CHECK((ret & 0xFFull) == LOW_BYTE);
 
     /* 原实现确实被执行过一次（走的是 tc_call_next，不是 dispatch 自己编的返回值）。 */
-    CHECK(tc_dispatch_hits(0) == 1);
+    CHECK(tc_dispatch_hits(point) == 1);
 
     VirtualFree(page, 0, MEM_RELEASE);
     if (g_failures != 0) {

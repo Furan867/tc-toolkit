@@ -90,6 +90,15 @@ static int g_ipc_up;
 
 static_assert(TC_OWNER_FACILITY == -1, "capture 用 int16 存 owner，-1 是设施自己");
 
+/* 同帧守卫：帧点有两个（`frame.pump` 主菜单与编辑器都到、`frame.tick` 只在编辑器里），一次主循环
+   可能两个都命中。没有它，同一帧会走两遍 check_pending_stops / pump / 产品 tick —— tick 翻倍，
+   而 `stop` 的「至少晚一帧」被第二次调用当场吃掉，变成同一帧里调 drop。
+   判据是毫秒时间戳相等：同一帧的两个帧点必然落在同一毫秒（两次调用之间只隔几条指令），而游戏
+   的帧永远慢于 1 ms，所以「每毫秒最多推进一次」不丢任何一帧。不按点号排序判先后：那要求两个点
+   的到达次序固定，而它取决于游戏代码，不取决于我们装了什么。 */
+static uint64_t g_last_frame_ms;
+static int      g_frame_seen;
+
 /* ---------------------------------------------------------------- 点表与模块 */
 
 static int point_index(const char* alias) {
@@ -288,10 +297,9 @@ static void check_pending_stops(void) {
     }
 }
 
-/* now_ms 每帧只取一次：同一帧里各产品看到的时间必须一致，否则窗口配对（两次 tick 相减）会把
+/* now_ms 由调用方传：同一帧里各产品看到的时间必须一致，否则窗口配对（两次 tick 相减）会把
    取时钟的那点抖动记成产品自己的耗时。顺序按产品表声明序，也是给窗口配对用的。 */
-static void run_product_ticks(void) {
-    const uint64_t now_ms = GetTickCount64();
+static void run_product_ticks(uint64_t now_ms) {
     for (unsigned i = 0; i < g_product_count; ++i) {
         const tc_product_desc* desc = g_descs[i];
         if (!g_active[i]) continue;
@@ -301,15 +309,25 @@ static void run_product_ticks(void) {
     }
 }
 
-/* tick 在前：返回值要透传就得靠 tc_call_next 写回 call */
+/* tick 在前：返回值要透传就得靠 tc_call_next 写回 call。
+   原实现（tc_call_next）**每次**都调：守卫管的是设施的推进，不是游戏的行为 —— 吞掉原实现
+   游戏就不清纹理 / 不建 UI 了。 */
 static void frame_handler(tc_call* c) {
+    (void)tc_facility_frame_advance(GetTickCount64());
+    tc_call_next(c);
+}
+
+int tc_facility_frame_advance(uint64_t now_ms) {
+    if (g_frame_seen && now_ms == g_last_frame_ms) return 0;
+    g_frame_seen = 1;
+    g_last_frame_ms = now_ms;
     /* `--exe` 路径注入时主窗口还没建，第 1 步的 find_main_thread() 拿到 0，而帧 handler 本来
        就在主线程上跑 —— 不在这里补，tc_invoke 从别的线程会永远回 TC_ERR_PHASE。 */
     if (agent_pump_main_tid() == 0) agent_pump_set_main_tid((unsigned long)GetCurrentThreadId());
     check_pending_stops();
     agent_pump_tick();
-    run_product_ticks();
-    tc_call_next(c);
+    run_product_ticks(now_ms);
+    return 1;
 }
 
 static int bind_point(unsigned index) {

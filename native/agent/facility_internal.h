@@ -87,4 +87,23 @@ int tc_dispatch_invoke(unsigned point_index, const uint64_t* args, unsigned narg
 unsigned tc_facility_point_count(void);
 int      tc_facility_point_info(unsigned index, tc_point_info* out);
 
+/**
+ * @brief 推进一帧：check_pending_stops + pump + 产品 tick。
+ *
+ * @param now_ms 本帧时间戳（`GetTickCount64()`）。
+ * @return 1 = 这一帧真推进了；0 = 同一毫秒已推进过，本次没动任何东西。
+ * @note 帧点有两个（`frame.pump` 每帧都到、`frame.tick` 只在编辑器里），一次主循环可能两个都
+ *       命中。没有这道守卫，同一帧会推进两遍：tick 翻倍，`stop` 的「至少晚一帧」被吃掉。
+ */
+int tc_facility_frame_advance(uint64_t now_ms);
+
+/**
+ * @brief 「泵会转吗」：任一帧点 LIVE 即为真。
+ *
+ * @param is_live 帧点 index → 是否 LIVE 的判据（生产路径传 `tc_facility_point_info` 那一档）。
+ * @return 1 = 至少一个帧点 LIVE；0 = 一个都没有（含一个帧点都没装）。
+ * @note 传入判据而不是直接读点状态：测试要能造出「两个帧点一个 LIVE 一个 FAILED」而不用真起设施。
+ */
+int tc_call_frame_ready(int (*is_live)(unsigned index));
+
 #endif /* AGENT_FACILITY_INTERNAL_H */

@@ -24,15 +24,28 @@ static int alias_point_index(const char* alias) {
     return -1;
 }
 
-/* 帧点没 LIVE 就是「pump 没装」：投进去的任务没人取，等到超时再说只是把立刻能报的错拖成 10 秒 */
-static int pump_ready(void) {
+/* 帧点没 LIVE 就是「pump 没装」：投进去的任务没人取，等到超时再说只是把立刻能报的错拖成 10 秒。
+   判据是「**任一**帧点 LIVE」而不是第一个：帧点不止一个（`frame.pump` 每帧都到、`frame.tick`
+   只在编辑器里），单个点上「装上了」不等于「泵会转」，但反之反过来说不通 —— 只要有一个每帧真
+   到，任务就会被取走。取「全没装」才算没装，与启用位无关：装上的点就算 handler 被停用，
+   pump 也是设施自己在下游拨的。 */
+static int frame_live(unsigned index) {
+    tc_point_info info;
+    if (tc_facility_point_info(index, &info) != 0) return 0;
+    return info.state == TC_STATE_LIVE;
+}
+
+int tc_call_frame_ready(int (*is_live)(unsigned index)) {
+    if (is_live == NULL) return 0;
     for (unsigned i = 0; i < k_points_count; ++i) {
         if (k_points[i].kind != TC_POINT_FRAME) continue;
-        tc_point_info info;
-        if (tc_facility_point_info(i, &info) != 0) return 0;
-        return info.state == TC_STATE_LIVE;
+        if (is_live(i)) return 1;
     }
-    return 0;
+    return 0; /* 一个 LIVE 的帧点都没有（包含「一个帧点都没装」）：没人拨泵 */
+}
+
+static int pump_ready(void) {
+    return tc_call_frame_ready(frame_live);
 }
 
 /* 等待方与队列各持一份引用，谁最后走谁释放：等到结果的那次由等待方释放，超时之后那次由任务释放。

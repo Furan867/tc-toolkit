@@ -26,16 +26,29 @@ static void check(int ok, const char* what, int line) {
 
 #define CHECK(cond) check((cond) != 0, #cond, __LINE__)
 
-/* lea rax, [rcx + rdx] ; ret —— Win64 前两个实参在 rcx / rdx。 */
-static const unsigned char k_add_code[] = {
+/* 点索引由点表决定，不写死：写死一个数字就与生成器的点序绑在一起，换一次生成会悄悄测错点 */
+static unsigned find_point(const char* alias) {
+    for (unsigned i = 0; i < k_points_count; ++i) {
+        if (k_points[i].alias != NULL && strcmp(k_points[i].alias, alias) == 0) return i;
+    }
+    return k_points_count; /* 越界哨兵 */
+}
+
+/* lea rax, [rcx + rdx] ; ret —— Win64 前两个实参在 rcx / rdx。 */static const unsigned char k_add_code[] = {
     0x48, 0x8D, 0x04, 0x11, /* lea rax, [rcx+rdx] */
     0xC3,                   /* ret */
 };
 
 int main(void) {
+    /* 按别名找点，不写死下标：点表按别名排序生成，新增一个帧点就把下标挤一位，而写死的数字不会
+       报错 —— 它只会让判据静默去测另一个点（手法同 dispatch_disable_test.c）。 */
+    const unsigned point = find_point("frame.tick");
+    if (point >= k_points_count) {
+        fprintf(stderr, "point frame.tick not found\n");
+        return 2;
+    }
     CHECK(k_points_count > 1);
-    CHECK(k_points[0].alias != NULL);
-    CHECK(k_points[0].sig != NULL);
+    CHECK(k_points[point].sig != NULL);
 
     /* 主线程 id = 自己：tc_invoke 走同步路径，pump 没起也不会超时。 */
     agent_pump_set_main_tid((unsigned long)GetCurrentThreadId());
@@ -52,8 +65,8 @@ int main(void) {
     /* 先证明可执行页上的机器码真的在算加法：否则后面「等于两数之和」可能是设施自己编出来的。 */
     CHECK(((uint64_t(*)(uint64_t, uint64_t, uint64_t))page)(100, 23, 0) == 123);
 
-    const char* alias = k_points[0].alias;
-    const unsigned argc = k_points[0].sig->argc;
+    const char* alias = k_points[point].alias;
+    const unsigned argc = k_points[point].sig->argc;
 
     /* ---- 1. 别名不存在：不造「调用时才发现不行」的语义 ---- */
     uint64_t ret = 0;
@@ -67,12 +80,12 @@ int main(void) {
     /* ---- 3. 绑成 TC_CALL，next 指向假函数 ---- */
     tc_point_binding binding;
     memset(&binding, 0, sizeof binding);
-    binding.sig = k_points[0].sig;
+    binding.sig = k_points[point].sig;
     binding.next = page;
     binding.cap = TC_CALL;
     binding.handler = NULL;
     binding.owner = TC_OWNER_FACILITY;
-    CHECK(tc_dispatch_bind(0, &binding) == TC_ERR_NONE);
+    CHECK(tc_dispatch_bind(point, &binding) == TC_ERR_NONE);
 
     /* ---- 4. nargs 超签名 ---- */
     uint64_t args[TC_MAX_ARGS + 1];
@@ -91,7 +104,7 @@ int main(void) {
 
     /* ---- 7. 冻结之后不能再绑 ---- */
     CHECK(tc_dispatch_freeze() == TC_ERR_NONE);
-    CHECK(tc_dispatch_bind(0, &binding) == TC_ERR_PHASE);
+    CHECK(tc_dispatch_bind(point, &binding) == TC_ERR_PHASE);
     CHECK(tc_dispatch_frozen() == 1);
 
     if (g_failures != 0) {

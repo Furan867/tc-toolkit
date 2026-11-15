@@ -9,23 +9,23 @@
 #include "facility.h"
 
 #include "agent.h"
-#include "capture.hh"
-#include "core_phase.hh"
-#include "core_point.hh"
-#include "core_product.hh"
-#include "core_runtime.hh"
-#include "dispatch.hh"
+#include "capture/capture.hh"
+#include "core/core_phase.hh"
+#include "core/core_point.hh"
+#include "core/core_product.hh"
+#include "core/core_runtime.hh"
+#include "attach/dispatch.hh"
 #include "facility_host.h" /* tc_config / TC_START_* / tc_facility_main：启动入口归宿主 */
 /* 机制头（`hook.h` / `ring.h` / `forward.h`）保持 C：本步不转它们。C++ TU 里它们的声明必须落在
    `extern "C"` 里，否则链接期按修饰名找 `forward_*` —— 那是 undefined reference，不是类型错。 */
 extern "C" {
 #include "hook.h"
 }
-#include "ipc.hh"
-#include "lifecycle_internal.hh"
-#include "points.h"
-#include "pump.hh"
-#include "worker.hh"
+#include "control/ipc.hh"
+#include "lifecycle/lifecycle_internal.hh"
+#include "attach/points.h"
+#include "invoke/pump.hh"
+#include "worker/worker.hh"
 
 #include <windows.h>
 
@@ -139,7 +139,7 @@ static int load_products(void) {
 
     unsigned n = 0;
     const tc_product_desc* const* arr = fn(&n);
-    if (n > TC_CORE_MAX_PRODUCTS) return -1;
+    if (n > TC_MAX_PRODUCTS) return -1;
     if (n > 0 && arr == NULL) return -1;
     for (unsigned i = 0; i < n; ++i) {
         if (arr[i] == NULL) return -1;

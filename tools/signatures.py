@@ -4,7 +4,7 @@
 必须手写：`nm` 只有名字，`objdump` 只有指令，类型信息两边都没有。签名错一个参数，thunk
 就把错的寄存器/栈槽当参数搬进 param_block，游戏侧看到的是内存损坏，不是报错。
 
-字段见 `native/agent/points.h`，只有两条容易读错：
+字段见 `native/facility/attach/points.h`，只有两条容易读错：
 
     widths      不是栈槽大小（x64 每槽 8 字节），只喂 tc_sig.width —— capture 默认拷多少
     todo        带它就不进点表；既缺 args/ret 又不带 todo 是表写漏了，生成器点名后退 1
@@ -12,23 +12,23 @@
 键是**稳定别名**（跨版本不变）：Nim 的 `_u<编号>` 后缀会随游戏更新变，所以在 `symbol`
 正则里，不在别名里。
 
-签名出处（真机跑通过的 typedef，别凭记忆改）：sim.* 见 `native/agent/hooks.c` 与
+签名出处（真机跑通过的 typedef，别凭记忆改）：sim.* 见 点表生成物 `native/facility/attach/points_gen.c` 与
 `call.c` 的同名 `*_fn`；frame.tick 是 game_engine.dll 导出 `igInvisibleButton`，
 返回 bool 只写 al；frame.pump 是 EXE 主循环里的一个 void(void) 收尾调用。
 """
 from __future__ import annotations
 
-# 与 native/agent/facility.h 的 tc_kind / points.h 的 tc_sig.ret 同值
+# 与 native/facility/include/facility.h 的 tc_kind / points.h 的 tc_sig.ret 同值
 TC_INT = 1
 TC_PTR = 2
 TC_VOID = 0
 
-# 与 native/agent/points.h 的 tc_module 同值
+# 与 native/facility/attach/points.h 的 tc_module 同值
 MODULE_EXE = 1
 MODULE_GAME_ENGINE = 2
 MODULE_COMPILE = 3
 
-# 与 native/agent/points.h 的 tc_point_kind 同值
+# 与 native/facility/attach/points.h 的 tc_point_kind 同值
 POINT_USER = 0
 POINT_FRAME = 1
 

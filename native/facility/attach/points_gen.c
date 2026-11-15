@@ -1,14 +1,14 @@
 /* 生成物：不要手改。改 tools/signatures.py 后重跑 tools/gen_points.py。
  *
- * tools/gen_points.py v1 | 2026-11-15T04:52:54Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
+ * tools/gen_points.py v1 | 2026-11-15T12:22:25Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
  * 点 9 个，唯一签名 9 个
  *
- * k_points.thunk 是函数指针转成 void*（points.h 里那个字段本来就是 void*）——
+ * k_points.thunk 是函数指针转成 void*（attach/points.h 里那个字段本来就是 void*）——
  * ISO C 不认这条转换，只有 -Wpedantic 会报；不是类型写错，别改。
  */
 #include <stdint.h>
 
-#include "points.h"
+#include "attach/points.h"
 
 /* 序言字节。长度见 k_points 的 prologue_len。 */
 static const uint8_t k_prologue_frame_pump[] = { 0x41, 0x55, 0x41, 0x54, 0x57 };
@@ -207,4 +207,4 @@ const tc_pe_id k_points_pe_id = {
     .timestamp = 0x6aa7a6cdu,
     .checksum = 0x955c2du,
 };
-const char k_points_stamp[] = "tools/gen_points.py v1 | 2026-11-15T04:52:54Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874";
+const char k_points_stamp[] = "tools/gen_points.py v1 | 2026-11-15T12:22:25Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874";

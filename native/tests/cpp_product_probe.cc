@@ -9,7 +9,7 @@
  *
  * 编译方式（与判据 3 一致，不用 CMake：判据关心的是产品 dll 怎么被手敲出来）：
  *     g++ -std=c++23 -Wall -Wextra -Werror -shared -o cpp_product_probe.dll \
- *         native/tests/cpp_product_probe.cc -Inative/agent -L<build> -ltc_facility \
+ *         native/tests/cpp_product_probe.cc -Inative/facility/include -Inative/facility -L<build> -ltc_facility \
  *         -static-libstdc++ -static-libgcc
  */
 #include "facility.hh"

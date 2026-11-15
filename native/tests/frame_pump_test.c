@@ -15,12 +15,12 @@
  * TC_ERR_PHASE，而不是把调用投进队列等满 10 秒。它顺带钉住「seam 就是生产路径用的那个」——
  * 如果实现里留下两套判据，最后一段就会挂。
  */
-#include "call.hh"
-#include "core_runtime.hh"
-#include "dispatch.hh"
-#include "lifecycle_internal.hh"
-#include "points.h"
-#include "pump.hh"
+#include "invoke/call.hh"
+#include "core/core_runtime.hh"
+#include "attach/dispatch.hh"
+#include "lifecycle/lifecycle_internal.hh"
+#include "attach/points.h"
+#include "invoke/pump.hh"
 
 #include <windows.h>
 

@@ -10,11 +10,11 @@
  * 假「原函数」把前两个实参相加并返回：少搬一个实参、搬错寄存器、返回值被吃掉，结果都不是两数
  * 之和，所以每一条断言都能 FAIL。
  */
-#include "call.hh"
-#include "core_runtime.hh" /* agent_pump_set_main_tid：主线程 id 这一格在 core */
-#include "dispatch.hh"
-#include "points.h"
-#include "pump.hh"
+#include "invoke/call.hh"
+#include "core/core_runtime.hh" /* agent_pump_set_main_tid：主线程 id 这一格在 core */
+#include "attach/dispatch.hh"
+#include "attach/points.h"
+#include "invoke/pump.hh"
 
 #include <windows.h>
 

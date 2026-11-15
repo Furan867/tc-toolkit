@@ -61,29 +61,36 @@ target_compile_options(tc_forward_objects PRIVATE -Wall -Werror)
 # 那属于生成器改动，不跟这一步一起做。它们 include 的 `points.h` / `thunk_abi.h` 因此带着
 # `extern "C"`，按 C 编也按 C++ 编都对得上。
 add_library(tc_facility STATIC
-  agent/lifecycle.cc agent/dispatch.cc agent/capture.cc agent/pump.cc agent/worker.cc agent/ipc.cc
-  agent/call.cc
-  agent/core_product.cc agent/core_point.cc agent/core_runtime.cc agent/core_phase.cc
-  agent/facility.cc
-  agent/points_gen.c agent/thunks_gen.c
+  facility/lifecycle/lifecycle.cc facility/attach/dispatch.cc facility/capture/capture.cc
+  facility/invoke/pump.cc facility/worker/worker.cc facility/control/ipc.cc
+  facility/invoke/call.cc
+  facility/core/core_product.cc facility/core/core_point.cc facility/core/core_runtime.cc
+  facility/core/core_phase.cc
+  facility/include/facility.cc
+  facility/attach/points_gen.c facility/attach/thunks_gen.c
   $<TARGET_OBJECTS:native_hook> $<TARGET_OBJECTS:tc_forward_objects>)
-# PUBLIC：`facility.h` 与设施实现共用的内部头都在 agent/ 下，产品的 include 路径跟着库走。
+# PUBLIC 两条 include 路径：
+#   `facility/include` 是四个对外头的**裸名**入口（产品只写 `facility.h`），
+#   `facility/` 是内部组的限定拼写根（`core/core_point.hh`、`attach/points.h`）——
+#   带上组名是为了让 include 行自己说出跨了哪一层边界，光看文件名分不出 `points.h` 归谁。
 # 机制的 include 与库同样 PUBLIC 传递 —— 产品链 `-ltc_facility` 就够，不必自己再写 hook / forward。
-target_include_directories(tc_facility PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/agent")
+target_include_directories(tc_facility PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/facility/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/facility")
 target_link_libraries(tc_facility PUBLIC native_hook native_forward)
 
-# `agent/facility.cc` 与设施本体给产品或库带来 C++ 运行时，而它们的宿主是游戏进程：DLL 加载时要多找一个
+# `facility/include/facility.cc` 与设施本体给产品或库带来 C++ 运行时，而它们的宿主是游戏进程：DLL 加载时要多找一个
 # dll 就是多一种「部署少拷一个文件」的失败形态。静态链进去，`objdump -p` 的依赖表里就不能出现
 # `libstdc++` —— 这条是判据，不只是偏好。写在 tc_facility 上是让它随 PUBLIC 传给每个产品。
 target_link_options(tc_facility INTERFACE -static-libstdc++ -static-libgcc)
 
 # ---------------------------------------------------------------- tc_agent.dll
 # 游戏进程内的设施宿主 dll（spec §5.3/§6）：入口是 `tc_facility_main`，由 loader 远端调用。
-# 静态库不改导出表，所以 dll 需要一个自己编译的 TU 产生导出（agent/host.cc）；它顺带引用一次入口，
+# 静态库不改导出表，所以 dll 需要一个自己编译的 TU 产生导出（facility/lifecycle/host.cc）；它顺带引用一次入口，
 # 保证链接器把库里的成员拉进来（否则全套设施都在 .a 里，一个都不进 dll）。那个锚点声明成
 # `extern` 是必须的：C++ 里文件作用域的 `const` 默认内部链接，`-O2` 会把没人引用的定义整个删掉，
 # 入口就进不了导出表（设计 §7.2）。
-add_library(tc_agent SHARED agent/host.cc)
+add_library(tc_agent SHARED facility/lifecycle/host.cc)
 # 产物名是 tc_agent.dll（不是 libtc_agent.dll）：loader 与部署脚本按这个名字找它。
 set_target_properties(tc_agent PROPERTIES
   PREFIX ""

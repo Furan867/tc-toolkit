@@ -8,7 +8,7 @@
  *
  * 为什么挑 sim.rotl / sim.max：两个都是纯函数（无 call、无内存写、无栈帧），接管不改游戏
  * 状态，于是验收读的日志就是唯一的副作用。签名出处是 tools/signatures.py 里那两条，
- * 与 native/agent/thunks_gen.c 的 thunk 一一对应。
+ * 与 native/facility/attach/thunks_gen.c 的 thunk 一一对应。
  *
  * 判据去哪看：所有行都进 <cfg 目录>/facility.log。tc_log 不认 tc_product*，所以每行自带
  * product= 字段——去掉它，两份产品的行就分不开了。

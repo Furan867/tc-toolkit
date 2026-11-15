@@ -17,25 +17,25 @@
  * 管道名里带着 pid、可以猜，「谁能连」不能只靠 DACL。
  * 所有字节读写都做短读/短写循环，不能用一次 ReadFile/WriteFile 的返回值当完整帧。
  */
-#include "ipc.hh"
+#include "control/ipc.hh"
 
 #include "agent.h"
-#include "call.hh"
-#include "capture.hh"
-#include "core_point.hh"   /* 点的 owner/state/cap：快照的纯字段来自这里 */
-#include "core_phase.hh"   /* 相位与 cfg：status 要报 absent / READY */
-#include "core_product.hh" /* 产品表的纯字段：products 与 owner_active 读它 */
-#include "dispatch.hh"     /* TC_OWNER_FACILITY / TC_OWNER_NONE；命中数只有它有 */
+#include "invoke/call.hh"
+#include "capture/capture.hh"
+#include "core/core_point.hh"   /* 点的 owner/state/cap：快照的纯字段来自这里 */
+#include "core/core_phase.hh"   /* 相位与 cfg：status 要报 absent / READY */
+#include "core/core_product.hh" /* 产品表的纯字段：products 与 owner_active 读它 */
+#include "attach/dispatch.hh"     /* TC_OWNER_FACILITY / TC_OWNER_NONE；命中数只有它有 */
 #include "facility.h"
 #include "facility_wire.h"    /* IPC_VERSION / IPC_OP_* / 帧头偏移：线上契约 */
-#include "lifecycle_internal.hh" /* 产品级开关与 verb 分发：只给控制面，产品看不到 */
+#include "lifecycle/lifecycle_internal.hh" /* 产品级开关与 verb 分发：只给控制面，产品看不到 */
 /* 机制头（`hook.h` / `ring.h` / `forward.h`）保持 C：本步不转它们。C++ TU 里它们的声明必须落在
    `extern "C"` 里，否则链接期按修饰名找 `forward_*` —— 那是 undefined reference，不是类型错。 */
 extern "C" {
 #include "forward.h"
 }
-#include "points.h"
-#include "pump.hh"
+#include "attach/points.h"
+#include "invoke/pump.hh"
 
 #include <aclapi.h>
 #include <windows.h>
@@ -900,7 +900,7 @@ static int serve_one(HANDLE pipe) {
         const char* body = small;
         if (op == IPC_OP_CALL) {
             char target[IPC_NAME_MAX];
-            /* 实参表按点表上限（facility.h 的 TC_MAX_ARGS）开在栈上：个数由请求决定，
+            /* 实参表按点表上限（tc_capacity.h 的 TC_MAX_ARGS）开在栈上：个数由请求决定，
                nargs 如实往下传，这里不改长度。 */
             uint64_t args[TC_MAX_ARGS];
             int nargs = find_json_args((char*)payload, args, TC_MAX_ARGS);

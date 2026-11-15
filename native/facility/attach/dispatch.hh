@@ -8,10 +8,10 @@
 
 #include <stdint.h>
 
-#include "core_point.hh" /* TC_OWNER_FACILITY / TC_OWNER_NONE：owner 的取值只有一处定义 */
+#include "core/core_point.hh" /* TC_OWNER_FACILITY / TC_OWNER_NONE：owner 的取值只有一处定义 */
 #include "facility.h"
-#include "points.h"    /* tc_sig：签名只有一种形状，别在这里复制一份 */
-#include "thunk_abi.h" /* tc_dispatch 的声明 */
+#include "attach/points.h"    /* tc_sig：签名只有一种形状，别在这里复制一份 */
+#include "attach/thunk_abi.h" /* tc_dispatch 的声明 */
 
 #ifdef __cplusplus
 extern "C" {

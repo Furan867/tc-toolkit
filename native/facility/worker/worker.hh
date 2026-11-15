@@ -5,7 +5,7 @@
 #ifndef AGENT_WORKER_H
 #define AGENT_WORKER_H
 
-#include "pump.hh" /* agent_pump_task */
+#include "invoke/pump.hh" /* agent_pump_task */
 
 #include <stddef.h>
 

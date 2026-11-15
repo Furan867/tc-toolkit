@@ -31,12 +31,12 @@
 #include <wchar.h>
 
 /* 只为常量（导出名、管道名）：loader 不链设施，入口是按名字 GetProcAddress 找的。
-   相对路径是因为 native/CMakeLists.txt 没给 tc_loader 加 agent/ 的 include 目录。 */
-#include "../agent/agent.h"
+   相对路径是因为 native/CMakeLists.txt 没给 tc_loader 加设施 include 目录。 */
+#include "../facility/include/agent.h"
 /* `tc_config` / `tc_start_result`：远端参数要按它的字段布局拼内存，返回码要按那组值翻成人话。 */
-#include "../agent/facility_host.h"
+#include "../facility/include/facility_host.h"
 /* 管道名模板：与外部程序共享的线上契约，不在 `agent.h`（那个头只管导出名）。 */
-#include "../agent/facility_wire.h"
+#include "../facility/include/facility_wire.h"
 
 #define TC_EXIT_OK 0
 #define TC_EXIT_FAILED 1

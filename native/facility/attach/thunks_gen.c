@@ -1,13 +1,13 @@
 /* 生成物：不要手改。改 tools/signatures.py 后重跑 tools/gen_points.py。
  *
- * tools/gen_points.py v1 | 2026-11-15T04:52:54Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
+ * tools/gen_points.py v1 | 2026-11-15T12:22:25Z | exe pe=0x62b1000/0x6aa7a6cd/0x955c2d | game_build_id=25294874
  *
  * 返回值按 ret_width 掩码，不能改成写窄返回类型：C 不保证高位清零（反汇编实测
  * 无 movzbl），脏高位会让游戏把 false 读成 true。
  */
 #include <stdint.h>
 
-#include "thunk_abi.h"
+#include "attach/thunk_abi.h"
 
 /* frame.pump（签名 0args_void），point_index = 0 */
 __attribute__((noinline, used))

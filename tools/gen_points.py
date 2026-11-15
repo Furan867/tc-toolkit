@@ -1,5 +1,5 @@
 #!python3
-"""把三类数据合成两个 C 文件：`native/agent/points_gen.c`、`native/agent/thunks_gen.c`。
+"""把三类数据合成两个 C 文件：`native/facility/attach/points_gen.c`、`thunks_gen.c`。
 
 三类数据，三种来源（设计 §4）—— 混起来就会写出「自动猜出来的签名」：
 
@@ -17,7 +17,7 @@
 所以点表里的 prologue 与画像里的对得上。DLL 的点没有 `function_bounds.tsv` 可用，
 只跳过边界校验（RVA 来自导出表，序言照样按指令边界取）。
 
-thunk 的形状照 `native/agent/thunk_abi.h`：**纯 C，零汇编**。hook 的 jmp 进入 thunk 时栈上
+thunk 的形状照 `native/facility/attach/thunk_abi.h`：**纯 C，零汇编**。hook 的 jmp 进入 thunk 时栈上
 就是「被 call」的布局（[rsp] 返回地址、调用者的 32 字节 shadow、第 5 参起在 [rsp+0x28]），
 普通 C 函数的序言正好对得上，所以参数类型写对就够了。每个点一份函数（point_index 是
 per-point 常量，同签名也不共用），窄形参按 width 选（INT/1 → `unsigned char`），否则高位
@@ -60,6 +60,7 @@ for _path in (_TOOLS, _REPO):
 
 # sys.path 上面才补上，所以这几个 import 只能放这儿
 import agent_profile  # noqa: E402
+import native_paths  # noqa: E402
 import signatures  # noqa: E402
 
 import libs.game_profile as game_profile  # noqa: E402
@@ -68,12 +69,17 @@ import libs.tc_common as tc_common  # noqa: E402
 TOOL_VERSION = 1
 SYMBOLS_DUMP = _REPO / "data" / "symbols" / "exe_nm.txt"
 BOUNDS_DUMP = _REPO / "data" / "function_bounds.tsv"
-POINTS_OUT = _REPO / "native" / "agent" / "points_gen.c"
-THUNKS_OUT = _REPO / "native" / "agent" / "thunks_gen.c"
+POINTS_OUT = native_paths.POINTS_GEN
+THUNKS_OUT = native_paths.THUNKS_GEN
+
+# 生成物的 include 拼写：带组名（`-Ifacility`）。同目录的裸名也能编，但带组名才看得出这条
+# include 没跨层 —— 生成物在 attach/ 里，它 include 的是同一组的头。
+ATTACH_POINTS_INCLUDE = '#include "attach/points.h"'
+ATTACH_THUNK_ABI_INCLUDE = '#include "attach/thunk_abi.h"'
 
 PROLOGUE_MIN = 5    # 入口改写是 5 字节 rel32；trampoline 至少要搬这么多才遮得住跳转
 PROLOGUE_MAX = 16   # 再长就不是「开头几条小指令」了，人工看一眼
-MAX_ARGS = 16       # points.h 的 TC_MAX_ARGS：超了 tc_sig.kind/width 装不下
+MAX_ARGS = 16       # tc_capacity.h 的 TC_MAX_ARGS：超了 tc_sig.kind/width 装不下
 
 # 形参类型按 (kind, width) 定：契约要求窄类型必须用窄形参（INT/1 用 unsigned char），
 # 用 int64_t 接一个 int 会把实参高 32 位的垃圾当成值 —— MSVC 不保证那道零扩展。
@@ -86,20 +92,20 @@ C_PARAM_TYPES = {
 C_RETURN_TYPES = {**C_PARAM_TYPES, (signatures.TC_VOID, 0): "void"}
 SUPPORTED_HINT = "thunk 只支持 PTR、INT/1、INT/4、INT/8；浮点/按值结构体/变参要改 ABI 合同"
 
-# points.h 的 tc_module 常量名；签名表里用数字（与头文件同值），生成 C 时才换成名字
+# attach/points.h 的 tc_module 常量名；签名表里用数字（与头文件同值），生成 C 时才换成名字
 C_MODULES = {
     signatures.MODULE_EXE: "TC_MOD_EXE",
     signatures.MODULE_GAME_ENGINE: "TC_MOD_GAME_ENGINE",
     signatures.MODULE_COMPILE: "TC_MOD_COMPILE",
 }
 
-# points.h 的 tc_point_kind 常量名，同上
+# attach/points.h 的 tc_point_kind 常量名，同上
 C_POINT_KINDS = {
     signatures.POINT_USER: "TC_POINT_USER",
     signatures.POINT_FRAME: "TC_POINT_FRAME",
 }
 
-# points.h 的 tc_pe_id 字段顺序：image_size / timestamp / checksum（与这里的 tuple 一致）。
+# attach/points.h 的 tc_pe_id 字段顺序：image_size / timestamp / checksum（与这里的 tuple 一致）。
 PE32_PLUS_MAGIC = 0x20B
 
 _NM_LINE = re.compile(r"^([0-9a-fA-F]+)\s+[Tt]\s+(\S+)$")
@@ -240,7 +246,7 @@ def signature_of(alias: str, entry: dict) -> Signature | None:
     args = tuple(entry["args"])
     if len(args) > MAX_ARGS:
         raise TableError(
-            f"别名 `{alias}` 有 {len(args)} 个参数，超过 points.h 的 TC_MAX_ARGS={MAX_ARGS}"
+            f"别名 `{alias}` 有 {len(args)} 个参数，超过 tc_capacity.h 的 TC_MAX_ARGS={MAX_ARGS}"
         )
     for kind in args:
         if kind not in (signatures.TC_INT, signatures.TC_PTR):
@@ -275,7 +281,7 @@ def point_kind_of(alias: str, entry: dict) -> int:
     kind = entry.get("kind", signatures.POINT_USER)
     if kind not in C_POINT_KINDS:
         raise TableError(
-            f"别名 `{alias}` 的 kind 是 {kind!r}，不是 points.h 的 TC_POINT_USER / TC_POINT_FRAME"
+            f"别名 `{alias}` 的 kind 是 {kind!r}，不是 attach/points.h 的 TC_POINT_USER / TC_POINT_FRAME"
         )
     return int(kind)
 
@@ -352,7 +358,7 @@ def module_path(module: int, game_dir: Path) -> Path:
         return game_dir / "game_engine.dll"
     if module == signatures.MODULE_COMPILE:
         return tc_common.game_dll()
-    raise TableError(f"不认识的模块号 {module}（points.h 的 tc_module 只有 1/2/3）")
+    raise TableError(f"不认识的模块号 {module}（attach/points.h 的 tc_module 只有 1/2/3）")
 
 
 def _analyse_prologue(path: Path, va: int) -> dict[str, Any]:
@@ -507,7 +513,7 @@ def _prologue_array(point: Point) -> str:
 
 
 def _sig_initialiser(sig: Signature) -> str:
-    """`tc_sig` 的 kind/width 是定长数组：写满 TC_MAX_ARGS 项，免得留半条靠零初始化。"""
+    """`tc_sig` 的 kind/width 是定长数组：写满 TC_MAX_ARGS 项（定义在 tc_capacity.h），免得留半条靠零初始化。"""
     kinds = ", ".join(str(kind) for kind in sig.args + (0,) * (MAX_ARGS - sig.argc))
     widths = ", ".join(str(width) for width in sig.widths + (0,) * (MAX_ARGS - sig.argc))
     return (
@@ -530,12 +536,12 @@ def render_points(table: Table) -> str:
         f" * {table.stamp}",
         f" * 点 {len(table.points)} 个，唯一签名 {len(sigs)} 个",
         " *",
-        " * k_points.thunk 是函数指针转成 void*（points.h 里那个字段本来就是 void*）——",
+        " * k_points.thunk 是函数指针转成 void*（attach/points.h 里那个字段本来就是 void*）——",
         " * ISO C 不认这条转换，只有 -Wpedantic 会报；不是类型写错，别改。",
         " */",
         "#include <stdint.h>",
         "",
-        '#include "points.h"',
+        ATTACH_POINTS_INCLUDE,
         "",
         "/* 序言字节。长度见 k_points 的 prologue_len。 */",
     ]
@@ -619,7 +625,7 @@ def render_thunks(table: Table) -> str:
         " */",
         "#include <stdint.h>",
         "",
-        '#include "thunk_abi.h"',
+        ATTACH_THUNK_ABI_INCLUDE,
         "",
     ]
     for index, point in enumerate(table.points):
@@ -742,7 +748,7 @@ def describe(table: Table) -> None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        description="生成 native/agent/points_gen.c 与 thunks_gen.c（设计 §4）")
+        description=f"生成 {native_paths.POINTS_GEN.relative_to(_REPO)} 与 thunks_gen.c（设计 §4）")
     parser.add_argument("--check", action="store_true",
                         help="只打印点表并校验磁盘上的生成物未漂（时间戳归一化后逐字节比），不写文件")
     args = parser.parse_args(argv)

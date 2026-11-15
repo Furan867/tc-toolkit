@@ -8,7 +8,7 @@
 | `build` | `cmake -S native -B <dir> -G Ninja` + `cmake --build <dir>` | rc==0。`-Wall -Werror` 已全局挂着，**告警在编译期就是 error**，所以 rc==0 就等于零警告，不必再抓告警行 |
 | `test`  | 七个测试逐个 `cmake --build <dir> --target <name>` 再跑 exe | 全部 rc==0 **且**打出各自的通过标记 |
 | `gen`   | `python tools/gen_points.py --check` | rc==0（生成物未漂） |
-| `deps`  | 目录依赖方向 | **占位**：目录重组是第 7 步，现在固定 SKIP |
+| `deps`  | `python tools/check_deps.py` + 它的 `--self-test` | 两步都 rc==0：前者判当前树的依赖方向，后者判检查器自己没坏 |
 | `lint`  | `gcc` / `g++ -fsyntax-only` 覆盖 `native/` 全部 `.c` 与 `.cc` | 每个文件 rc==0 |
 
 `test` 的七个目标全是 `EXCLUDE_FROM_ALL`（`native/CMakeLists.txt`），默认构建不产出它们 ——
@@ -16,24 +16,25 @@
 
 为什么 lint 要切 cwd
 ---------------------
-`native/compile_flags.txt` 的 include 是相对 `native/` 写的（`-Iagent`）—— 不是相对
+`native/compile_flags.txt` 的 include 是相对 `native/` 写的（`-Ifacility`）—— 不是相对
 `compile_flags.txt` 所在目录解析，gcc 只按 cwd 展开 `-I`。在仓库根跑就是
-`fatal error: call.h`。所以 lint 一律 `cwd=native/`，被测文件也传相对路径。
+`fatal error: facility.h`。所以 lint 一律 `cwd=native/`，被测文件也传相对路径。
 
 退出码
 ------
-    0 = 没有 FAIL（可以带 SKIP）
+    0 = 没有 FAIL
     1 = 有 FAIL
     2 = 参数错（未知步骤名等）
 
-SKIP 既不是 PASS 也不是 FAIL：它表示这一步还不能判，不能当通过用。
+六个步骤现在都有判据，所以正常情况下不会有 SKIP。SKIP 的语义保留给「注册了但还判不了」的
+步骤：它既不是 PASS 也不是 FAIL，不能当通过用。
 
 自验
 ----
 `--self-test` 让一个子进程带上注入开关跑，那一步**永远失败**；它必须让 check.py 以 1 退出 ——
 检查器坏掉时最危险的形态是「报绿」，没有自验的检查器等于没有。同时验三件相关的事：
 参数错要与非零判据区分开（未知步骤 → 2）、注入只活在带开关的子进程里（不带开关的 `--list`
-仍是那五步）、带开关时 `--list` 多出注入的那一行。
+仍是那六步）、带开关时 `--list` 多出注入的那一行。
 
 用法
 ----
@@ -61,6 +62,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 NATIVE = os.path.dirname(HERE)
 ROOT = os.path.dirname(NATIVE)                      # tc-toolkit/
 GEN_POINTS = os.path.join(ROOT, "tools", "gen_points.py")
+CHECK_DEPS = os.path.join(ROOT, "tools", "check_deps.py")
 COMPILE_FLAGS = os.path.join(NATIVE, "compile_flags.txt")
 
 # `backend/simplexc.c` 要 `simplexc_core.h`（在 `simplexc/shell/`）、`compile/compile_hook.c`
@@ -85,7 +87,7 @@ SELFTEST_STEP = "_injected_fail"
 STEP_TIMEOUT = 900.0
 SCHEMA = 1
 
-NORMAL_STEP_NAMES = ("build", "test", "gen", "deps", "lint")
+NORMAL_STEP_NAMES = ("build", "test", "gen", "deps", "opt", "lint")
 
 STEPS: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
@@ -162,11 +164,6 @@ def run_cmd(cmd, *, timeout=STEP_TIMEOUT, cwd=ROOT, extra_env=None):
 
 def tail_lines(text, n=40):
     return list((text or "").splitlines())[-n:]
-
-
-def skip(reason, summary=None):
-    return {"status": "SKIP", "rc": None, "seconds": 0.0, "output": "",
-            "reason": reason, "summary": summary or {"reason": reason}}
 
 
 def read_compile_flags():
@@ -273,13 +270,26 @@ def step_gen(ctx):
                              "verdict": "未漂" if r["status"] == "PASS" else "有漂移或跑不起来"}}
 
 
-@step("deps", "目录依赖方向（第 7 步才做：现在只占位，固定 SKIP）")
+@step("deps", "目录依赖方向（tools/check_deps.py + 它的 --self-test）")
 def step_deps(ctx):
-    """`tools/check_deps.py` 属于第 7 步（目录重组成 `native/facility/*` 之后才有允许表可比）。
+    """两步都跑：先判**当前树**的依赖方向，再判**检查器自己**没坏。
 
-    **必须报 SKIP 而不是 PASS**：这一步还没有判据，报 PASS 等于宣称依赖方向已经被检查过。
+    顺序不能反。`--self-test` 里有一项是「当前工作区必须干净」，所以它单独通过不足以说明
+    判据成立 —— 但那两项加起来才排得掉最坏形态：树脏了而检查器恰好什么都没解析出来，
+    表现同样是「无违规」。
     """
-    return skip("skipped (目录重组未开始)")
+    if not os.path.exists(CHECK_DEPS):
+        raise CheckError(f"缺依赖检查器 {rel(CHECK_DEPS)}")
+    check = run_cmd([sys.executable, CHECK_DEPS])
+    if check["status"] != "PASS":
+        return {**check, "summary": {"phase": "scan", "checker": rel(CHECK_DEPS)}}
+    selftest = run_cmd([sys.executable, CHECK_DEPS, "--self-test"])
+    combined = "\n".join(part for part in (check["output"], selftest["output"]) if part)
+    return {**selftest,
+            "output": combined,
+            "seconds": round(check["seconds"] + selftest["seconds"], 3),
+            "summary": {"checker": rel(CHECK_DEPS),
+                        "scan_s": check["seconds"], "self_test_s": selftest["seconds"]}}
 
 
 @step("opt", "-O2 下导出符号不消失（C++ 转写的静默失败：锚点被优化掉，整个 dll 一个符号都不剩）")
@@ -426,13 +436,13 @@ def write_json(path, payload):
 
 # ---- 自验 ---------------------------------------------------------------
 def self_test():
-    """验证：注入失败 → rc=1；未知步骤 → rc=2；`--list` 正好五个步骤、注入不进正常词表。
+    """验证：注入失败 → rc=1；未知步骤 → rc=2；`--list` 正好是 `NORMAL_STEP_NAMES`、注入不进正常词表。
 
     四条一起验，缺一条都可能「看着绿其实是坏的」——
     - 失败没被吞掉（rc=1 且报 FAIL）；
     - 参数错与判据失败区分得开（rc=2）；
     - 注入开关本身生效，否则第一条验的只是一个不存在的步骤名；
-    - 注入只活在带开关的那个子进程里：不带开关的 `--list` 必须还是那五个。
+    - 注入只活在带开关的那个子进程里：不带开关的 `--list` 必须还是那六个。
     """
     script = os.path.abspath(__file__)
     cases = [
@@ -442,10 +452,10 @@ def self_test():
          lambda out: "未知步骤" in out, "rc=2 且报未知步骤"),
         ("--list", ["--list"], {}, 0,
          lambda out: [ln.split()[0] for ln in out.strip().splitlines()]
-         == list(NORMAL_STEP_NAMES), "五个步骤、顺序固定、不含注入步骤"),
+         == list(NORMAL_STEP_NAMES), "六个步骤、顺序固定、不含注入步骤"),
         ("--list 带注入", ["--list"], {SELFTEST_ENV: "1"}, 0,
          lambda out: [ln.split()[0] for ln in out.strip().splitlines()]
-         == [*NORMAL_STEP_NAMES, SELFTEST_STEP], "五个步骤 + 注入步骤"),
+         == [*NORMAL_STEP_NAMES, SELFTEST_STEP], "六个步骤 + 注入步骤"),
     ]
     print(f"自验 · {rel(script)}")
     failures = []
@@ -468,7 +478,7 @@ def self_test():
 def main(argv=None):
     utf8_stdout()
     ap = argparse.ArgumentParser(
-        description="native/ 的离线判据（build / test / gen / deps / lint）")
+        description="native/ 的离线判据（build / test / gen / deps / opt / lint）")
     ap.add_argument("--list", action="store_true", help="列出步骤名（按默认执行顺序）")
     ap.add_argument("--only", action="append", metavar="NAME",
                     help="只跑这些步骤（可重复；顺序按默认顺序）")

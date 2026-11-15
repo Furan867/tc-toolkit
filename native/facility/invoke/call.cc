@@ -1,12 +1,12 @@
-#include "call.hh"
+#include "invoke/call.hh"
 
-#include "core_point.hh"   /* tc_core_point_state：帧点 LIVE 与否只有它知道 */
-#include "core_product.hh" /* tc_core_product_active：出队时判产品还活着吗 */
-#include "core_runtime.hh" /* 主线程 id：同步执行还是投队列由它决定 */
-#include "dispatch.hh"     /* TC_OWNER_FACILITY / tc_dispatch_invoke */
+#include "core/core_point.hh"   /* tc_core_point_state：帧点 LIVE 与否只有它知道 */
+#include "core/core_product.hh" /* tc_core_product_active：出队时判产品还活着吗 */
+#include "core/core_runtime.hh" /* 主线程 id：同步执行还是投队列由它决定 */
+#include "attach/dispatch.hh"     /* TC_OWNER_FACILITY / tc_dispatch_invoke */
 #include "facility.h"     /* TC_ERR_*：本文件的返回值就是这一档 */
-#include "points.h"       /* 别名 → 点索引：签名只有点表知道 */
-#include "pump.hh"         /* 队列、停摆判据 */
+#include "attach/points.h"       /* 别名 → 点索引：签名只有点表知道 */
+#include "invoke/pump.hh"         /* 队列、停摆判据 */
 
 #include <windows.h>
 

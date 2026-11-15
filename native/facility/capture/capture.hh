@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "points.h" /* tc_point：argc / ret / copy_bytes 是记录宽度的唯一来源 */
+#include "attach/points.h" /* tc_point：argc / ret / copy_bytes 是记录宽度的唯一来源 */
 
 #ifdef __cplusplus
 extern "C" {

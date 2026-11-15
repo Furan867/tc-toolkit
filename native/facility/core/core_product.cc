@@ -1,4 +1,4 @@
-#include "core_product.hh"
+#include "core/core_product.hh"
 
 #include <string.h>
 
@@ -8,18 +8,18 @@ struct tc_product {
     int index;
 };
 
-static tc_product             g_tokens[TC_CORE_MAX_PRODUCTS];
-static const tc_product_desc* g_descs[TC_CORE_MAX_PRODUCTS];
+static tc_product             g_tokens[TC_MAX_PRODUCTS];
+static const tc_product_desc* g_descs[TC_MAX_PRODUCTS];
 static unsigned               g_product_count;
-static unsigned char          g_active[TC_CORE_MAX_PRODUCTS];
-static tc_product_state       g_state[TC_CORE_MAX_PRODUCTS];
-static unsigned               g_pts_owned[TC_CORE_MAX_PRODUCTS];
-static unsigned               g_pts_live[TC_CORE_MAX_PRODUCTS];
-static unsigned               g_pts_failed[TC_CORE_MAX_PRODUCTS];
+static unsigned char          g_active[TC_MAX_PRODUCTS];
+static tc_product_state       g_state[TC_MAX_PRODUCTS];
+static unsigned               g_pts_owned[TC_MAX_PRODUCTS];
+static unsigned               g_pts_live[TC_MAX_PRODUCTS];
+static unsigned               g_pts_failed[TC_MAX_PRODUCTS];
 
 /* 1 = 刚 disable，本帧不调 stop；2 = 下一帧起，在途归零就调。分两档是为了兑现
    「disable 立刻返回、stop 至少晚一帧」——只用一个 bool 会在同一帧里就调掉。 */
-static unsigned char g_stop_pending[TC_CORE_MAX_PRODUCTS];
+static unsigned char g_stop_pending[TC_MAX_PRODUCTS];
 
 static tc_core_verb g_verbs[TC_CORE_MAX_VERBS];
 static unsigned     g_verb_count;
@@ -84,7 +84,7 @@ int tc_core_product_stop_pending(unsigned index) {
 
 int tc_core_product_add(const tc_product_desc* desc) {
     if (desc == NULL || desc->name == NULL) return -1;
-    if (g_product_count >= TC_CORE_MAX_PRODUCTS) return -1;
+    if (g_product_count >= TC_MAX_PRODUCTS) return -1;
     unsigned index = g_product_count;
     g_descs[index] = desc;
     g_tokens[index].index = (int)index;

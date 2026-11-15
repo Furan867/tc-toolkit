@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #include "facility.h" /* tc_call / tc_capability / tc_point_state */
-#include "points.h"   /* TC_MAX_POINTS：点表容量 */
+#include "tc_capacity.h" /* TC_MAX_POINTS：点表容量 */
 
 #ifdef __cplusplus
 extern "C" {

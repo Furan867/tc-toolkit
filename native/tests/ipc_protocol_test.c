@@ -10,7 +10,7 @@
  * 客户端照 `libs/game_ipc.py` 的形状手写：帧头 `<IBBHI`，客户端安全位必须带上 —— 与「服务端只认
  * 当前用户、当前会话」是同一条边界的两侧。
  */
-#include "ipc.hh"
+#include "control/ipc.hh"
 
 #include <windows.h>
 

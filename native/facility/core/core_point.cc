@@ -1,4 +1,4 @@
-#include "core_point.hh"
+#include "core/core_point.hh"
 
 static tc_core_point g_points[TC_MAX_POINTS];
 

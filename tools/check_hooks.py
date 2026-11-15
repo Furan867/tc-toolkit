@@ -14,7 +14,7 @@
 
 `--expect` 断言的点由位置参数指定（可多个）；不给就是每个点都断言。
 
-RVA 与序言从 `native/agent/points_gen.c` 解析，不在这里硬编码 —— Steam 更新会让全部
+RVA 与序言从 `native/facility/attach/points_gen.c` 解析，不在这里硬编码 —— Steam 更新会让全部
 地址位移，写死的 RVA 只会给出「看着对、其实读到别处」的结果。
 
 退出码：0 = 全部 HOOKED/CLEAN（且 `--expect` 都满足）；1 = 有 MISMATCH 或 `--expect`
@@ -40,7 +40,10 @@ EXIT_FAILED = 1
 EXIT_UNKNOWN = 2
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-POINTS_GEN = REPO_ROOT / "native" / "agent" / "points_gen.c"
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import native_paths  # noqa: E402
+
+POINTS_GEN = native_paths.POINTS_GEN
 
 STATE_HOOKED = "HOOKED"
 STATE_CLEAN = "CLEAN"
@@ -81,7 +84,7 @@ def _windows_layer():
 
 
 def _module_names(tc_common):
-    """`tc_module` 枚举名 → 进程模块名，与 `native/agent/facility.c` 的 `module_base` 同表。"""
+    """`tc_module` 枚举名 → 进程模块名，与 `native/facility/lifecycle/lifecycle.cc` 的 `module_base` 同表。"""
     return {
         "TC_MOD_EXE": tc_common.GAME_EXE_NAME,
         "TC_MOD_GAME_ENGINE": "game_engine.dll",
@@ -156,7 +159,7 @@ def _hex(data: bytes) -> str:
 def _parse_args(argv):
     parser = argparse.ArgumentParser(
         description="查每个 hook 点装没装上（只读进程内存）。",
-        epilog="点表与序言从 native/agent/points_gen.c 解析。")
+        epilog=f"点表与序言从 {native_paths.POINTS_GEN.relative_to(REPO_ROOT)} 解析。")
     parser.add_argument("--pid", type=int, help="目标进程 PID（默认找正在跑的游戏）")
     parser.add_argument("--expect", choices=("hooked", "clean"),
                         help="断言这些点的状态是 hooked 还是 clean，不符退 1")

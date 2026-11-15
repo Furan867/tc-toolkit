@@ -5,15 +5,14 @@
 
 #include <stdint.h>
 
+#include "tc_capacity.h" /* TC_MAX_ARGS：签名槽数的主处 */
+
 /* 下面这段 `extern "C"` 只为一件事：`points_gen.c` / `thunks_gen.c` 是 C 生成物，本步不转语言，
    它们 include 这个头、按 C 链接找符号。设施内部其它头同样带着它，因为 C 测试也从这里进。 */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* 签名里最多几个参数。属于点表属性，产品看不到它。 */
-#define TC_MAX_ARGS 16
 
 typedef enum {
     TC_MOD_EXE         = 1,

@@ -9,9 +9,7 @@
 #ifndef AGENT_CORE_RUNTIME_H
 #define AGENT_CORE_RUNTIME_H
 
-/* 每产品在途计数的槽位数。负数 owner（`TC_OWNER_FACILITY` 等）进来要当越界忽略，
-   不能拿它索引。 */
-#define TC_PRODUCT_BUSY_SLOTS 8u
+#include "tc_capacity.h" /* PRODUCT_BUSY_SLOTS：在途计数的槽位数 */
 
 /* C 测试（`tests/call_api_test.c` 等）也从这里进：C++ TU 里的定义必须能被它们按裸名找到。 */
 #ifdef __cplusplus

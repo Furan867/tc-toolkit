@@ -1,4 +1,4 @@
-#include "capture.hh"
+#include "capture/capture.hh"
 
 /* 机制头（`hook.h` / `ring.h` / `forward.h`）保持 C：本步不转它们。C++ TU 里它们的声明必须落在
    `extern "C"` 里，否则链接期按修饰名找 `forward_*` —— 那是 undefined reference，不是类型错。 */

@@ -11,14 +11,14 @@
 
 #include <stddef.h>
 
-#include "facility.h" /* tc_product / tc_product_desc / tc_product_state */
+#include "facility.h"    /* tc_product / tc_product_desc / tc_product_state */
+#include "tc_capacity.h" /* TC_MAX_PRODUCTS：产品表容量 */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define TC_CORE_MAX_PRODUCTS 8
-#define TC_CORE_MAX_VERBS    8
+#define TC_CORE_MAX_VERBS 8
 
 /* ------------------------------------------------------------------ 读 */
 

@@ -1,11 +1,11 @@
 /* 绑定表与三种能力的通路：thunk 进来 → 记 entry → handler → 原实现 → 记 exit；另有一条不经 detour
    的路（tc_dispatch_invoke，由 `tc_call_submit` 发起）只调原实现。
    表在启动期写完就冻结（spec §7 第 8 步），热路径上只读不可变数据 + 一个启用位，所以这里没有锁。 */
-#include "dispatch.hh"
+#include "attach/dispatch.hh"
 
-#include "capture.hh"
-#include "core_product.hh" /* tc_core_product_at：owner 索引 → 产品令牌 */
-#include "core_runtime.hh" /* 在途计数：产品的 stop 延迟到它归零 */
+#include "capture/capture.hh"
+#include "core/core_product.hh" /* tc_core_product_at：owner 索引 → 产品令牌 */
+#include "core/core_runtime.hh" /* 在途计数：产品的 stop 延迟到它归零 */
 
 #include <windows.h>
 

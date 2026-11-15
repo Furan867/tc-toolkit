@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <windows.h>
 
+#include "tc_capacity.h" /* TC_MAX_POINTS：产品侧 thunk 槽表的大小 */
 /* 产品头同时被 C 与 C++ include。C++ 下不给链接名，18 个 API 在产品 dll 里全是 undefined
    reference（实测）。只包声明不够 —— `TC_PRODUCTS` 展开在自己 TU 的顶层，位置在本头的
    `}` 之外，所以那两处定义靠下面的 TC_LINKAGE_C_BEGIN/END 自己包。 */
@@ -49,10 +50,6 @@ typedef enum {
 #define TC_NEED_CAPTURE (1u << 0)
 #define TC_NEED_FRAME   (1u << 1)
 #define TC_NEED_IPC     (1u << 2)
-
-/* 点表容量，也是产品侧 thunk 槽表的大小（facility.hh）—— 槽表必须开在这个数上：一条 claim
-   占一个槽，而 claim 的天花板就是点表能装多少点。第 7 步会挪进 tc_capacity.h。 */
-#define TC_MAX_POINTS 64
 
 typedef struct {
     const char* name;

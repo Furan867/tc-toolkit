@@ -41,6 +41,12 @@
 
 **现状**：`-Wall -Werror` 已全局挂着（`native/CMakeLists.txt:27`）。
 
+**例外**：`native/hook/` 与 `native/forward/` 各自的 `CMakeLists.txt` 里写着
+`C_STANDARD 11`（target 属性优先于全局），所以 `hook.c` / `forward.c` / `ring.c` 仍按 C11 编。
+**这是有意保留的**：`native/forward/CMakeLists.txt` 被 `simplexc/CMakeLists.txt:220` 引用，
+而 `simplexc/CMakeLists.txt:221-222` 明确要求「拆库前后 `compile_hook.dll` 必须逐字节相同」。
+动它的编译标准会让那条字节契约失效。机制层保持 C11 符合「机制要比业务活得久」。
+
 ```cmake
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)

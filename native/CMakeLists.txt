@@ -14,13 +14,18 @@
 # 工具链是 MinGW-w64 GCC（w64devkit，从 PATH 找）—— 与 simplexc 同一份 toolchain 文件，不走 MSVC。
 cmake_minimum_required(VERSION 3.21)
 
-project(tc_native LANGUAGES C)
+project(tc_native LANGUAGES C CXX)
 
-# C11 写死在全局：本目录没有第二套标准要照顾。`_REQUIRED ON` 让不支持的编译器在 configure 期
+# C17 / C++23 写死在全局：本目录没有第二套标准要照顾。`_REQUIRED ON` 让不支持的编译器在 configure 期
 # 就失败，而不是悄悄退到更老的标准；`_EXTENSIONS OFF` 关掉 GNU 那套扩展。
-set(CMAKE_C_STANDARD 11)
+# C++ 这门语言必须现在就进 project()：语言边界（设计 §1）把产品接口与设施内部划成 C++，
+# 等到第一个 .cc 出现才加会让人以为「这里只能写 C」，而那时改语言归属要连带改构建定义。
+set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 # `-Werror` 与 `-Wall` 一起挂：告警修干净之后它才是「下次不许新增告警」的判据 —— 骨架阶段铺好，
 # 后面写 hook / IPC 时新告警当场编不过。
@@ -41,9 +46,20 @@ add_subdirectory(hook)
 # 设施的全部实现（spec §3/§16）：产品只 include `facility.h`、只链这一份库。
 # 全套都进库而不是只放 facility.c：产品链 `-ltc_facility` 就要拿到 `tc_dispatch_*` /
 # `tc_capture_*` / `tc_pump_*` / `tc_ipc_*`，缺一个就是产品侧链接期未定义符号。
+#
+# 两个机制的**对象文件**也折进来（`$<TARGET_OBJECTS:>`）：CMake 的 `PUBLIC` 传递只在 CMake 里生效，
+# 手敲 `gcc ... -ltc_facility` 的人拿不到目标图，就会撞上一堆 `forward_*` / hook 的未定义符号。
+# `native_hook` 本身已经是 OBJECT（它的消费者全在 native/ 内）；`native_forward` **保持 STATIC** ——
+# `simplexc` 那条链有 `compile_hook.dll` 的字节契约，对象文件一旦上链接行的对象段（`.a` 之前），
+# RVA 整体位移（实测 `a5bcb159…` → `76f0ec7a…`）。所以 forward 的对象在这里另编一份。
+add_library(tc_forward_objects OBJECT forward/forward.c)
+target_include_directories(tc_forward_objects PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/forward")
+target_compile_options(tc_forward_objects PRIVATE -Wall -Werror)
+
 add_library(tc_facility STATIC
   agent/facility.c agent/dispatch.c agent/capture.c agent/pump.c agent/ipc.c agent/call.c
-  agent/points_gen.c agent/thunks_gen.c)
+  agent/points_gen.c agent/thunks_gen.c
+  $<TARGET_OBJECTS:native_hook> $<TARGET_OBJECTS:tc_forward_objects>)
 # PUBLIC：`facility.h` 与设施实现共用的内部头都在 agent/ 下，产品的 include 路径跟着库走。
 # 机制的 include 与库同样 PUBLIC 传递 —— 产品链 `-ltc_facility` 就够，不必自己再写 hook / forward。
 target_include_directories(tc_facility PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/agent")
@@ -99,6 +115,13 @@ target_link_libraries(call_api_test PRIVATE tc_facility)
 # 但那条链本身是确定性的：set_enabled(0) → bypass → 跳 handler、原实现照跑。这里直接验它。
 add_executable(dispatch_disable_test EXCLUDE_FROM_ALL tests/dispatch_disable_test.c)
 target_link_libraries(dispatch_disable_test PRIVATE tc_facility)
+
+# ---------------------------------------------------------------- 两个帧点的离线判据
+# `frame.pump`（主菜单与编辑器每帧都到）加进来之后的两条语义：pump_ready 判「任一帧点 LIVE」、
+# 同一帧命中两个帧点时泵只推进一次。两条的分界都在设施自己身上，不看游戏；真机只能验「主菜单里
+# 泵在转」，而那是 GUI 状态，进不了判据（见 tests/frame_pump_test.c 头部）。
+add_executable(frame_pump_test EXCLUDE_FROM_ALL tests/frame_pump_test.c)
+target_link_libraries(frame_pump_test PRIVATE tc_facility)
 
 # ---------------------------------------------------------------- 产品 dll 最小验证（facility_probe）
 # 一张点表 + facility 能不能真在进程里装上一个 hook：探针走产品的路（`TC_PRODUCTS` + `tc_claim_point`），

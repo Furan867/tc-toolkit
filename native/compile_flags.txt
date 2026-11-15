@@ -1,4 +1,4 @@
--std=c11
+-std=c17
 -Iagent
 -Iforward
 -Ihook

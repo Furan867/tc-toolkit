@@ -25,13 +25,13 @@ per-point 常量，同签名也不共用），窄形参按 width 选（INT/1 →
 
 用法
 ----
-    python tools/gen_points.py --check   # 只打印点表，不写文件
+    python tools/gen_points.py --check   # 打印点表 + 校验磁盘生成物未漂，不写文件
     python tools/gen_points.py           # 写两个 .c
 
 退出码
 ------
-    0  成功
-    1  数据对不上（签名缺失 / 符号匹配不上 / 边界不符），点名是哪条别名，一个文件都不写
+    0  成功（`--check` 时含义是「磁盘生成物未漂」）
+    1  数据对不上（签名缺失 / 符号匹配不上 / 边界不符），或 `--check` 查出生成物漂了
     2  跑不起来（缺游戏文件 / 缺 objdump / 符号表读不出来）
 """
 from __future__ import annotations
@@ -655,6 +655,69 @@ def write_outputs(points_text: str, thunks_text: str) -> None:
         path.write_text(text, encoding="utf-8")
 
 
+# ------------------------------------------------------------------ 漂移校验
+
+# `Table.stamp` 里唯一含现场时间的那一段（`tools/gen_points.py v1 | <ISO> | exe pe=… | game_build_id=…`）。
+# 归一化成固定占位符之后才能逐字节比：不归一化的话每次重跑都比出「差异」，而那差异只是时间。
+_STAMP_TS = re.compile(r"(tools/gen_points\.py v\d+ \| )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+STAMP_TS_PLACEHOLDER = "<TIMESTAMP>"
+
+
+def normalise_stamp_ts(text: str) -> str:
+    """把生成物里两处现场时间（注释头 + `k_points_stamp[]`）换成固定占位符。
+
+    两处是**同一个** `table.stamp`，所以一条正则同时覆盖：注释行是 ` * {stamp}`，
+    代码行是 `const char k_points_stamp[] = "{stamp}";`。thunks_gen.c 只有注释那一处。
+    """
+    return _STAMP_TS.sub(lambda m: m.group(1) + STAMP_TS_PLACEHOLDER, text)
+
+
+def _print_diff(name: str, disk: str, memory: str) -> None:
+    """只打**前几处**差异（行号 + 内容）：漂移通常是「忘了重跑」的整表差异，前几行就够定位。
+
+    整份 unified diff 有几十行（点表一行一个点），打进日志反而把真正要看的那几行埋了。
+    """
+    disk_lines, mem_lines = disk.splitlines(), memory.splitlines()
+    shown = 0
+    for index, (old, new) in enumerate(zip(disk_lines, mem_lines, strict=False)):
+        if old != new:
+            print(f"  {name}:{index + 1} 磁盘={old!r}", file=sys.stderr)
+            print(f"  {name}:{index + 1} 内存={new!r}", file=sys.stderr)
+            shown += 1
+            if shown >= 5:
+                break
+    if len(disk_lines) != len(mem_lines) and shown < 5:
+        longer = "磁盘" if len(disk_lines) > len(mem_lines) else "内存"
+        lo, hi = sorted((len(disk_lines), len(mem_lines)))
+        print(f"  {name}: 行数不同（磁盘 {len(disk_lines)} / 内存 {len(mem_lines)}，"
+              f"{longer}多出第 {lo + 1}..{hi} 行）", file=sys.stderr)
+
+
+def check_drift(points_text: str, thunks_text: str) -> bool:
+    """内存里的渲染结果与磁盘工作区逐字节比（时间戳先归一化）。True = 未漂。
+
+    比对与**报差异**用的是同一份归一化文本：两边先换成占位符再 diff，报出来的就只剩真差异 ——
+    否则每份报告都先摆两行时间戳，读者会以为漂移就是时间（而那恰恰是被故意忽略的那部分）。
+    """
+    ok = True
+    for path, memory in ((POINTS_OUT, points_text), (THUNKS_OUT, thunks_text)):
+        try:
+            disk = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"读不到 {path.relative_to(_REPO)}：{exc}", file=sys.stderr)
+            ok = False
+            continue
+        disk_n, memory_n = normalise_stamp_ts(disk), normalise_stamp_ts(memory)
+        if disk_n == memory_n:
+            continue
+        ok = False
+        print(f"{path.relative_to(_REPO)} 与生成器输出不一致（磁盘旧了）：", file=sys.stderr)
+        _print_diff(path.name, disk_n, memory_n)
+    if not ok:
+        print("重新生成：python tools/gen_points.py", file=sys.stderr)
+    return ok
+
+
 # ------------------------------------------------------------------ 命令
 
 def describe(table: Table) -> None:
@@ -680,7 +743,8 @@ def describe(table: Table) -> None:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description="生成 native/agent/points_gen.c 与 thunks_gen.c（设计 §4）")
-    parser.add_argument("--check", action="store_true", help="只打印点表，不写文件")
+    parser.add_argument("--check", action="store_true",
+                        help="只打印点表并校验磁盘上的生成物未漂（时间戳归一化后逐字节比），不写文件")
     args = parser.parse_args(argv)
 
     try:
@@ -695,11 +759,15 @@ def main(argv: list[str]) -> int:
         return 2
 
     describe(table)
+    points_text, thunks_text = render_points(table), render_thunks(table)
     if args.check:
-        return 0
+        if check_drift(points_text, thunks_text):
+            print(f"未漂：{POINTS_OUT.relative_to(_REPO)}、{THUNKS_OUT.relative_to(_REPO)} 与生成器输出一致")
+            return 0
+        return 1
 
     # 两个文件都在校验全通过之后才落盘：任何一处对不上，宁可一个都不写。
-    write_outputs(render_points(table), render_thunks(table))
+    write_outputs(points_text, thunks_text)
     print(f"写入 {POINTS_OUT.relative_to(_REPO)}、{THUNKS_OUT.relative_to(_REPO)}")
     return 0
 

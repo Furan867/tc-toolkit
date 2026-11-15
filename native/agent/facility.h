@@ -6,6 +6,24 @@
 #include <stdint.h>
 #include <windows.h>
 
+/* 产品头同时被 C 与 C++ include。C++ 下不给链接名，18 个 API 在产品 dll 里全是 undefined
+   reference（实测）。只包声明不够 —— `TC_PRODUCTS` 展开在自己 TU 的顶层，位置在本头的
+   `}` 之外，所以那两处定义靠下面的 TC_LINKAGE_C_BEGIN/END 自己包。 */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* 只给 TC_PRODUCTS / TC_PRODUCTS_NONE 用：宏体现在把整个体（`tc_products`、`DllMain`）括进
+   `extern "C"`。缺了它 `tc_products` 被 C++ 修饰成 `_Z...`，loader 的
+   GetProcAddress("tc_products") 拿到 NULL，启动当场报 TC_START_PRODUCTS（实测，且不报编译错）。 */
+#ifdef __cplusplus
+#define TC_LINKAGE_C_BEGIN extern "C" {
+#define TC_LINKAGE_C_END   }
+#else
+#define TC_LINKAGE_C_BEGIN
+#define TC_LINKAGE_C_END
+#endif
+
 typedef struct tc_product tc_product;
 typedef struct tc_call tc_call;
 
@@ -32,6 +50,10 @@ typedef enum {
 #define TC_NEED_FRAME   (1u << 1)
 #define TC_NEED_IPC     (1u << 2)
 
+/* 点表容量，也是产品侧 thunk 槽表的大小（facility.hh）—— 槽表必须开在这个数上：一条 claim
+   占一个槽，而 claim 的天花板就是点表能装多少点。第 7 步会挪进 tc_capacity.h。 */
+#define TC_MAX_POINTS 64
+
 typedef struct {
     const char* name;
     unsigned    needs;
@@ -50,6 +72,7 @@ int tc_facility_anchor(void);
 void tc_facility_detach(void);
 
 #define TC_PRODUCTS(...)                                                           \
+    TC_LINKAGE_C_BEGIN                                                             \
     static const tc_product_desc* const tc_products_arr_[] = { __VA_ARGS__, NULL }; \
     __declspec(dllexport) const tc_product_desc* const* tc_products(unsigned* n) {  \
         *n = (unsigned)(sizeof tc_products_arr_ / sizeof tc_products_arr_[0]) - 1u; \
@@ -61,9 +84,11 @@ void tc_facility_detach(void);
         if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(h);            \
         else if (reason == DLL_PROCESS_DETACH) tc_facility_detach();               \
         return TRUE;                                                               \
-    }
+    }                                                                              \
+    TC_LINKAGE_C_END
 
 #define TC_PRODUCTS_NONE()                                                         \
+    TC_LINKAGE_C_BEGIN                                                             \
     __declspec(dllexport) const tc_product_desc* const* tc_products(unsigned* n) {  \
         *n = 0u;                                                                   \
         (void)tc_facility_anchor();                                                \
@@ -74,7 +99,8 @@ void tc_facility_detach(void);
         if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(h);            \
         else if (reason == DLL_PROCESS_DETACH) tc_facility_detach();               \
         return TRUE;                                                               \
-    }
+    }                                                                              \
+    TC_LINKAGE_C_END
 
 /* 启动入口与它的参数结构、返回码在 `facility_host.h`：那是宿主/loader 的事，产品不启动设施。 */
 
@@ -124,5 +150,9 @@ enum {
     TC_ERR_NONE = 0, TC_ERR_ARG, TC_ERR_PHASE, TC_ERR_UNKNOWN_ALIAS, TC_ERR_TAKEN,
     TC_ERR_QUEUE_FULL, TC_ERR_TIMEOUT, TC_ERR_NOT_CALLABLE, TC_ERR_BUSY,
 };
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* TC_FACILITY_H */

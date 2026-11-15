@@ -31,7 +31,6 @@
 
 #define TC_MAX_PRODUCTS 8
 #define TC_MAX_VERBS    8
-#define TC_MAX_POINTS   64
 
 #define TC_POINTS_RESERVED \
     (sizeof "frame.tick")  /* 只是让人搜得到「保留名」这个词，值本身不参与判断 */

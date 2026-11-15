@@ -58,12 +58,18 @@ target_compile_options(tc_forward_objects PRIVATE -Wall -Werror)
 
 add_library(tc_facility STATIC
   agent/facility.c agent/dispatch.c agent/capture.c agent/pump.c agent/ipc.c agent/call.c
+  agent/facility.cc
   agent/points_gen.c agent/thunks_gen.c
   $<TARGET_OBJECTS:native_hook> $<TARGET_OBJECTS:tc_forward_objects>)
 # PUBLIC：`facility.h` 与设施实现共用的内部头都在 agent/ 下，产品的 include 路径跟着库走。
 # 机制的 include 与库同样 PUBLIC 传递 —— 产品链 `-ltc_facility` 就够，不必自己再写 hook / forward。
 target_include_directories(tc_facility PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/agent")
 target_link_libraries(tc_facility PUBLIC native_hook native_forward)
+
+# `agent/facility.cc` 给产品或库带来 C++ 运行时，而它们的宿主是游戏进程：DLL 加载时要多找一个
+# dll 就是多一种「部署少拷一个文件」的失败形态。静态链进去，`objdump -p` 的依赖表里就不能出现
+# `libstdc++` —— 这条是判据，不只是偏好。写在 tc_facility 上是让它随 PUBLIC 传给每个产品。
+target_link_options(tc_facility INTERFACE -static-libstdc++ -static-libgcc)
 
 # ---------------------------------------------------------------- tc_agent.dll
 # 游戏进程内的设施宿主 dll（spec §5.3/§6）：入口是 `tc_facility_main`，由 loader 远端调用。

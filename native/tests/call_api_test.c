@@ -1,6 +1,10 @@
-/* tc_invoke 的离线判据：把点表与 detour 换成自建可执行页，走「主线程同步路径」而不起 pump。
+/* 调用游戏函数的离线判据（实现层）：入口是设施内部的 `tc_call_submit`，不是产品接口。
  *
- * 为什么能离线测：设施的 tc_invoke 在**调用者就是主线程**时直接同步执行，不绕队列。测试把主线程
+ * 为什么产品侧没有这个入口：调用游戏函数只走外部协议（设计 §〇），产品内部不再提供调用入口。
+ * 能力没消失 —— `ipc.c` 的 `call` op 直调 `tc_call_submit`，所以这一层仍要测，只是被测符号从
+ * 产品接口换成了内部函数。
+ *
+ * 为什么能离线测：`tc_call_submit` 在**调用者就是主线程**时直接同步执行，不绕队列。测试把主线程
  * id 设成自己，就把那条路径完整走到了 —— 不需要关键盘鼠标、不需要注入。
  *
  * 假「原函数」把前两个实参相加并返回：少搬一个实参、搬错寄存器、返回值被吃掉，结果都不是两数
@@ -50,7 +54,7 @@ int main(void) {
     CHECK(k_points_count > 1);
     CHECK(k_points[point].sig != NULL);
 
-    /* 主线程 id = 自己：tc_invoke 走同步路径，pump 没起也不会超时。 */
+    /* 主线程 id = 自己：tc_call_submit 走同步路径，pump 没起也不会超时。 */
     agent_pump_set_main_tid((unsigned long)GetCurrentThreadId());
 
     unsigned char* page = (unsigned char*)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE,

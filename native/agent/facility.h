@@ -123,14 +123,6 @@ tc_point_state tc_point_state_of(tc_product*, const char* alias);
    一旦返回 0 就保证 fn 跑且只跑一次，arg 由 fn 负责释放（所有权在入队时移交）。
    disable 不丢弃已入队的任务——stop 会等这条队列清空。 */
 int tc_post  (tc_product*, void (*fn)(void*), void* arg);
-/* 主线程或其它线程都行（worker 除外）。最终都在 pump 上执行。
-   主线程 id 未知时**一律**回 TC_ERR_PHASE：那时分不出调用者是不是主线程，而“投进队列，然后自己等
-   自己”是死锁，代价比“启动极早期拒绝一次 invoke”大得多。
-
-   注：这个能力整体要下架（调用游戏函数只走外部协议）。它连同实现与两个测试一起在第 3 步删；
-   本步只搬头，声明因此原样留着。 */
-int tc_invoke(tc_product*, const char* alias, const uint64_t* args, unsigned nargs,
-              unsigned timeout_ms, uint64_t* ret);
 
 void        tc_call_next(tc_call*);
 void        tc_return_void(tc_call*);

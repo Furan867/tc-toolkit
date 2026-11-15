@@ -165,7 +165,7 @@ static BOOL CALLBACK find_main_cb(HWND wnd, LPARAM param) {
     return FALSE;
 }
 
-/* 取不到就回 0：call.c 据此拒绝「主线程自己调 tc_invoke」，而不是假定调用者就是主线程
+/* 取不到就回 0：call.c 据此拒绝「主线程自己调 tc_call_submit」，而不是假定调用者就是主线程
    ——假定错了的表现是自己等自己，直到超时。 */
 static unsigned long find_main_thread(void) {
     find_main_ctx ctx;
@@ -322,7 +322,7 @@ int tc_facility_frame_advance(uint64_t now_ms) {
     g_frame_seen = 1;
     g_last_frame_ms = now_ms;
     /* `--exe` 路径注入时主窗口还没建，第 1 步的 find_main_thread() 拿到 0，而帧 handler 本来
-       就在主线程上跑 —— 不在这里补，tc_invoke 从别的线程会永远回 TC_ERR_PHASE。 */
+       就在主线程上跑 —— 不在这里补，tc_call_submit 从别的线程会永远回 TC_ERR_PHASE。 */
     if (agent_pump_main_tid() == 0) agent_pump_set_main_tid((unsigned long)GetCurrentThreadId());
     check_pending_stops();
     agent_pump_tick();
@@ -494,13 +494,6 @@ int tc_post(tc_product* me, void (*fn)(void*), void* arg) {
         return TC_ERR_QUEUE_FULL;
     }
     return TC_ERR_NONE;
-}
-
-int tc_invoke(tc_product* me, const char* alias, const uint64_t* args, unsigned nargs,
-              unsigned timeout_ms, uint64_t* ret) {
-    int owner = product_of(me);
-    if (owner < 0) return TC_ERR_ARG;
-    return tc_call_submit(owner, alias, args, nargs, timeout_ms, ret);
 }
 
 /* ------------------------------------------------------------------ 查询 */

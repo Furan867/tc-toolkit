@@ -43,7 +43,7 @@ void tc_product_busy_leave(unsigned product_index);
 unsigned tc_product_busy(unsigned product_index);
 
 /** @brief 一次调用已经卡了多久（毫秒）。
- *  @note pump 停摆时 `tc_invoke` 靠它判超时，而不是只靠墙钟——帧停了墙钟照样走，
+ *  @note pump 停摆时 `tc_call_submit` 靠它判超时，而不是只靠墙钟——帧停了墙钟照样走，
  *        分不清「在跑」还是「没人取」。 */
 #define AGENT_PUMP_STALL_MS 500
 

@@ -2,7 +2,7 @@
  *
  * 1. `pump_ready` 判「**任一**帧点 LIVE」。原来是「第一个 FRAME 点 LIVE」，只有一个帧点时看不出；
  *    两个之后，`frame.pump` 装上而 `frame.tick` 失败（或反过来）时，第一个点的状态不再代表泵会转，
- *    于是跨线程 tc_invoke 会被误判成 TC_ERR_PHASE，或者反过来投进没人取的队列等满超时。
+ *    于是跨线程 tc_call_submit 会被误判成 TC_ERR_PHASE，或者反过来投进没人取的队列等满超时。
  * 2. 一道主循环可能命中两个帧点。没有同帧守卫，同一帧会推进两遍：产品 tick 翻倍，而 `stop` 的
  *    「至少晚一帧」（disable 当帧不调、下一帧调）被第二次调用当场吃掉 —— 它变成 disable 的同帧调用。
  *
@@ -213,9 +213,9 @@ static void check_same_frame_guard(void) {
     VirtualFree(page, 0, MEM_RELEASE);
 }
 
-/* ---- 4. 生产路径：一个帧点都没 LIVE 时，tc_invoke 立刻拒绝，不排队等满超时 ---- */
+/* ---- 4. 生产路径：一个帧点都没 LIVE 时，tc_call_submit 立刻拒绝，不排队等满超时 ---- */
 
-/* 设一个不等于自己的「主线程 id」：tc_invoke 于是走投递分支，pump_ready 就在那条路上。
+/* 设一个不等于自己的「主线程 id」：tc_call_submit 于是走投递分支，pump_ready 就在那条路上。
    它之后立刻就该回 TC_ERR_PHASE；若它开始等队列，这段会挂住并暴露成超时。 */
 static void check_submit_uses_seam(void) {
     agent_pump_set_main_tid((unsigned long)GetCurrentThreadId() + 1u);

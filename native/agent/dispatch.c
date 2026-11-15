@@ -1,5 +1,5 @@
 /* 绑定表与三种能力的通路：thunk 进来 → 记 entry → handler → 原实现 → 记 exit；另有一条不经 detour
-   的路（tc_dispatch_invoke，tc_invoke 发起）只调原实现。
+   的路（tc_dispatch_invoke，由 `tc_call_submit` 发起）只调原实现。
    表在启动期写完就冻结（spec §7 第 8 步），热路径上只读不可变数据 + 一个启用位，所以这里没有锁。 */
 #include "dispatch.h"
 

@@ -6,12 +6,12 @@
 | 名字 | 跑什么 | 判据 |
 |---|---|---|
 | `build` | `cmake -S native -B <dir> -G Ninja` + `cmake --build <dir>` | rc==0。`-Wall -Werror` 已全局挂着，**告警在编译期就是 error**，所以 rc==0 就等于零警告，不必再抓告警行 |
-| `test`  | 六个测试逐个 `cmake --build <dir> --target <name>` 再跑 exe | 全部 rc==0 **且**打出各自的通过标记 |
+| `test`  | 七个测试逐个 `cmake --build <dir> --target <name>` 再跑 exe | 全部 rc==0 **且**打出各自的通过标记 |
 | `gen`   | `python tools/gen_points.py --check` | rc==0（生成物未漂） |
 | `deps`  | 目录依赖方向 | **占位**：目录重组是第 7 步，现在固定 SKIP |
 | `lint`  | `gcc -fsyntax-only` 覆盖 `native/` 全部 `.c` | 每个文件 rc==0 |
 
-`test` 的六个目标全是 `EXCLUDE_FROM_ALL`（`native/CMakeLists.txt`），默认构建不产出它们 ——
+`test` 的七个目标全是 `EXCLUDE_FROM_ALL`（`native/CMakeLists.txt`），默认构建不产出它们 ——
 所以必须逐个 `--target` 编，不能指望 `build` 顺带编出来。
 
 为什么 lint 要切 cwd
@@ -67,11 +67,12 @@ COMPILE_FLAGS = os.path.join(NATIVE, "compile_flags.txt")
 # 要 `backend.h` —— 这两个目录不在 compile_flags.txt 里，因为它们只被那两处 include。
 LINT_EXTRA_INCLUDES = ("-Ibackend", "-I../simplexc/shell")
 
-# 六个测试目标 → 它们的通过标记。标记是很强的判据：rc==0 只说明进程正常退出，
+# 七个测试目标 → 它们的通过标记。标记是很强的判据：rc==0 只说明进程正常退出，
 # 半途 return 0 的测试也能拿到 rc==0。标记文本见各测试末尾的 puts/printf。
 TESTS = OrderedDict([
     ("thunk_abi_test", "ALL PASS"),
     ("call_api_test", "call_api_test: ok"),
+    ("ipc_protocol_test", "ipc_protocol_test: ok"),
     ("tc_ring_test", "ring_test OK"),
     ("dispatch_disable_test", "dispatch_disable_test: ok"),
     ("frame_pump_test", "frame_pump_test: ok"),
@@ -216,11 +217,11 @@ def step_build(ctx):
                         "configure_s": configure["seconds"], "build_s": build["seconds"]}}
 
 
-@step("test", "六个离线测试（逐个 --target 编：都 EXCLUDE_FROM_ALL，不要游戏/参数）")
+@step("test", "七个离线测试（逐个 --target 编：都 EXCLUDE_FROM_ALL，不要游戏/参数）")
 def step_test(ctx):
-    """每个测试独立编、独立跑：一个编不过不影响其它五个继续，失败点看得见。
+    """每个测试独立编、独立跑：一个编不过不影响其它六个继续，失败点看得见。
 
-    cwd 用仓库根：六个测试都不需要游戏进程、不需要 dll，也不该依赖 cwd（实测换目录输出不变）。
+    cwd 用仓库根：七个测试都不需要游戏进程、不需要 dll，也不该依赖 cwd（实测换目录输出不变）。
     """
     d = ctx["build_dir"]
     lines, summary, failed = [], {}, []

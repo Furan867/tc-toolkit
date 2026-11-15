@@ -6,8 +6,8 @@
  *   7. tc_post 的任务跑在非主线程，且按提交顺序串行（submit 与 run 两个序号对得上）
  *   8. disable 之后 stop 会晚到（stop 行的 now_ms 落在 disable 之后的帧上）
  *
- * 为什么挑 sim.rotl / sim.max：两个都是纯函数（无 call、无内存写、无栈帧），接管与 tc_invoke
- * 都不改游戏状态，于是验收读的日志就是唯一的副作用。签名出处是 tools/signatures.py 里那两条，
+ * 为什么挑 sim.rotl / sim.max：两个都是纯函数（无 call、无内存写、无栈帧），接管不改游戏
+ * 状态，于是验收读的日志就是唯一的副作用。签名出处是 tools/signatures.py 里那两条，
  * 与 native/agent/thunks_gen.c 的 thunk 一一对应。
  *
  * 判据去哪看：所有行都进 <cfg 目录>/facility.log。tc_log 不认 tc_product*，所以每行自带
@@ -25,10 +25,6 @@
    `sim.do` 是仿真主循环里逐个元件调的，才能在 disable 前后看出 handler 停没停。 */
 #define BETA_POINT  "sim.parse_state"
 
-/* §14-6 只需要「handler 里确实能调通」，而 rotl 在热路径上：每次命中都等一次 pump
-   （timeout 上限 1000ms）会把游戏拖慢到看不清别的行，所以只调前几次。 */
-#define ALPHA_INVOKE_TIMES 3
-
 /* 每个产品一份实例，字段全按产品分开计数——共用一份计数器就看不出「这些序号是谁的」 */
 typedef struct {
     const char*     name;
@@ -40,9 +36,8 @@ typedef struct {
 static dual_state g_alpha = { .name = "alpha", .point = ALPHA_POINT };
 static dual_state g_beta  = { .name = "beta",  .point = BETA_POINT  };
 
-/* 只属于 alpha 的计数：tc_invoke 打到第几次 */
-static volatile LONG64 g_alpha_invokes;
-static volatile LONG64 g_beta_invokes;
+/* handler 命中计数：beta 用它降采样（见 beta_on_parse_state） */
+static volatile LONG64 g_beta_handled;
 
 typedef struct {
     dual_state* state;
@@ -78,39 +73,24 @@ static void dual_post_two(tc_product* me, dual_state* st) {
     }
 }
 
-/* rotl 的签名是 (i64 x, i32 n) = 把 x 循环左移 n 位（计数占 4 字节）。实参取 (1,1) 是为了
-   得到一个人眼可认的值：结果必是 2；不是 2 就说明 thunk 搬错了槽位。 */
+/* rotl 的签名是 (i64 x, i32 n) = 把 x 循环左移 n 位（计数占 4 字节）。handler 只观察、
+   不再发起调用：调用游戏函数只能从外部经协议进来（设计 §〇），所以这里记的是「实参原值」与
+   「原实现返回值」两样 —— thunk 搬错槽位、返回值被吃掉，日志里当场看得出来。 */
 static void alpha_on_rotl(tc_call* c) {
     tc_product* me = tc_call_product(c);
-    /* 先用游戏真正的实参跑原实现：下面的 tc_invoke 可能要等 pump，等完再写回返回值，
-       游戏看到的就是几帧之前的答案。 */
     tc_call_next(c);
 
     const long long x = tc_arg_int(c, 0);
     const long long n = tc_arg_int(c, 1);
-
-    const LONG64 seen = InterlockedIncrement64(&g_alpha_invokes);
-    if (seen > ALPHA_INVOKE_TIMES) {
-        tc_log(me, "dual handler product=alpha point=%s x=%lld n=%lld next=%llu\n",
-               tc_call_alias(c), x, n, (unsigned long long)tc_call_result(c));
-        return;
-    }
-
-    /* 调自己 claim 的点：tc_invoke 走 trampoline（原实现），不再进本 handler，所以不会自递归 */
-    const uint64_t args[2] = {1u, 1u};
-    uint64_t       ret = 0;
-    const int      rc = tc_invoke(me, ALPHA_POINT, args, 2, 1000, &ret);
-    tc_log(me, "dual handler product=alpha point=%s x=%lld n=%lld next=%llu invoke#%lld rc=%d "
-               "ret=%llu\n",
-           tc_call_alias(c), x, n, (unsigned long long)tc_call_result(c), (long long)seen, rc,
-           (unsigned long long)ret);
+    tc_log(me, "dual handler product=alpha point=%s x=%lld n=%lld next=%llu\n",
+           tc_call_alias(c), x, n, (unsigned long long)tc_call_result(c));
 }
 
 /* sim.parse_state 的签名是 (ptr, i32, i32, ptr) -> void：v2 真机时注入后立刻就出现命中，
    不像 sim.do / sim.max 那样依赖“用户恰巧做某个操作”，才适合反复验 disable 隔离。 */
 static void beta_on_parse_state(tc_call* c) {
     tc_call_next(c);
-    const LONG64 n = InterlockedIncrement64(&g_beta_invokes);
+    const LONG64 n = InterlockedIncrement64(&g_beta_handled);
     if (n % 512 != 0) return;
     tc_log(tc_call_product(c),
            "dual handler product=beta point=%s p0=%p i1=%lld i2=%lld p3=%p seen=%lld\n",

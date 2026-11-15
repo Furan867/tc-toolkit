@@ -116,6 +116,13 @@ target_link_libraries(thunk_abi_test PRIVATE tc_facility)
 add_executable(call_api_test EXCLUDE_FROM_ALL tests/call_api_test.c)
 target_link_libraries(call_api_test PRIVATE tc_facility)
 
+# ---------------------------------------------------------------- 外部协议层离线判据
+# 进程里真起一条管道端点（`ipc_pipe_open` + `ipc_thread_start` 两段都不要求设施到 READY），
+# 用同协议的客户端发 ping / status / 版本不匹配三帧。`call` 的成功那条腿要真装上的游戏函数，
+# 离线到不了 —— 那是真机判据（见 tests/ipc_protocol_test.c 头部）。
+add_executable(ipc_protocol_test EXCLUDE_FROM_ALL tests/ipc_protocol_test.c)
+target_link_libraries(ipc_protocol_test PRIVATE tc_facility)
+
 # ---------------------------------------------------------------- 点级停用／启用离线判据
 # spec §14-4 的真机判据拿不到稳定触发源（点表里除 frame.tick 外的点全是编译路径，不改电路就不调）。
 # 但那条链本身是确定性的：set_enabled(0) → bypass → 跳 handler、原实现照跑。这里直接验它。

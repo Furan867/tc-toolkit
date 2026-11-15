@@ -11,6 +11,7 @@
  * 之和，所以每一条断言都能 FAIL。
  */
 #include "call.h"
+#include "core_runtime.h" /* agent_pump_set_main_tid：主线程 id 这一格在 core */
 #include "dispatch.h"
 #include "points.h"
 #include "pump.h"

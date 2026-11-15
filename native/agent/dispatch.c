@@ -4,8 +4,8 @@
 #include "dispatch.h"
 
 #include "capture.h"
-#include "facility_internal.h" /* tc_facility_product_at：owner 索引 → 产品令牌 */
-#include "pump.h"              /* 在途计数：产品的 stop 延迟到它归零 */
+#include "core_product.h" /* tc_core_product_at：owner 索引 → 产品令牌 */
+#include "core_runtime.h" /* 在途计数：产品的 stop 延迟到它归零 */
 
 #include <windows.h>
 
@@ -48,6 +48,20 @@ int tc_dispatch_set_enabled(unsigned point_index, int enabled)
     if (point_index >= TC_DISPATCH_MAX_POINTS) return TC_ERR_ARG;
     if (enabled != 0 && enabled != 1) return TC_ERR_ARG;
     g_disabled[point_index] = enabled ? 0u : 1u;
+    return 0;
+}
+
+int tc_dispatch_set_product_enabled(int product, int enabled)
+{
+    if (enabled != 0 && enabled != 1) return TC_ERR_ARG;
+    if (product < 0) return TC_ERR_ARG;
+    /* 遍历本表自己的 owner 字段：产品级开关的语义是「这个产品认领的点不调 handler」，
+       只与绑定关系有关。去读 core 的产品表不增加任何信息，只会造一条 core ← core 以外的反向边。 */
+    for (unsigned i = 0; i < g_points_bound; ++i) {
+        if (g_points[i].sig == NULL) continue;
+        if (g_points[i].owner != product) continue;
+        g_disabled[i] = enabled ? 0u : 1u;
+    }
     return 0;
 }
 
@@ -187,7 +201,7 @@ tc_product* tc_call_product(const tc_call* c)
 {
     /* 设施自留点与自己伪造的 owner 都不是产品，没有令牌可给 */
     if (c == NULL || c->owner < 0) return NULL;
-    return tc_facility_product_at((unsigned)c->owner);
+    return tc_core_product_at((unsigned)c->owner);
 }
 
 const char* tc_call_alias(const tc_call* c)

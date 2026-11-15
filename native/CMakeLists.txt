@@ -58,6 +58,7 @@ target_compile_options(tc_forward_objects PRIVATE -Wall -Werror)
 
 add_library(tc_facility STATIC
   agent/facility.c agent/dispatch.c agent/capture.c agent/pump.c agent/ipc.c agent/call.c
+  agent/core_product.c agent/core_point.c agent/core_runtime.c agent/core_phase.c
   agent/facility.cc
   agent/points_gen.c agent/thunks_gen.c
   $<TARGET_OBJECTS:native_hook> $<TARGET_OBJECTS:tc_forward_objects>)

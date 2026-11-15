@@ -16,8 +16,9 @@
  * 如果实现里留下两套判据，最后一段就会挂。
  */
 #include "call.h"
+#include "core_runtime.h"
 #include "dispatch.h"
-#include "facility_internal.h"
+#include "lifecycle_internal.h"
 #include "points.h"
 #include "pump.h"
 

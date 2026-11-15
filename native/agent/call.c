@@ -1,10 +1,12 @@
 #include "call.h"
 
-#include "dispatch.h"        /* TC_OWNER_FACILITY：出队时判 active 要用它认出「设施自己」 */
-#include "facility.h"          /* TC_ERR_*：本文件的返回值就是这一档 */
-#include "facility_internal.h" /* tc_dispatch_invoke / tc_facility_product_info */
-#include "points.h"            /* 别名 → 点索引：签名只有点表知道 */
-#include "pump.h"
+#include "core_point.h"   /* tc_core_point_state：帧点 LIVE 与否只有它知道 */
+#include "core_product.h" /* tc_core_product_active：出队时判产品还活着吗 */
+#include "core_runtime.h" /* 主线程 id：同步执行还是投队列由它决定 */
+#include "dispatch.h"     /* TC_OWNER_FACILITY / tc_dispatch_invoke */
+#include "facility.h"     /* TC_ERR_*：本文件的返回值就是这一档 */
+#include "points.h"       /* 别名 → 点索引：签名只有点表知道 */
+#include "pump.h"         /* 队列、停摆判据 */
 
 #include <windows.h>
 
@@ -30,9 +32,7 @@ static int alias_point_index(const char* alias) {
    到，任务就会被取走。取「全没装」才算没装，与启用位无关：装上的点就算 handler 被停用，
    pump 也是设施自己在下游拨的。 */
 static int frame_live(unsigned index) {
-    tc_point_info info;
-    if (tc_facility_point_info(index, &info) != 0) return 0;
-    return info.state == TC_STATE_LIVE;
+    return tc_core_point_state(index) == TC_STATE_LIVE;
 }
 
 int tc_call_frame_ready(int (*is_live)(unsigned index)) {
@@ -89,9 +89,7 @@ static call_job* job_new(int owner, unsigned point, const uint64_t* args, unsign
 static int owner_active(int owner) {
     if (owner == TC_OWNER_FACILITY) return 1;
     if (owner < 0) return 0;
-    tc_product_info info;
-    if (tc_facility_product_info((unsigned)owner, &info) != 0) return 0;
-    return info.active != 0;
+    return tc_core_product_active((unsigned)owner);
 }
 
 /* 跑在 pump（游戏主线程）。写 rc/value 在 SetEvent 之前，等的人看到信号就看得到结果 */

@@ -22,10 +22,13 @@
 #include "agent.h"
 #include "call.h"
 #include "capture.h"
-#include "dispatch.h" /* TC_OWNER_FACILITY / TC_OWNER_NONE */
+#include "core_point.h"   /* 点的 owner/state/cap：快照的纯字段来自这里 */
+#include "core_phase.h"   /* 相位与 cfg：status 要报 absent / READY */
+#include "core_product.h" /* 产品表的纯字段：products 与 owner_active 读它 */
+#include "dispatch.h"     /* TC_OWNER_FACILITY / TC_OWNER_NONE；命中数只有它有 */
 #include "facility.h"
-#include "facility_internal.h" /* 产品表与点表快照：只给控制面，产品看不到 */
 #include "facility_wire.h"    /* IPC_VERSION / IPC_OP_* / 帧头偏移：线上契约 */
+#include "lifecycle_internal.h" /* 产品级开关与 verb 分发：只给控制面，产品看不到 */
 #include "forward.h"
 #include "points.h"
 #include "pump.h"
@@ -455,13 +458,52 @@ static int point_index_of(const char* alias) {
     return -1;
 }
 
+/* 两个快照形状只在这里定义：生产者是下面这两个拼装函数，消费者是本文件里的 json 输出。
+   它们曾经在 `facility_internal.h` 里 —— 那份头把 attach / 调用层 / 快照三件事混在一处，
+   于是「谁要一个字段」就把整份跨层面拖了进来，两个循环依赖由此而来。 */
+typedef struct {
+    const char*    alias;
+    int            owner; /* 产品索引 / TC_OWNER_FACILITY / TC_OWNER_NONE */
+    tc_point_state state;
+    tc_capability  cap;
+    uint64_t       hits; /* 来自 attach（`tc_dispatch_hits`），core 不知道这个数 */
+} tc_point_info;
+
+typedef struct {
+    const char*      name;
+    unsigned         needs;
+    tc_product_state state;
+    int              active;       /* 产品级启用位，0/1 */
+    unsigned         points_owned; /* claim 的点数 */
+    unsigned         points_live;  /* 其中真装上的 */
+    unsigned         points_failed;
+} tc_product_info;
+
 /* 一个点的设施快照。设施还没登记这张表时给一份「没绑、没装」的零值而不报错：status 要能列出
-   整张静态点表，而不是在设施起来之前回一个空数组。 */
+   整张静态点表，而不是在设施起来之前回一个空数组。
+   拼摆在控制面：字段分居两处 —— core 有 owner/state/cap，命中数在 attach（`tc_dispatch_hits`）。
+   任何一边单独给整条快照都得依赖另一边，那正是原来两个环的形状。 */
 static void point_snapshot(unsigned index, tc_point_info* out) {
     memset(out, 0, sizeof *out);
     out->owner = TC_OWNER_NONE;
     if (index >= k_points_count) return;
-    (void)tc_facility_point_info(index, out);
+    out->alias = k_points[index].alias;
+    out->owner = tc_core_point_owner(index);
+    out->state = tc_core_point_state(index);
+    out->cap = tc_core_point_cap(index);
+    out->hits = tc_dispatch_hits(index);
+}
+
+/* 一个产品的设施快照。同一个拼法：字段全在 core，计数由生命周期算完写进去，这里只取。 */
+static void product_snapshot(unsigned index, tc_product_info* out) {
+    memset(out, 0, sizeof *out);
+    out->name = tc_core_product_name(index);
+    out->needs = tc_core_product_needs(index);
+    out->state = tc_core_product_state(index);
+    out->active = tc_core_product_active(index);
+    out->points_owned = tc_core_product_points_owned(index);
+    out->points_live = tc_core_product_points_live(index);
+    out->points_failed = tc_core_product_points_failed(index);
 }
 
 /* 点现在会不会被调用：v3 的开关在产品上，所以从 owner 取。设施自己的点恒开（跟着主循环），
@@ -469,9 +511,7 @@ static void point_snapshot(unsigned index, tc_point_info* out) {
 static int owner_active(int owner) {
     if (owner == TC_OWNER_FACILITY) return 1;
     if (owner < 0) return 0;
-    tc_product_info product;
-    if (tc_facility_product_info((unsigned)owner, &product) != 0) return 0;
-    return product.active != 0;
+    return tc_core_product_active((unsigned)owner);
 }
 
 /* 整张点表的状态（§9 的三层里 agent 能看见的那部分）：
@@ -481,7 +521,7 @@ static int owner_active(int owner) {
  *   loaded  — 其余：装上的装上了，没注册的本来就不需要装。
  */
 static const char* points_state(void) {
-    if (!tc_facility_is_ready()) return "absent";
+    if (!tc_core_is_ready()) return "absent";
     for (unsigned i = 0; i < k_points_count; ++i) {
         tc_point_info point;
         point_snapshot(i, &point);
@@ -588,11 +628,11 @@ static void build_products_body(char* out, size_t cap) {
     out[0] = '\0';
     json_buf body = {out, cap, 0, 0};
     json_raw(&body, "{\"ok\":true,\"products\":[");
-    unsigned count = tc_facility_product_count();
+    unsigned count = tc_core_product_count();
     int first = 1;
     for (unsigned i = 0; i < count; ++i) {
         tc_product_info product;
-        if (tc_facility_product_info(i, &product) != 0) continue;
+        product_snapshot(i, &product);
         if (!first) json_raw(&body, ",");
         first = 0;
         json_raw(&body, "{\"name\":");
@@ -793,13 +833,12 @@ static void point_set_active(const char* payload, int active, char* out, size_t 
         snprintf(out, cap, "{\"ok\":false,\"error\":\"arg\"}");
         return;
     }
-    tc_product_info product;
-    if (tc_facility_product_info((unsigned)point.owner, &product) != 0 ||
-        product.name == NULL) {
+    const char* name = tc_core_product_name((unsigned)point.owner);
+    if (name == NULL) {
         snprintf(out, cap, "{\"ok\":false,\"error\":\"arg\"}");
         return;
     }
-    write_active_reply(tc_facility_product_set_active(product.name, active), active, out, cap);
+    write_active_reply(tc_facility_product_set_active(name, active), active, out, cap);
 }
 
 /* product.enable / product.disable：按名字翻 active 位（§11）。enable 的前提是该产品的 `stop`
@@ -811,7 +850,7 @@ static void product_set_active(const char* payload, int active, char* out, size_
         return;
     }
     /* 先按名字查一次：没这个产品是请求写错了，与设施当前在哪一步无关，不该报成 phase。 */
-    if (tc_facility_product_find(name) < 0) {
+    if (tc_core_product_find(name) < 0) {
         snprintf(out, cap, "{\"ok\":false,\"error\":\"arg\"}");
         return;
     }

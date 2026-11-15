@@ -23,4 +23,13 @@
 int tc_call_submit(int owner, const char* alias, const uint64_t* args, unsigned nargs,
                    unsigned timeout_ms, uint64_t* ret);
 
+/**
+ * @brief 「泵会转吗」：任一帧点 LIVE 即为真。
+ *
+ * @param is_live 帧点 index → 是否 LIVE 的判据（生产路径传 `tc_core_point_state` 那一档）。
+ * @return 1 = 至少一个帧点 LIVE；0 = 一个都没有（含一个帧点都没装）。
+ * @note 传入判据而不是直接读点状态：离线判据要能造出「两个帧点一个 LIVE 一个 FAILED」而不用真起设施。
+ */
+int tc_call_frame_ready(int (*is_live)(unsigned index));
+
 #endif /* AGENT_CALL_H */

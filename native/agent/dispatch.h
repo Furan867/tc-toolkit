@@ -8,13 +8,10 @@
 
 #include <stdint.h>
 
+#include "core_point.h" /* TC_OWNER_FACILITY / TC_OWNER_NONE：owner 的取值只有一处定义 */
 #include "facility.h"
 #include "points.h"    /* tc_sig：签名只有一种形状，别在这里复制一份 */
 #include "thunk_abi.h" /* tc_dispatch 的声明 */
-
-/* 设施自己持有的点（frame.tick）用这个 owner。产品索引从 0 起，不会撞上。 */
-#define TC_OWNER_FACILITY (-1)
-#define TC_OWNER_NONE     (-2)  /* 还没绑 */
 
 typedef struct {
     const tc_sig*  sig;
@@ -56,6 +53,17 @@ int tc_dispatch_frozen(void);
 int tc_dispatch_set_enabled(unsigned point_index, int enabled);
 
 /**
+ * @brief 按 owner 翻一批点的启用位（产品级 enable/disable 用）。
+ *
+ * @param product 产品索引；负数（设施自留点）不是可翻的对象，直接回 `TC_ERR_ARG`。
+ * @return 0 = 成功（含「这个产品一个点都没绑」）；`TC_ERR_ARG` = enabled 不是 0/1 或 product 越界。
+ * @note 遍历的是本表自己的 `owner` 字段，不读 core 的产品表 —— 产品级开关的语义是「这个产品认领的
+ *       点不调 handler」，只与绑定关系有关。反向依赖（attach 读 core 产品表）会造出
+ *       `core ↔ attach` 的环，而这里并不需要那个信息。
+ */
+int tc_dispatch_set_product_enabled(int product, int enabled);
+
+/**
  * @brief 这个点的 handler 真被执行过多少次。
  *
  * @return 越界（>= TC_DISPATCH_MAX_POINTS）回 0。bypass 的、没绑 handler 的、从游戏侧进到 call
@@ -65,5 +73,17 @@ uint64_t tc_dispatch_hits(unsigned point_index);
 
 /** @brief 这个点的 owner（产品索引 / `TC_OWNER_FACILITY` / `TC_OWNER_NONE`）。越界回 `TC_OWNER_NONE`。 */
 int tc_dispatch_owner(unsigned point_index);
+
+/**
+ * @brief 直接执行某个点的原入口，把实参搬进去、返回值读回来。
+ *
+ * @param args  按签名逐槽填；nargs 可以比签名少（少的槽补 0），多了算 `TC_ERR_ARG`。
+ * @param ret   可为 NULL。
+ * @return 0 = 成功；`TC_ERR_ARG` = 越界或 nargs 超签名；`TC_ERR_NOT_CALLABLE` = 没有原入口
+ *         （模块没加载 / 序言不符 / 没绑上）。
+ * @note 不写 capture：call 点没有 detour，也没有 entry/exit 语义可记。
+ * @warning 只能在游戏主线程调 —— 原函数碰的是关卡/仿真状态。
+ */
+int tc_dispatch_invoke(unsigned point_index, const uint64_t* args, unsigned nargs, uint64_t* ret);
 
 #endif /* AGENT_DISPATCH_H */

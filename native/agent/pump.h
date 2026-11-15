@@ -1,6 +1,7 @@
 /* 主线程 pump 与后台 worker：两条独立队列，前者在游戏主线程跑（替游戏调函数），后者串行跑慢活
    （写文件）。设施不认识任何业务调用，队列里只有「要执行的函数」。
-   在途计数也放这里：它是「谁还在碰这个产品」的唯一事实来源，dispatch 与 pump 都要问它。 */
+   主线程 id 与在途计数不在这个文件 —— 它们要跨模块被读（调用层读 id，attach 与生命周期读在途），
+   放在队列实现里会让两个模块为一个共享量而依赖队列。它们在 `core_runtime.h`。 */
 #ifndef AGENT_PUMP_H
 #define AGENT_PUMP_H
 
@@ -26,21 +27,9 @@ int agent_pump_post(agent_pump_task fn, void* arg);
  *  @return 0 = 已入队（此后保证 `fn` 跑且只跑一次）；非 0 = 队列满，`fn`/`arg` 都没动。 */
 int agent_worker_post(agent_pump_task fn, void* arg);
 
-/* 游戏主线程的线程 id；0 = 还没取到（启动第 1 步之后才有）。call.c 靠它决定同步执行还是投队列。 */
-unsigned long agent_pump_main_tid(void);
-void          agent_pump_set_main_tid(unsigned long tid);
-
 uint64_t agent_pump_ticks(void);
 size_t   agent_pump_queued(void);
 size_t   agent_worker_queued(void);
-
-/** @brief 在途计数 +1 / -1。每产品一个。
- *  @note 成对使用，`tc_product_busy_enter` 之后必须走到 `leave`——`stop` 延迟就靠这个数归零。 */
-void tc_product_busy_enter(unsigned product_index);
-void tc_product_busy_leave(unsigned product_index);
-
-/** @brief 这个产品当前还有几个在途。 */
-unsigned tc_product_busy(unsigned product_index);
 
 /** @brief 一次调用已经卡了多久（毫秒）。
  *  @note pump 停摆时 `tc_call_submit` 靠它判超时，而不是只靠墙钟——帧停了墙钟照样走，

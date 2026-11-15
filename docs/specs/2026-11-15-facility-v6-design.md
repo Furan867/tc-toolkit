@@ -298,7 +298,7 @@ control ↔ lifecycle、attach → capture：已批准的双向边
 | 3 | 删 `tc_invoke` 实现；改两个测试（见第〇节） | `check.py` 全绿 + 协议层判据 |
 | 4 | `core/` 落地（按第三节切法）+ 拆内部头 | `check.py` 全绿 + `deps` 无新违规 |
 | 5 | 拆 `pump.c` 为 pump + worker | `check.py` 全绿 + worker 判据仍绿 |
-| 6 | 设施内部 C→C++ 转写：`native/agent/` 原地把 `.c`→`.cc`、`.h`→`.hh`（**不搬目录**；`hook/` `forward/` 保持 C） | `check.py` 全绿（本步 md5 失效，靠测试） |
+| 6 | 设施内部 C→C++ 转写：`native/agent/` 原地把 `.c`→`.cc`、`.h`→`.hh`（**不搬目录**；`hook/` `forward/` 保持 C） | `check.py` 全绿 + 第七节两个静默失败被专项验证 |
 | 7 | 目录重组：`native/agent/` → `native/facility/`，按第三节建 `include/` `core/` `attach/` 等；改生成器路径；`check_deps.py` 上线 | `check.py` 全绿 + `deps` 只剩已批准双向边 + `grep -rn "native/agent" tools/*.py` 只剩一处常量 |
 
 ### md5 判据的适用范围
@@ -325,7 +325,31 @@ control ↔ lifecycle、attach → capture：已批准的双向边
 **`tc_loader --exe` 的路径必须用反斜杠。** 正斜杠会让工作目录静默降级为 NULL
 （`loader.c:695` 只用 `strrchr(...,'\\')`），游戏启动即 fatal，而 loader 退出码仍是 0。
 
-## 七、范围边界
+## 七、C++ 转写的两个静默失败（实测过）
+
+第 6 步不是「改扩展名」那么轻。语法层面几乎没障碍（9 个文件只有 `call.c` 的 `goto` 跨初始化要改），
+但有两处**能编过、跑起来才错**，必须在转写时专项验证：
+
+### 7.1 产品表会消失（影响第 6、7 步）
+
+`TC_PRODUCTS` 宏展开的 `tc_products` 在 C++ 下按 C++ 名字修饰产出，而 loader 用
+`GetProcAddress("tc_products")` 按裸名找。结果：**产品表读不出来，启动报 `TC_START_PRODUCTS`**，
+不是编译错误。
+
+修法：宏里的两处导出声明保持 C 链接（`extern "C"`）。
+**验证方式**：`objdump -p <产品dll> | grep tc_products` 必须是裸名；
+或跑 `probe_product.dll` 注入，看 `products=` 非零。
+
+### 7.2 整个 dll 可能一个符号都不剩（影响第 6 步）
+
+`host.c:7` 的 `void* const tc_facility_host_anchor = (void*)&tc_facility_main;` 在 C++ 下
+变成内部链接，`-O2` 下被优化器整个删掉——连带 `tc_facility_main` 都进不了导出表。
+
+修法：给锚点加 `extern` 声明。**验证方式**：`-O2` 构建后
+`objdump -p tc_agent.dll | grep tc_facility_main` 必须有输出；`check.py` 的 `build` 步默认
+不是 `-O2`，所以这条要单独验。
+
+## 八、范围边界
 
 **已撤回的提议**：运行期加载产品、链式拦截、批量导入点表、产品侧虚函数基类。
 

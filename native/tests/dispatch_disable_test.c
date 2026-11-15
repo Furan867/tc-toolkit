@@ -12,7 +12,7 @@
  * （签名 1i8_1i4_i8，(i64, i32) -> i64），算循环左移。选它是因为结果对输入敏感 —— 原实现少跑一次、
  * 实参搬错槽、返回值被吃掉，都拿不到那个值，而没有一条断言会空过。
  */
-#include "dispatch.h"
+#include "dispatch.hh"
 #include "points.h"
 #include "thunk_abi.h"
 

@@ -9,6 +9,10 @@
 
 #include "facility_host.h" /* tc_config：配置拷贝的类型 */
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum {
     TC_PHASE_IDLE     = 0,
     TC_PHASE_CLAIMING = 1, /* 第 6~7 步：产品与设施都在 claim */
@@ -49,4 +53,7 @@ int tc_core_ipc_up(void);
 
 void tc_core_set_ipc_up(int up);
 
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 #endif /* AGENT_CORE_PHASE_H */

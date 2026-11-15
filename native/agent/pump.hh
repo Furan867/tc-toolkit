@@ -1,16 +1,20 @@
 /* 主线程 pump：队列在游戏主线程上推进（替游戏调函数）。后台 worker 是另一条队列、另一条线程，
-   在 `worker.h`。
+   在 `worker.hh`。
 
    主线程 id 与在途计数不在这个文件 —— 它们要跨模块被读（调用层读 id，attach 与生命周期读在途），
-   放在队列实现里会让两个模块为一个共享量而依赖队列。它们在 `core_runtime.h`。 */
+   放在队列实现里会让两个模块为一个共享量而依赖队列。它们在 `core_runtime.hh`。 */
 #ifndef AGENT_PUMP_H
 #define AGENT_PUMP_H
 
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* 两条队列的任务形状：pump 与 worker 收的是同一个函数指针类型，所以只在这里定义一次，
-   `worker.h` 拿它去。 */
+   `worker.hh` 拿它去。 */
 typedef void (*agent_pump_task)(void* arg);
 
 /** @brief 记下停摆起点。队列本身是静态数组，没有别的初始状态要建。
@@ -35,4 +39,7 @@ size_t   agent_pump_queued(void);
 /** @brief 帧停了超过 `AGENT_PUMP_STALL_MS` 吗。 */
 int agent_pump_stalled(void);
 
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 #endif /* AGENT_PUMP_H */

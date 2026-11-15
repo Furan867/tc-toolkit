@@ -1,6 +1,10 @@
-#include "capture.h"
+#include "capture.hh"
 
+/* 机制头（`hook.h` / `ring.h` / `forward.h`）保持 C：本步不转它们。C++ TU 里它们的声明必须落在
+   `extern "C"` 里，否则链接期按修饰名找 `forward_*` —— 那是 undefined reference，不是类型错。 */
+extern "C" {
 #include "ring.h"
+}
 
 #include <windows.h>
 
@@ -15,7 +19,7 @@
 
 static forward_ring* g_ring;
 static char g_capture_path[MAX_PATH];
-/* 用 Interlocked 而不是 C11 原子：与 pump.c 一致，且回调路径上不需要 libatomic */
+/* 用 Interlocked 而不是 C11 原子：与 pump.cc 一致，且回调路径上不需要 libatomic */
 static volatile LONG64 g_args_clamped;
 
 typedef char capture_slot_is_packed[

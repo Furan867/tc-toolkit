@@ -1,4 +1,4 @@
-/* 生命周期层（`facility.c`）给控制面（`ipc.c`）与离线判据暴露的入口。
+/* 生命周期层（`lifecycle.cc`）给控制面（`ipc.cc`）与离线判据暴露的入口。
  *
  * 为什么单独一个头：旧的 `facility_internal.h` 把三件不相关的东西混在一处 —— attach 的
  * `tc_dispatch_invoke`、调用层的 `tc_call_frame_ready`、产品与点的整条快照。那个混杂本身就是
@@ -6,7 +6,7 @@
  * 跨层的面（含对方的实现所在处）拖了进来。
  *
  * 这里只放「实现确实在生命周期层」的入口。快照不在这里 —— 拼快照要 attach 的命中数，归唯一
- * 消费者 `ipc.c`；查询字段的 getter 在 `core_*.h`。
+ * 消费者 `ipc.cc`；查询字段的 getter 在 `core_*.h`。
  */
 #ifndef AGENT_LIFECYCLE_INTERNAL_H
 #define AGENT_LIFECYCLE_INTERNAL_H
@@ -15,6 +15,10 @@
 #include <stdint.h>
 
 #include "facility_host.h" /* tc_config：tc_facility_config 的返回类型 */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /**
  * @brief 翻产品级 active 位（对应 `product.enable` / `product.disable`）。
@@ -54,4 +58,7 @@ int tc_facility_verb_dispatch(const char* verb, const char* req, char* reply, si
  */
 int tc_facility_frame_advance(uint64_t now_ms);
 
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 #endif /* AGENT_LIFECYCLE_INTERNAL_H */

@@ -1,13 +1,17 @@
 /* 后台 worker：一条串行队列 + 一条与主线程无关的线程，跑慢活（写文件）。
    设施不认识任何业务调用，队列里只有「要执行的函数」。
 
-   与主线程 pump 的关系只有任务函数指针类型：`agent_pump_task` 定义在 `pump.h`，这里拿它来用。 */
+   与主线程 pump 的关系只有任务函数指针类型：`agent_pump_task` 定义在 `pump.hh`，这里拿它来用。 */
 #ifndef AGENT_WORKER_H
 #define AGENT_WORKER_H
 
-#include "pump.h" /* agent_pump_task */
+#include "pump.hh" /* agent_pump_task */
 
 #include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /** @brief 起 worker 线程。
  *  @return 0 = 可用；1 = 线程起不来（此时 `agent_worker_post` 恒回 `TC_ERR_QUEUE_FULL`）。
@@ -23,4 +27,7 @@ int agent_worker_post(agent_pump_task fn, void* arg);
 
 size_t agent_worker_queued(void);
 
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 #endif /* AGENT_WORKER_H */

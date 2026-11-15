@@ -1,4 +1,4 @@
-#include "core_product.h"
+#include "core_product.hh"
 
 #include <string.h>
 

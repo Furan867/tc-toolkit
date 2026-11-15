@@ -9,7 +9,7 @@
 | `test`  | 七个测试逐个 `cmake --build <dir> --target <name>` 再跑 exe | 全部 rc==0 **且**打出各自的通过标记 |
 | `gen`   | `python tools/gen_points.py --check` | rc==0（生成物未漂） |
 | `deps`  | 目录依赖方向 | **占位**：目录重组是第 7 步，现在固定 SKIP |
-| `lint`  | `gcc -fsyntax-only` 覆盖 `native/` 全部 `.c` | 每个文件 rc==0 |
+| `lint`  | `gcc` / `g++ -fsyntax-only` 覆盖 `native/` 全部 `.c` 与 `.cc` | 每个文件 rc==0 |
 
 `test` 的七个目标全是 `EXCLUDE_FROM_ALL`（`native/CMakeLists.txt`），默认构建不产出它们 ——
 所以必须逐个 `--target` 编，不能指望 `build` 顺带编出来。
@@ -182,8 +182,8 @@ def read_compile_flags():
     return flags
 
 
-def source_files(build_dir):
-    """`native/` 下全部 `.c`，跳过构建目录（含旧的 `native/build/`）与 `__pycache__`。
+def source_files(build_dir, suffixes=(".c",)):
+    """`native/` 下全部源文件（默认只看 `.c`），跳过构建目录（含旧的 `native/build/`）与 `__pycache__`。
 
     跳构建目录是因为 `CMakeFiles/*/CompilerIdC/*.c` 是 CMake 的编译器探测源，不是我们的代码；
     `native/build/` 是改造前留下的构建目录，名字不随 `--build-dir` 变，所以按名字再跳一次。
@@ -194,7 +194,8 @@ def source_files(build_dir):
         dirnames[:] = sorted(d for d in dirnames
                              if os.path.abspath(os.path.join(dirpath, d)) not in skip_dirs
                              and d != "__pycache__")
-        found.extend(os.path.join(dirpath, f) for f in sorted(filenames) if f.endswith(".c"))
+        found.extend(os.path.join(dirpath, f) for f in sorted(filenames)
+                     if f.endswith(suffixes))
     return found
 
 
@@ -281,16 +282,59 @@ def step_deps(ctx):
     return skip("skipped (目录重组未开始)")
 
 
-@step("lint", "gcc -fsyntax-only 覆盖 native/ 全部 .c（cwd=native/，选项来自 compile_flags.txt）")
+@step("opt", "-O2 下导出符号不消失（C++ 转写的静默失败：锚点被优化掉，整个 dll 一个符号都不剩）")
+def step_opt(ctx):
+    """为什么单列一步：`build` 步用默认优化级别，**查不出这个**。
+
+    `host.cc` 的锚点如果缺 `extern`，C++ 会把它当内部链接，`-O2` 就把它连同入口函数的
+    引用一并删掉 —— dll 能编能链，但导出表为空。加载时 loader 拿不到 `tc_facility_main`，
+    表现为「注入成功但设施起不来」，而构建全绿。
+
+    这是设计第七节记录的静默失败之一。手工跑一次无法防止回归：下次改 `host.cc` 或链接
+    选项时，没人会记得再跑。所以做成判据。
+    """
+    d = os.path.join(ctx["build_dir"], "opt")
+    configure = run_cmd(["cmake", "-S", NATIVE, "-B", d, "-G", "Ninja",
+                         "-DCMAKE_C_FLAGS=-O2", "-DCMAKE_CXX_FLAGS=-O2"])
+    if configure["status"] != "PASS":
+        return {**configure, "summary": {"phase": "configure"}}
+    build = run_cmd(["cmake", "--build", d, "--target", "tc_agent", "probe_product"])
+    if build["status"] != "PASS":
+        return {**build, "summary": {"phase": "build"}}
+
+    want = {os.path.join(d, "tc_agent.dll"): "tc_facility_main",
+            os.path.join(d, "probe_product.dll"): "tc_products"}
+    missing = []
+    for path, symbol in want.items():
+        if not os.path.exists(path):
+            missing.append(f"{os.path.basename(path)}: 没产出来")
+            continue
+        r = run_cmd(["objdump", "-p", path])
+        if symbol not in r["output"]:
+            missing.append(f"{os.path.basename(path)}: 导出表缺 {symbol}")
+
+    out = "\n".join(missing)
+    return {"status": "FAIL" if missing else "PASS", "rc": 1 if missing else 0,
+            "seconds": round(configure["seconds"] + build["seconds"], 3), "output": out,
+            "reason": "; ".join(missing) if missing else "",
+            "summary": {"phase": "opt", "checked": len(want), "missing": len(missing)}}
+
+
+@step("lint", "gcc/g++ -fsyntax-only 覆盖 native/ 全部 .c 与 .cc（cwd=native/，选项来自 compile_flags.txt）")
 def step_lint(ctx):
+    """`.c` 用 gcc、`.cc` 用 g++：转语言之后只扫 `.c` 等于把刚转的那半边漏掉，而 lint 报绿就
+    会被当成「语法都没问题」。`-Wall -Werror` 仍然只有 `build` 步真正带（这里只问语法）。
+    """
     flags = read_compile_flags()
-    files = source_files(ctx["build_dir"])
+    files = [(p, "gcc") for p in source_files(ctx["build_dir"], (".c",))]
+    files += [(p, "g++") for p in source_files(ctx["build_dir"], (".cc",))]
     if not files:
-        raise CheckError(f"{rel(NATIVE)}/ 下一个 .c 都没找到：lint 判据失效")
+        raise CheckError(f"{rel(NATIVE)}/ 下一个源文件都没找到：lint 判据失效")
     failures, lines = [], []
     spent = 0.0
-    for path in files:
-        cmd = ["gcc", "-fsyntax-only", *flags, *LINT_EXTRA_INCLUDES, os.path.relpath(path, NATIVE)]
+    for path, compiler in files:
+        cmd = [compiler, "-fsyntax-only", *flags, *LINT_EXTRA_INCLUDES,
+               os.path.relpath(path, NATIVE)]
         r = run_cmd(cmd, cwd=NATIVE)
         spent += r["seconds"]
         if r["status"] != "PASS":

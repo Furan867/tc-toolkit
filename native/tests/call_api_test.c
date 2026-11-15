@@ -1,7 +1,7 @@
 /* 调用游戏函数的离线判据（实现层）：入口是设施内部的 `tc_call_submit`，不是产品接口。
  *
  * 为什么产品侧没有这个入口：调用游戏函数只走外部协议（设计 §〇），产品内部不再提供调用入口。
- * 能力没消失 —— `ipc.c` 的 `call` op 直调 `tc_call_submit`，所以这一层仍要测，只是被测符号从
+ * 能力没消失 —— `ipc.cc` 的 `call` op 直调 `tc_call_submit`，所以这一层仍要测，只是被测符号从
  * 产品接口换成了内部函数。
  *
  * 为什么能离线测：`tc_call_submit` 在**调用者就是主线程**时直接同步执行，不绕队列。测试把主线程
@@ -10,11 +10,11 @@
  * 假「原函数」把前两个实参相加并返回：少搬一个实参、搬错寄存器、返回值被吃掉，结果都不是两数
  * 之和，所以每一条断言都能 FAIL。
  */
-#include "call.h"
-#include "core_runtime.h" /* agent_pump_set_main_tid：主线程 id 这一格在 core */
-#include "dispatch.h"
+#include "call.hh"
+#include "core_runtime.hh" /* agent_pump_set_main_tid：主线程 id 这一格在 core */
+#include "dispatch.hh"
 #include "points.h"
-#include "pump.h"
+#include "pump.hh"
 
 #include <windows.h>
 

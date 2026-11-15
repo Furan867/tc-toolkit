@@ -1,10 +1,10 @@
 /* 产品表与自定义 verb 表：跨模块共享的那份状态（设计 §3 的 `core/`）。
  *
- * 读者只有两种：控制面（`ipc.c` 拼 `status`/`products`）与调用层（`call.c` 判产品还 active 吗）。
- * 写入口只该从生命周期（`facility.c` 的 14 步启动与开关）进 —— 它是唯一知道「现在该是谁的状态」的模块。
+ * 读者只有两种：控制面（`ipc.cc` 拼 `status`/`products`）与调用层（`call.cc` 判产品还 active 吗）。
+ * 写入口只该从生命周期（`lifecycle.cc` 的 14 步启动与开关）进 —— 它是唯一知道「现在该是谁的状态」的模块。
  *
  * **聚合快照不在这里**：`tc_product_info` 那种带点计数的整条快照要 attach 的命中数/点状态，
- * 放进 core 就得到 `core ↔ attach` 这个新环。core 只给纯字段，拼快照的活归唯一消费者 `ipc.c`。
+ * 放进 core 就得到 `core ↔ attach` 这个新环。core 只给纯字段，拼快照的活归唯一消费者 `ipc.cc`。
  */
 #ifndef AGENT_CORE_PRODUCT_H
 #define AGENT_CORE_PRODUCT_H
@@ -12,6 +12,10 @@
 #include <stddef.h>
 
 #include "facility.h" /* tc_product / tc_product_desc / tc_product_state */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #define TC_CORE_MAX_PRODUCTS 8
 #define TC_CORE_MAX_VERBS    8
@@ -61,7 +65,7 @@ unsigned tc_core_product_points_failed(unsigned index);
 int tc_core_product_stop_pending(unsigned index);
 
 /* ------------------------------------------------------------------ 写 */
-/* 全部只该从 `facility.c` 的启动流程与 product.enable/disable 调。越界一律静默忽略：
+/* 全部只该从 `lifecycle.cc` 的启动流程与 product.enable/disable 调。越界一律静默忽略：
    调用方都已经拿产品索引，越界只可能是自己的 bug，而这里没有可报的错路。 */
 
 /** @brief 往表尾登记一个产品并分配令牌。
@@ -97,4 +101,7 @@ int tc_core_verb_add(int owner, const char* name, size_t reply_cap, tc_core_verb
 /** @brief 撤掉某个产品的全部 verb（start 失败时回滚用）。 */
 void tc_core_verb_drop_owner(int owner);
 
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 #endif /* AGENT_CORE_PRODUCT_H */

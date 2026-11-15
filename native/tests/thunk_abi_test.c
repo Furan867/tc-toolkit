@@ -8,11 +8,11 @@
  * tc_dispatch_bind 登记 0 号点（frame.tick）→ tc_pt_frame_tick（生成物）→ tc_dispatch →
  * tc_call_next → invoke_original → 假原函数。
  *
- * observe 且 handler 什么都不做时，dispatch 会补调原实现（dispatch.c 的 TC_OBSERVE 分支），
+ * observe 且 handler 什么都不做时，dispatch 会补调原实现（dispatch.cc 的 TC_OBSERVE 分支），
  * 所以这里不需要真的写一个「记录」handler。handler 不能传 NULL：tc_dispatch_bind 对
  * 非 CALL 点拒收 NULL handler（返回 2、不登记），那不成了测 dispatch 的入参校验，而不是测掩码。
  */
-#include "dispatch.h"
+#include "dispatch.hh"
 #include "points.h"
 
 #include <windows.h>

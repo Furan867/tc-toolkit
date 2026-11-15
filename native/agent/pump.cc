@@ -1,6 +1,6 @@
-#include "pump.h"
+#include "pump.hh"
 
-#include "facility.h" /* TC_ERR_QUEUE_FULL：pump.h 的返回值就是这一档 */
+#include "facility.h" /* TC_ERR_QUEUE_FULL：pump.hh 的返回值就是这一档 */
 
 #include <windows.h>
 
@@ -12,7 +12,7 @@ typedef struct {
 } pump_item;
 
 /* pump 与 worker 各一把锁、各一个数组：pump 的任务要在游戏主线程跑，worker 的在后台串行跑。
-   共用一条队列会让一个写文件的任务挡在下一帧前面。worker 那份在 `worker.c`。 */
+   共用一条队列会让一个写文件的任务挡在下一帧前面。worker 那份在 `worker.cc`。 */
 static SRWLOCK   g_pump_lock = SRWLOCK_INIT;
 static pump_item g_pump_items[PUMP_CAPACITY];
 static size_t    g_pump_head;

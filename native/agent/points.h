@@ -5,6 +5,13 @@
 
 #include <stdint.h>
 
+/* 下面这段 `extern "C"` 只为一件事：`points_gen.c` / `thunks_gen.c` 是 C 生成物，本步不转语言，
+   它们 include 这个头、按 C 链接找符号。设施内部其它头同样带着它，因为 C 测试也从这里进。 */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* 签名里最多几个参数。属于点表属性，产品看不到它。 */
 #define TC_MAX_ARGS 16
 
@@ -68,4 +75,7 @@ extern const uint32_t  k_points_build_id; /* 生成时的 game_build_id（Steam�
 extern const tc_pe_id  k_points_pe_id;    /* 生成时的 exe 构建身份：校验用这个 */
 extern const char      k_points_stamp[];  /* 生成时间与工具版本，排查用 */
 
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 #endif /* TC_POINTS_H */

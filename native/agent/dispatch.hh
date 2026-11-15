@@ -1,5 +1,5 @@
 /* 一个点的绑定位，与一次调用从 thunk 走到 handler 再走回原函数的通路；不认识游戏、点表校验、
-   detour 安装（在 facility.c）。
+   detour 安装（在 lifecycle.cc）。
    tc_call_next 只能「重装参数、再调原函数入口」：thunk 已把实参搬进 param_block，到 dispatch
    手里时 rcx/rdx/r8/r9 早不是原始值。
    已知边界：只有整数/指针参数（浮点走 xmm0-3 不还原）；变参不支持。 */
@@ -8,10 +8,14 @@
 
 #include <stdint.h>
 
-#include "core_point.h" /* TC_OWNER_FACILITY / TC_OWNER_NONE：owner 的取值只有一处定义 */
+#include "core_point.hh" /* TC_OWNER_FACILITY / TC_OWNER_NONE：owner 的取值只有一处定义 */
 #include "facility.h"
 #include "points.h"    /* tc_sig：签名只有一种形状，别在这里复制一份 */
 #include "thunk_abi.h" /* tc_dispatch 的声明 */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 typedef struct {
     const tc_sig*  sig;
@@ -86,4 +90,7 @@ int tc_dispatch_owner(unsigned point_index);
  */
 int tc_dispatch_invoke(unsigned point_index, const uint64_t* args, unsigned nargs, uint64_t* ret);
 
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 #endif /* AGENT_DISPATCH_H */

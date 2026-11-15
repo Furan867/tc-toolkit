@@ -56,9 +56,14 @@ add_library(tc_forward_objects OBJECT forward/forward.c)
 target_include_directories(tc_forward_objects PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/forward")
 target_compile_options(tc_forward_objects PRIVATE -Wall -Werror)
 
+# 设施内部（设计 §1 的语言边界）全是 C++：`facility.cc` 是产品接口的 C++ 面，其余是设施本体。
+# 列表里那两个 `.c` 是生成物，**有意保持 C** —— 转它们要连 `tools/gen_points.py` 的 emit 一起改，
+# 那属于生成器改动，不跟这一步一起做。它们 include 的 `points.h` / `thunk_abi.h` 因此带着
+# `extern "C"`，按 C 编也按 C++ 编都对得上。
 add_library(tc_facility STATIC
-  agent/facility.c agent/dispatch.c agent/capture.c agent/pump.c agent/worker.c agent/ipc.c agent/call.c
-  agent/core_product.c agent/core_point.c agent/core_runtime.c agent/core_phase.c
+  agent/lifecycle.cc agent/dispatch.cc agent/capture.cc agent/pump.cc agent/worker.cc agent/ipc.cc
+  agent/call.cc
+  agent/core_product.cc agent/core_point.cc agent/core_runtime.cc agent/core_phase.cc
   agent/facility.cc
   agent/points_gen.c agent/thunks_gen.c
   $<TARGET_OBJECTS:native_hook> $<TARGET_OBJECTS:tc_forward_objects>)
@@ -67,16 +72,18 @@ add_library(tc_facility STATIC
 target_include_directories(tc_facility PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/agent")
 target_link_libraries(tc_facility PUBLIC native_hook native_forward)
 
-# `agent/facility.cc` 给产品或库带来 C++ 运行时，而它们的宿主是游戏进程：DLL 加载时要多找一个
+# `agent/facility.cc` 与设施本体给产品或库带来 C++ 运行时，而它们的宿主是游戏进程：DLL 加载时要多找一个
 # dll 就是多一种「部署少拷一个文件」的失败形态。静态链进去，`objdump -p` 的依赖表里就不能出现
 # `libstdc++` —— 这条是判据，不只是偏好。写在 tc_facility 上是让它随 PUBLIC 传给每个产品。
 target_link_options(tc_facility INTERFACE -static-libstdc++ -static-libgcc)
 
 # ---------------------------------------------------------------- tc_agent.dll
 # 游戏进程内的设施宿主 dll（spec §5.3/§6）：入口是 `tc_facility_main`，由 loader 远端调用。
-# 静态库不改导出表，所以 dll 需要一个自己编译的 TU 产生导出（agent/host.c）；它顺带引用一次入口，
-# 保证链接器把库里的成员拉进来（否则全套设施都在 .a 里，一个都不进 dll）。
-add_library(tc_agent SHARED agent/host.c)
+# 静态库不改导出表，所以 dll 需要一个自己编译的 TU 产生导出（agent/host.cc）；它顺带引用一次入口，
+# 保证链接器把库里的成员拉进来（否则全套设施都在 .a 里，一个都不进 dll）。那个锚点声明成
+# `extern` 是必须的：C++ 里文件作用域的 `const` 默认内部链接，`-O2` 会把没人引用的定义整个删掉，
+# 入口就进不了导出表（设计 §7.2）。
+add_library(tc_agent SHARED agent/host.cc)
 # 产物名是 tc_agent.dll（不是 libtc_agent.dll）：loader 与部署脚本按这个名字找它。
 set_target_properties(tc_agent PROPERTIES
   PREFIX ""

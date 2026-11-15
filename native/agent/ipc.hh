@@ -13,6 +13,10 @@
 
 #include "facility_wire.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* 建管道。返回 0 = 端点已就绪；非 0 = 失败（Win32 错误在 GetLastError）。
    管道只接受本会话、当前用户的客户端：显式 DACL 或自身身份拿不到时**直接失败**，不退回
    一个说不清内容的安全描述符。 */
@@ -24,4 +28,7 @@ int ipc_thread_start(void);
 /* 停用请求：不 FreeLibrary；第一版不保证阻塞在 ConnectNamedPipe 的线程立刻退出。 */
 void ipc_stop(void);
 
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 #endif

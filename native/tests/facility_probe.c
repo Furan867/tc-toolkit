@@ -1,7 +1,7 @@
 /* facility_probe：最小的「产品 dll」，也是验收样例 —— 它证明「产品是编译期常量」这条链在进程里
  * 真能装上 hook，而且产品侧没有一行装配代码。
  *
- * 与 v2 的差别就是验收本身：这里不再 import capture.h / pump.h / ipc.h，不再自己起子设施，
+ * 与 v2 的差别就是验收本身：这里不再 import capture.hh / pump.hh / ipc.hh，不再自己起子设施，
  * 也不再写 DllMain（TC_PRODUCTS 展开它）。产品只依赖 facility.h 一个头。
  *
  * 每一步的返回值都写进固定路径的 log：验收是读那个文件，不看返回值猜。

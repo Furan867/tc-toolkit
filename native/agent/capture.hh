@@ -11,6 +11,10 @@
 
 #include "points.h" /* tc_point：argc / ret / copy_bytes 是记录宽度的唯一来源 */
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define AGENT_CAPTURE_ARGS_MAX (8 * TC_MAX_ARGS)
 
 typedef enum {
@@ -81,4 +85,7 @@ int agent_capture_flush(void);
 /** @brief `capture.jsonl` 的完整路径（指针生命周期到进程结束）。 */
 const char* agent_capture_path(void);
 
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 #endif

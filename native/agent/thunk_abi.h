@@ -11,6 +11,13 @@
 
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 uint64_t tc_dispatch(unsigned point_index, const uint64_t* param_block);
 
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 #endif /* TC_THUNK_ABI_H */

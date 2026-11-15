@@ -1,10 +1,14 @@
 /* 按别名向点表里的任意点发起一次调用。
-   原函数碰的是关卡/仿真状态，那些状态只在主线程被读改写（见 dispatch.h），所以发起方
+   原函数碰的是关卡/仿真状态，那些状态只在主线程被读改写（见 dispatch.hh），所以发起方
    （IPC 线程、worker）只能把任务投给 pump；主线程自己调就直接同步跑，不绕队列。 */
 #ifndef AGENT_CALL_H
 #define AGENT_CALL_H
 
 #include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /**
  * @brief 发起一次调用并等结果。
@@ -32,4 +36,7 @@ int tc_call_submit(int owner, const char* alias, const uint64_t* args, unsigned 
  */
 int tc_call_frame_ready(int (*is_live)(unsigned index));
 
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 #endif /* AGENT_CALL_H */

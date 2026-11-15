@@ -1,7 +1,7 @@
 /* 外部协议层的离线判据：进程里真起一条管道端点，用一个同协议的客户端发 ping / status，读回一帧。
  *
  * 为什么能离线：`ipc_pipe_open` 只建管道、`ipc_thread_start` 只起接收线程 —— 两个入口都不要求设施
- * 到 READY，也不碰 hook（`ipc.h` 把它们切成两段正是为此）。所以测试进程里能有一条真的协议通路。
+ * 到 READY，也不碰 hook（`ipc.hh` 把它们切成两段正是为此）。所以测试进程里能有一条真的协议通路。
  *
  * 覆盖到哪、覆盖不到哪：这里验的是「帧编解码 + op 分派 + 响应形状」。**`call` 的成功那条腿
  * 离线到不了** —— 它要一个真装上、真能执行的游戏函数（`tc_call_submit` 回 NONE 之前要过 pump
@@ -10,7 +10,7 @@
  * 客户端照 `libs/game_ipc.py` 的形状手写：帧头 `<IBBHI`，客户端安全位必须带上 —— 与「服务端只认
  * 当前用户、当前会话」是同一条边界的两侧。
  */
-#include "ipc.h"
+#include "ipc.hh"
 
 #include <windows.h>
 
@@ -160,11 +160,11 @@ int main(void) {
 
     /* ---- 3. 不再往后发：服务端对版本不匹配的响应帧是「发完就 DisconnectNamedPipe」，而
        断连会丢掉客户端还没读完的字节（实测：帧头读到了，body 读回 ERROR_PIPE_NOT_CONNECTED）。
-       那是 `ipc.c` 的现有行为，不归本步改 —— 所以那一条不写成这里的断言，只记在
+       那是 `ipc.cc` 的现有行为，不归本步改 —— 所以那一条不写成这里的断言，只记在
        `tmp/step3-report.md` 的风险里。 ---- */
     CloseHandle(pipe);
 
-    /* 不调 ipc_stop：它按 `ipc.h` 的说明不打断阻塞在 ConnectNamedPipe 的线程，关掉 g_pipe 只会让
+    /* 不调 ipc_stop：它按 `ipc.hh` 的说明不打断阻塞在 ConnectNamedPipe 的线程，关掉 g_pipe 只会让
        那条线程在已失效的句柄上再 CloseHandle 一次（可能撞上被回收的句柄编号）。判据已经落定，
        测试进程退出即结束。 */
     if (g_failures != 0) {

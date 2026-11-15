@@ -1,11 +1,11 @@
 /* 点绑定表：设施自己那一份「谁认领了这个点、装上没有、跑不跑」的状态（设计 §3 的 `core/`）。
  *
- * 与 attach 层（`dispatch.c`）的绑定表是**两张表**，别试图合并：那张表是热路径读的不可变数据
+ * 与 attach 层（`dispatch.cc`）的绑定表是**两张表**，别试图合并：那张表是热路径读的不可变数据
  * （sig / 下一跳 / 启用位 / 命中数），这张表只在启动期与开关时动（owner / cap / handler / detour）。
  * 合并会把 `tc_dispatch` 的读面扩到这张表上，等于让热路径去碰加锁或原子。
  *
  * **命中数不在这里**：hits 归 attach（`tc_dispatch_hits`）。放进 core 就得到 `core ↔ attach`
- * 这个新环；拼快照的活归唯一消费者 `ipc.c`。
+ * 这个新环；拼快照的活归唯一消费者 `ipc.cc`。
  */
 #ifndef AGENT_CORE_POINT_H
 #define AGENT_CORE_POINT_H
@@ -14,6 +14,10 @@
 
 #include "facility.h" /* tc_call / tc_capability / tc_point_state */
 #include "points.h"   /* TC_MAX_POINTS：点表容量 */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* 设施自己持有的点（frame.tick）用这个 owner。产品索引从 0 起，不会撞上。 */
 #define TC_OWNER_FACILITY (-1)
@@ -39,7 +43,7 @@ typedef struct {
 /* ------------------------------------------------------------------ 读 */
 
 /** @brief 点槽。越界回 NULL。
- *  @note 返回可写指针：启动流程（`facility.c` 的 6~11 步）是这张表的唯一写者，它按字段推进
+ *  @note 返回可写指针：启动流程（`lifecycle.cc` 的 6~11 步）是这张表的唯一写者，它按字段推进
  *        detour 装配。只读的读者用下面那几个 getter，别从这里改。 */
 tc_core_point* tc_core_point_at(unsigned index);
 
@@ -54,7 +58,7 @@ tc_point_state tc_core_point_state(unsigned index);
 tc_capability tc_core_point_cap(unsigned index);
 
 /* ------------------------------------------------------------------ 写 */
-/* 只该从 `facility.c` 的启动流程调。 */
+/* 只该从 `lifecycle.cc` 的启动流程调。 */
 
 /** @brief 清空整张表：全零 + owner 标成 `TC_OWNER_NONE`（全零的 owner 是 0，会被当成 0 号产品的点）。 */
 void tc_core_points_reset(void);
@@ -63,4 +67,7 @@ void tc_core_points_reset(void);
  *  @note 启动失败路径用。`stop` 不调它 —— 停用只翻启用位，认领关系留着，enable 才能原地回来。 */
 void tc_core_point_release_owner(int owner);
 
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 #endif /* AGENT_CORE_POINT_H */

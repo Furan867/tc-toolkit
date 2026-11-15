@@ -141,7 +141,7 @@ static void beta_ready(tc_product* me, int ok) { dual_ready(me, &g_beta, ok); }
 static void alpha_stop(tc_product* me) { dual_stop(me, &g_alpha); }
 static void beta_stop(tc_product* me) { dual_stop(me, &g_beta); }
 
-/* 故意先 claim 一个不存在的别名。facility.c 的判据顺序是 product_of → 参数检查 → 阶段检查 →
+/* 故意先 claim 一个不存在的别名。lifecycle.cc 的判据顺序是 product_of → 参数检查 → 阶段检查 →
    point_index() → 未知别名返回 TC_ERR_UNKNOWN_ALIAS，而 g_points 的写入全在那个返回点之后，
    所以「失败一次」不会留下半条 claim，beta 记下 rc 继续 start 是安全的。
    参数里 fn 必须非 NULL：TC_OBSERVE 下 fn==NULL 先撞上 TC_ERR_ARG，走不到别名查找。 */

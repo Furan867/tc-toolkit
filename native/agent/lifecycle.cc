@@ -1,27 +1,31 @@
 /* 设施的 14 步启动、claim 分配与产品生命周期（`stop` 延迟、tick、开关）。
  *
- * 产品表与点绑定表的**状态**不在这个文件里，在 `core/`（`core_product.c` / `core_point.c`）：
- * 调用层（`call.c`）与控制面（`ipc.c`）也要读它们，留在这里就会形成 生命周期 ↔ 调用层 的环。
+ * 产品表与点绑定表的**状态**不在这个文件里，在 `core/`（`core_product.cc` / `core_point.cc`）：
+ * 调用层（`call.cc`）与控制面（`ipc.cc`）也要读它们，留在这里就会形成 生命周期 ↔ 调用层 的环。
  * 本文件只做「谁该在哪一步改哪个字段」这件事。
  *
- * 热路径不在这里：thunk → tc_dispatch 全程只读 dispatch.c 的冻结表。
+ * 热路径不在这里：thunk → tc_dispatch 全程只读 dispatch.cc 的冻结表。
  */
 #include "facility.h"
 
 #include "agent.h"
-#include "capture.h"
-#include "core_phase.h"
-#include "core_point.h"
-#include "core_product.h"
-#include "core_runtime.h"
-#include "dispatch.h"
+#include "capture.hh"
+#include "core_phase.hh"
+#include "core_point.hh"
+#include "core_product.hh"
+#include "core_runtime.hh"
+#include "dispatch.hh"
 #include "facility_host.h" /* tc_config / TC_START_* / tc_facility_main：启动入口归宿主 */
+/* 机制头（`hook.h` / `ring.h` / `forward.h`）保持 C：本步不转它们。C++ TU 里它们的声明必须落在
+   `extern "C"` 里，否则链接期按修饰名找 `forward_*` —— 那是 undefined reference，不是类型错。 */
+extern "C" {
 #include "hook.h"
-#include "ipc.h"
-#include "lifecycle_internal.h"
+}
+#include "ipc.hh"
+#include "lifecycle_internal.hh"
 #include "points.h"
-#include "pump.h"
-#include "worker.h"
+#include "pump.hh"
+#include "worker.hh"
 
 #include <windows.h>
 

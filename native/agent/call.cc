@@ -1,12 +1,12 @@
-#include "call.h"
+#include "call.hh"
 
-#include "core_point.h"   /* tc_core_point_state：帧点 LIVE 与否只有它知道 */
-#include "core_product.h" /* tc_core_product_active：出队时判产品还活着吗 */
-#include "core_runtime.h" /* 主线程 id：同步执行还是投队列由它决定 */
-#include "dispatch.h"     /* TC_OWNER_FACILITY / tc_dispatch_invoke */
+#include "core_point.hh"   /* tc_core_point_state：帧点 LIVE 与否只有它知道 */
+#include "core_product.hh" /* tc_core_product_active：出队时判产品还活着吗 */
+#include "core_runtime.hh" /* 主线程 id：同步执行还是投队列由它决定 */
+#include "dispatch.hh"     /* TC_OWNER_FACILITY / tc_dispatch_invoke */
 #include "facility.h"     /* TC_ERR_*：本文件的返回值就是这一档 */
 #include "points.h"       /* 别名 → 点索引：签名只有点表知道 */
-#include "pump.h"         /* 队列、停摆判据 */
+#include "pump.hh"         /* 队列、停摆判据 */
 
 #include <windows.h>
 
@@ -127,6 +127,11 @@ int tc_call_submit(int owner, const char* alias, const uint64_t* args, unsigned 
     int err = TC_ERR_NONE;
     const unsigned long self_tid = (unsigned long)GetCurrentThreadId();
     const unsigned long main_tid = agent_pump_main_tid();
+    /* 这几个声明提到第一个 `goto out` 之前：C++ 禁止跳过带初始化的声明（C17 允许，所以这段在 C 里
+       编得过）。`out` 只做「放下单飞槽并返回」，不读它们，所以初值取 0 不影响任何判据。 */
+    call_job* job = NULL;
+    unsigned  budget = 0;
+    unsigned  waited = 0;
 
     if (main_tid != 0 && main_tid == self_tid) {
         /* 已经在主线程上：绕队列就得多等一帧，而这一帧期间游戏状态还在变 */
@@ -151,7 +156,7 @@ int tc_call_submit(int owner, const char* alias, const uint64_t* args, unsigned 
         goto out;
     }
 
-    call_job* job = job_new(owner, (unsigned)index, args, nargs);
+    job = job_new(owner, (unsigned)index, args, nargs);
     if (job == NULL) {
         err = TC_ERR_QUEUE_FULL; /* 没有「内存不足」这一档：收不下这次调用，与队列满同等对待 */
         goto out;
@@ -166,8 +171,7 @@ int tc_call_submit(int owner, const char* alias, const uint64_t* args, unsigned 
 
     /* 从这里起 job 归队列。等到了就是这次调用的结果；等不到就放掉自己那份引用，
        迟到的任务照样跑得完、跑完自己释放 —— 那条任务之后仍会执行，所以非 NONE 之后别假定游戏状态 */
-    unsigned budget = timeout_ms != 0 ? timeout_ms : CALL_DEFAULT_TIMEOUT_MS;
-    unsigned waited = 0;
+    budget = timeout_ms != 0 ? timeout_ms : CALL_DEFAULT_TIMEOUT_MS;
     err = TC_ERR_TIMEOUT;
     while (waited < budget) {
         unsigned slice = budget - waited;

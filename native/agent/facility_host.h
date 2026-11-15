@@ -9,6 +9,13 @@
 
 #include "facility.h"   /* tc_facility_anchor / tc_facility_detach */
 
+/* 入口按裸名导出：loader 用 `GetProcAddress(模块, "tc_facility_main")` 找它，不走导入库。设施内部
+   转 C++ 之后这个 TU 是 C++，不给链接名就会被修饰成 `_Z16tc_facility_mainPK9tc_config`，
+   loader 拿到 NULL（实测：`objdump -p` 的导出表里就是那个修饰名）。 */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* 远端调用的参数。loader 在**目标进程**里拼一份：`cfg_path` 是指向同一块远端内存里路径字符串的
    指针，两边的字段布局必须一致，所以这个结构跨进程。`flags` 现在没有定义的位，传 0。 */
 typedef struct {
@@ -29,5 +36,9 @@ typedef enum {
 } tc_start_result;
 
 __declspec(dllexport) int tc_facility_main(const tc_config* cfg);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* TC_FACILITY_HOST_H */

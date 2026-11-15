@@ -11,27 +11,31 @@
  * 启用位，不是点自己的），`products` 列产品表。请求 payload 只有 `call` / `points.*` /
  * `product.*` / `call.poll` / `call.cancel` 解析，其余忽略。
  *
- * 入口两段都在这里（为什么分见 `ipc.h`）：`ipc_thread_start` 没有管道时直接失败，不自己补建。
+ * 入口两段都在这里（为什么分见 `ipc.hh`）：`ipc_thread_start` 没有管道时直接失败，不自己补建。
  *
  * 安全边界（§13）：管道只在本会话、只给当前用户；连上之后再按 PID/session/SID 认一次身份 ——
  * 管道名里带着 pid、可以猜，「谁能连」不能只靠 DACL。
  * 所有字节读写都做短读/短写循环，不能用一次 ReadFile/WriteFile 的返回值当完整帧。
  */
-#include "ipc.h"
+#include "ipc.hh"
 
 #include "agent.h"
-#include "call.h"
-#include "capture.h"
-#include "core_point.h"   /* 点的 owner/state/cap：快照的纯字段来自这里 */
-#include "core_phase.h"   /* 相位与 cfg：status 要报 absent / READY */
-#include "core_product.h" /* 产品表的纯字段：products 与 owner_active 读它 */
-#include "dispatch.h"     /* TC_OWNER_FACILITY / TC_OWNER_NONE；命中数只有它有 */
+#include "call.hh"
+#include "capture.hh"
+#include "core_point.hh"   /* 点的 owner/state/cap：快照的纯字段来自这里 */
+#include "core_phase.hh"   /* 相位与 cfg：status 要报 absent / READY */
+#include "core_product.hh" /* 产品表的纯字段：products 与 owner_active 读它 */
+#include "dispatch.hh"     /* TC_OWNER_FACILITY / TC_OWNER_NONE；命中数只有它有 */
 #include "facility.h"
 #include "facility_wire.h"    /* IPC_VERSION / IPC_OP_* / 帧头偏移：线上契约 */
-#include "lifecycle_internal.h" /* 产品级开关与 verb 分发：只给控制面，产品看不到 */
+#include "lifecycle_internal.hh" /* 产品级开关与 verb 分发：只给控制面，产品看不到 */
+/* 机制头（`hook.h` / `ring.h` / `forward.h`）保持 C：本步不转它们。C++ TU 里它们的声明必须落在
+   `extern "C"` 里，否则链接期按修饰名找 `forward_*` —— 那是 undefined reference，不是类型错。 */
+extern "C" {
 #include "forward.h"
+}
 #include "points.h"
-#include "pump.h"
+#include "pump.hh"
 
 #include <aclapi.h>
 #include <windows.h>
@@ -608,7 +612,7 @@ static void build_status_body(char* out, size_t cap) {
     json_uint(&body, truncated);
     json_raw(&body, "}");
     /* pump 停摆（§6.3 / §9）：ticks 与 stalled 都要报 —— 调用方据它区分「pump 没装」与
-       「pump 装了但不走」，不必自己拿 ticks 算阈值（阈值只在 pump.c 一处定义）。 */
+       「pump 装了但不走」，不必自己拿 ticks 算阈值（阈值只在 pump.cc 一处定义）。 */
     json_raw(&body, ",\"pump\":{\"ticks\":");
     json_uint(&body, agent_pump_ticks());
     json_raw(&body, ",\"stalled\":");
@@ -768,7 +772,7 @@ static int find_json_long(const char* json, const char* key, long long* out) {
 
 /* `"args":[…]` → 整数表，返回元素个数（最多 cap 个）；没这个键 / 不是数组 / 元素不是整数 /
    比 cap 长，都回 -1（形状不符）。**这里不截断也不补齐**：实参个数由调用方和点的签名对，
-   多给的由 call.c 按签名 argc 拒（bad_alias），少了的那几槽也由它按 0 填 —— 在这一层动手
+   多给的由 call.cc 按签名 argc 拒（bad_alias），少了的那几槽也由它按 0 填 —— 在这一层动手
    就是把「参数给错了」变成「那个参数是 0」，而 tc_call_set_int 越界是静默忽略。 */
 static int find_json_args(const char* json, uint64_t* out, unsigned cap) {
     const char* p = find_key(json, "args");
@@ -918,14 +922,14 @@ static int serve_one(HANDLE pipe) {
                          "{\"ok\":false,\"phase\":\"failed\","
                          "\"error\":\"bad_args\"}");
             } else if (strstr((char*)payload, "\"async\":true") != NULL) {
-                /* 异步调用通道随 call.c 重写被移除（现在是单飞同步调用，没有可 poll 的对象），
+                /* 异步调用通道随 call.cc 重写被移除（现在是单飞同步调用，没有可 poll 的对象），
                    需要时再设计。op 码与响应字段都留着，只把结果降级成「不支持」—— 客户端
                    因此分得清「这一版没有异步」与「不认识的 op」。 */
                 snprintf(small, sizeof small,
                          "{\"ok\":false,\"phase\":\"failed\",\"call_id\":%u,"
                          "\"error\":\"unimplemented_async_call\"}", request_id);
             } else {
-                /* 请求里的名字就是点表别名。实参按请求逐槽给：多的由 call.c 按签名 argc 拒，
+                /* 请求里的名字就是点表别名。实参按请求逐槽给：多的由 call.cc 按签名 argc 拒，
                    少的槽它按 0 传。真正的执行在主线程（tc_call_submit 投给 pump），这里只等
                    结果；owner 是设施自己 —— IPC 上来的调用不属于任何产品。 */
                 uint64_t ret = 0;
@@ -969,7 +973,7 @@ static int serve_one(HANDLE pipe) {
                          "{\"ok\":false,\"phase\":\"failed\","
                          "\"error\":\"bad_args\"}");
             } else {
-                /* 异步槽 API（submit/poll/cancel）随 call.c 重写被移除：现在是单飞同步调用，
+                /* 异步槽 API（submit/poll/cancel）随 call.cc 重写被移除：现在是单飞同步调用，
                    没有可 poll 的对象。op 码与响应字段留着，只把结果降级成「不支持」。 */
                 snprintf(small, sizeof small,
                          "{\"ok\":false,\"call_id\":%lld,\"phase\":\"failed\","

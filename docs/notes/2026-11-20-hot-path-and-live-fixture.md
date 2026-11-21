@@ -1,0 +1,9 @@
+# 读端口热路径与实机用例定位
+
+- 历史游戏采样把两个读端口列入前十：`hotspot/workspace/runs/2026-11-07_14-54-02_hook002_t10/report.md` 表 2。该报告的产物 SHA `6f0c421a…`，不是 `rv32im-1119` 的产物；只用于选调查方向，不移用占比。
+- `rv32im-1119` 的 `mode_run` 9621–9639 行从同一选择地址访问两个存储区，读结果分别写输出缓存 `+3178` 与 `+2922`。即使驱动互斥，也不能只按总线使能删掉另一读：`mode_refresh` 5213–5243 行使用缓存，10179–10189 行的晚阶段还可能写同一地址。把被省略的读推迟到暂停时也不等价，可能读到写后的新值。排除此种融合不需要先取全量拓扑；若再研究缓存写入合并，先证实真实游戏的读取边界。
+- 实机用例候选的原始工程在 `%APPDATA%/Turing Complete/schematics/architecture/sandbox/RV32/circuit.data`，校验 SHA-256 `2ca9f4379b93d1e39502ef9e2fbeb4ec6ebe499eff30eaee53eb264d961abf17`。照 `../repos/save_monger/versions/v16.nim` 解码 v16 的 Snappy 负载，用 `struct.pack('<q', id)` 比对生成 `.si` 的永久元件 ID：此文件命中 87 个，包括内存和主内存读端口；同名附近的两个 hub 工程均命中 0 个。这不是 ROM、依赖版本或本次启动实际加载内容的证明，仍须以新编译捕获核对。
+- 参考 `../repos/tc-modloader/docs/verification.md` 的隔离测试流程：复制游戏到测试目录，设置子进程 `USERPROFILE` 和 `APPDATA`；关卡 `sandbox` 对应 `architecture`。其 `tests/enter-board.cpp` 使用游戏自身的菜单动作进入板子，不要求操作者点击。本项目独立副本已从冷启动跑通现有设施，PID `27576` 的可执行路径在 `tmp/route-validation/live/boot/game/`；`status1.txt`、`status2.txt` 的 `pump.ticks` 从 7200 增至 20168，`call_rotl.txt` 返回 `2`，`shutdown.txt` 确认已退出。这里只验证了启动与控制通道，未加载用例。
+- 指定用例加载：在私有 profile 暂存 `schematics/architecture/Default/circuit.data` 及 21 份 v15/v16 档头声明的依赖。一个共享的 `capture` 字符串被多个菜单按钮复用，按 ID 触发会误选。一次性 helper 只在已校验构建的 Sandbox 菜单调用点返回一次点击，并从 `sim.gen_source` 被动保存新源码。
+- 验证：`tmp/route-validation/live/fixture/run.sh` 启动的私有 PID `6492` 依次捕获 2、598、0 元件。`capture/source_02.si` 在动作后生成，592 个非零永久 ID 全匹配 `rv32im-1119`；仅归一化进程地址、冲突线编号和两项门数/延迟评分后，源码字节全等。退出后工作区的私有电路有正常保存更新，玩家原档 SHA-256 仍不变。这轮只验证无人加载与身份核对。
+- 参考编译器闭环：`bash tmp/route-validation/live/fixture/run.sh` 使用现成隔离副本。PID `28264` 冷启动后重新验明源码；只在私有窗原本就在前台时，交给 `simctl` 启停、`freq` 采样。`run.accept1/accept.txt` 四个样本为 8.558–8.583 MHz，中位数 8.566 MHz；拍计数前进，`shutdown.txt` 确认进程退出。启动脚本已改为使用独立输出目录并拒绝重复 tag，不覆盖这份证据。这是参考编译器单轮闭环验证，不是 `simplexc` 性能对照；还未加入第二个用例。

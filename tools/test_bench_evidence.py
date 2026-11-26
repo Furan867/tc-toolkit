@@ -1,0 +1,104 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+
+SOURCE = (b'const #DATA_123 = Ptr 4096\n'
+          b'const #RESET_DATA_123 = Ptr 8192\n'
+          b'var same = Ptr 4096\n'
+          b'var value = U32 42\n')
+RELOCATED = SOURCE.replace(b'4096', b'12288').replace(b'8192', b'16384')
+
+
+class BenchEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.capture = Path(temp.name)
+
+    def record(self, kind, seq, raw, *, pid=54321, entry=2, source=SOURCE):
+        path = self.capture / f'{kind}-{seq:06d}'
+        path.with_suffix('.bin').write_bytes(raw)
+        if kind == 'compile':
+            path.with_suffix('.si').write_bytes(source)
+        path.with_suffix('.json').write_text(
+            json.dumps({'pid': pid, 'seq': seq, 'entry': entry}), encoding='ascii',
+        )
+
+    def test_relocation_is_not_a_circuit_change_but_lost_alias_is(self):
+        from services.bench_evidence import canonical_source
+
+        self.assertEqual(canonical_source(SOURCE), canonical_source(RELOCATED))
+        self.assertNotEqual(canonical_source(SOURCE), canonical_source(
+            RELOCATED.replace(b'var same = Ptr 12288', b'var same = Ptr 13312'),
+        ))
+        self.assertNotEqual(canonical_source(SOURCE), canonical_source(
+            RELOCATED.replace(b'U32 42', b'U32 43'),
+        ))
+
+    def test_pins_current_jit_entry_payload_and_source(self):
+        from services.bench_evidence import match_live_capture
+
+        self.record('compile', 1, b'menu code', source=b'var menu = U1 0\n')
+        self.record('jit', 1, b'menu code')
+        self.record('compile', 2, b'chip code', source=RELOCATED)
+        self.record('jit', 2, b'chip code')
+        proof = match_live_capture(self.capture, pid=54321, expected_source=SOURCE)
+        self.assertEqual(proof.compile_seq, 2)
+        self.assertEqual(proof.jit_seq, 2)
+        self.assertEqual(proof.source, RELOCATED)
+
+    def test_refuses_convenient_older_jit_if_the_latest_is_wrong(self):
+        from services.bench_evidence import match_live_capture
+        from services.bench_sim import BenchError
+
+        self.record('compile', 1, b'chip code')
+        self.record('jit', 1, b'chip code')
+        for raw, pid, entry in [(b'stale code', 54321, 2), (b'chip code', 43210, 2),
+                                (b'chip code', 54321, 3)]:
+            with self.subTest(raw=raw, pid=pid, entry=entry):
+                self.record('jit', 2, raw, pid=pid, entry=entry)
+                with self.assertRaises(BenchError):
+                    match_live_capture(self.capture, pid=54321, expected_source=SOURCE)
+
+    def test_refuses_jit_superseded_by_a_newer_compile(self):
+        from services.bench_evidence import match_live_capture
+        from services.bench_sim import BenchError
+
+        self.record('compile', 1, b'chip code')
+        self.record('jit', 1, b'chip code')
+        self.record('compile', 2, b'other code', source=b'var other = U1 0\n')
+        with self.assertRaisesRegex(BenchError, '更新'):
+            match_live_capture(self.capture, pid=54321, expected_source=SOURCE)
+
+    def test_correct_artifact_for_wrong_board_is_not_accepted(self):
+        from services.bench_evidence import match_live_capture
+        from services.bench_sim import BenchError
+
+        self.record('compile', 1, b'code', source=b'var not_my_board = U1 1\n')
+        self.record('jit', 1, b'code')
+        with self.assertRaisesRegex(BenchError, '电路'):
+            match_live_capture(self.capture, pid=54321, expected_source=SOURCE)
+
+    def test_rom_must_match_reset_and_active_even_if_the_file_is_right(self):
+        from services.bench_evidence import validate_ram
+        from services.bench_sim import BenchError
+
+        memory = {4096: b'ROM', 8192: b'ROM'}
+
+        def read(address, size):
+            return memory[address][:size]
+
+        self.assertEqual(validate_ram(SOURCE, 123, b'ROM', read), 3)
+        memory[4096] = bytes(3)
+        with self.assertRaisesRegex(BenchError, 'DATA_123'):
+            validate_ram(SOURCE, 123, b'ROM', read)
+        with self.assertRaises(BenchError):
+            validate_ram(SOURCE, 123, bytes(3), read)
+        with self.assertRaises(BenchError):
+            validate_ram(SOURCE, 456, b'ROM', read)
+
+
+if __name__ == '__main__':
+    unittest.main()

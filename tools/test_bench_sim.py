@@ -134,6 +134,36 @@ class BenchPlanTest(unittest.TestCase):
         with self.assertRaisesRegex(BenchError, '已存在'):
             prepare(plan)
 
+    def test_program_proof_uses_the_pinned_mapped_image(self):
+        from services.bench_sim import make_plan, prepare
+
+        expected = self.root / 'reference.si'
+        expected.write_bytes(b'expected source')
+        self.case['expected_source'] = {
+            'file': 'reference.si', 'sha256': sha(b'expected source'),
+        }
+        self.case['program'] = {
+            'memory_id': 123, 'pc_offset': 16, 'instruction_offset': 24,
+            'pc_mask': 1023,
+        }
+        self.save()
+        plan = make_plan(self.case_file, self.run_dir)
+        prepare(plan)
+        self.assertEqual(plan.program.image.sha256, sha(b'ROM'))
+        self.assertEqual(plan.program.pc_offset, 16)
+        self.assertEqual((self.run_dir / 'expected.si').read_bytes(), b'expected source')
+
+    def test_program_without_the_mapped_image_is_rejected(self):
+        from services.bench_sim import BenchError, make_plan
+
+        self.case['program'] = {
+            'memory_id': 999, 'pc_offset': 16, 'instruction_offset': 24,
+            'pc_mask': 1023,
+        }
+        self.save()
+        with self.assertRaisesRegex(BenchError, '999.bin'):
+            make_plan(self.case_file, self.run_dir)
+
     def test_prepare_refuses_an_input_replaced_after_planning(self):
         from services.bench_sim import BenchError, make_plan, prepare
 

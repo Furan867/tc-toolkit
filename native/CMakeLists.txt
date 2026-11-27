@@ -102,6 +102,13 @@ target_link_libraries(tc_agent PRIVATE tc_facility)
 add_executable(tc_loader loader/loader.c)
 set_target_properties(tc_loader PROPERTIES OUTPUT_NAME "tc_loader")
 
+# The benchmark launcher stages this target only inside a fresh private game.
+add_library(tc_bench_probe SHARED EXCLUDE_FROM_ALL bench/probe.c)
+set_target_properties(tc_bench_probe PROPERTIES PREFIX "")
+target_include_directories(tc_bench_probe PRIVATE facility/include)
+target_link_libraries(tc_bench_probe PRIVATE native_hook)
+add_executable(tc_bench_payload_test EXCLUDE_FROM_ALL bench/payload_test.c)
+
 # ---------------------------------------------------------------- 测试目标（不装/不发布）
 # 只用于 loader 的端到端冒烟：一个空进程，活 5 秒退出。EXCLUDE_FROM_ALL：
 # 默认构建不产出；测 loader 时显式 `--target tc_test_target`。

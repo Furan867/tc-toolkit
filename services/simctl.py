@@ -373,7 +373,7 @@ def _tap(vk: int) -> None:
     time.sleep(0.06)
 
 
-def _send_game_key(action: str, vk: int, label: str) -> Result:
+def _send_game_key(action: str, vk: int, label: str, *, expected_pid: int | None = None) -> Result:
     """共用的发键流程：找窗口 → 抢前台 → 校验前台 → 发键。
 
     与 recompile 同一条铁律：SendInput 发给**当前前台窗口**，抢不到前台就绝不
@@ -384,6 +384,8 @@ def _send_game_key(action: str, vk: int, label: str) -> Result:
     if not t:
         return Result(False, action, "游戏未运行")
     pid, _base = t
+    if expected_pid is not None and pid != expected_pid:
+        return Result(False, action, f"实际游戏 PID {pid} 不是私有进程 {expected_pid}")
     hwnd, err = _aim(pid)
     if err or hwnd is None:
         return Result(False, action, err or "找不到游戏主窗口")
@@ -402,12 +404,12 @@ def _send_game_key(action: str, vk: int, label: str) -> Result:
     return Result(True, action, f"已发送 {label}（pid={pid}）")
 
 
-def run() -> Result:
-    """运行 / 暂停 —— 注入 F6。
+def run(*, expected_pid: int | None = None) -> Result:
+    """运行 / 暂停 —— 注入 F6；指定 PID 时不向其他实例发键。
 
     注意是**切换**：正在跑的时候调用它会暂停（写内存那版是幂等置位）。
     """
-    return _send_game_key("run", VK_F6, "F6（运行/暂停切换）")
+    return _send_game_key("run", VK_F6, "F6（运行/暂停切换）", expected_pid=expected_pid)
 
 
 def stop() -> Result:

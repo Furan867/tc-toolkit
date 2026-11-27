@@ -56,17 +56,18 @@ class BenchCompareTest(unittest.TestCase):
         with self.assertRaisesRegex(BenchError, pattern or ''):
             self.compare(before, after)
 
-    def test_recomputes_median_and_cycle_window_from_raw_points(self):
+    def test_recomputes_median_and_cycle_rate_over_the_timed_tick_interval(self):
+        self.after['elapsed_seconds'] = 9.0
         result = self.compare()
         self.assertEqual(sorted(result), ['after', 'before', 'delta_pct'])
-        window = (len(KEPT) - 1) * SPACING
+        elapsed = {'before': 8.0, 'after': 9.0}
         for name, kept, cycles, spread in (('before', KEPT, 6000, 50.0),
                                            ('after', AFTER_KEPT, 9000, 40.0)):
             with self.subTest(name=name):
                 self.assertEqual(sorted(result[name]), ['cycle_hz', 'median_hz', 'spread_pct'])
                 self.assertAlmostEqual(result[name]['median_hz'], kept[1])
                 self.assertAlmostEqual(result[name]['spread_pct'], spread)
-                self.assertAlmostEqual(result[name]['cycle_hz'], cycles / window)
+                self.assertAlmostEqual(result[name]['cycle_hz'], cycles / elapsed[name])
         self.assertAlmostEqual(result['delta_pct'], 25.0)
         json.dumps(result)
 

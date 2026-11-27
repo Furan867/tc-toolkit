@@ -28,6 +28,7 @@ _CASE_KEYS = {
     'version', 'game', 'exe_sha256', 'compiler', 'compiler_sha256',
     'board', 'board_sha256', 'assets',
 }
+_OPTIONAL_CASE_KEYS = {'expected_source', 'program'}
 
 
 class BenchError(Exception):
@@ -53,6 +54,22 @@ class InputFile:
 
 
 @dataclass(frozen=True)
+class Program:
+    image: InputFile
+    memory_id: int
+    pc_offset: int
+    instruction_offset: int
+    pc_mask: int
+
+    def describe(self) -> dict:
+        return {
+            'image': self.image.describe(), 'memory_id': self.memory_id,
+            'pc_offset': self.pc_offset, 'instruction_offset': self.instruction_offset,
+            'pc_mask': self.pc_mask,
+        }
+
+
+@dataclass(frozen=True)
 class Plan:
     case: Path
     run_dir: Path
@@ -62,6 +79,8 @@ class Plan:
     board: InputFile
     assets: tuple[InputFile, ...]
     runtime: tuple[InputFile, ...]
+    expected_source: InputFile | None
+    program: Program | None
 
     def describe(self) -> dict:
         return {
@@ -71,11 +90,14 @@ class Plan:
             'exe': self.exe.describe(), 'compiler': self.compiler.describe(),
             'board': self.board.describe(), 'assets': [item.describe() for item in self.assets],
             'runtime': [item.describe() for item in self.runtime], 'settings': dict(SETTINGS),
+            'expected_source': self.expected_source.describe() if self.expected_source else None,
+            'program': self.program.describe() if self.program else None,
         }
 
     @property
     def files(self) -> tuple[InputFile, ...]:
-        return self.exe, self.compiler, self.board, *self.assets, *self.runtime
+        core = self.exe, self.compiler, self.board, *self.assets, *self.runtime
+        return core if self.expected_source is None else (*core, self.expected_source)
 
 
 def _sha256(path: Path) -> str:
@@ -134,14 +156,39 @@ def _fresh(run_dir: Path) -> None:
         raise BenchError(f'运行目录已存在，拒绝覆盖：{run_dir}')
 
 
+def _asset_input(base: Path, entry: object, key: str, target: Path) -> InputFile:
+    if not isinstance(entry, dict) or set(entry) != {'file', 'sha256'}:
+        raise BenchError(f'{key} 必须含且只含 file、sha256')
+    source = _resolve_input(base, entry['file'], f'{key}.file')
+    return _pinned(source, entry['sha256'], target)
+
+
+def _program(entry: object, assets: list[InputFile]) -> Program:
+    fields = ('memory_id', 'pc_offset', 'instruction_offset', 'pc_mask')
+    if (not isinstance(entry, dict) or set(entry) != set(fields)
+            or any(type(entry[key]) is not int for key in fields)):
+        raise BenchError(f'program 必须指定整数：{", ".join(fields)}')
+    memory_id, pc, instruction, mask = (entry[key] for key in fields)
+    if not (0 < memory_id < 1 << 63 and 0 <= pc <= (1 << 32) - 4
+            and 0 <= instruction <= (1 << 32) - 4 and pc != instruction
+            and 0 < mask < 1 << 32 and (mask & (mask + 1)) == 0):
+        raise BenchError('program 的永久内存 ID、观察偏移或 PC 掩码无效')
+    target = PROFILE / BOARD_TARGET.parent / 'sandbox' / f'{memory_id}.bin'
+    for item in assets:
+        if item.target == target:
+            return Program(item, memory_id, pc, instruction, mask)
+    raise BenchError(f'program 没有对应的已固定镜像：{target}')
+
+
 def _make_plan(case_file: Path, run_dir: Path) -> Plan:
     _fresh(run_dir)
     run_dir = run_dir.resolve()
     case_file = case_file.resolve(strict=True)
     case = json.loads(case_file.read_text(encoding='utf-8'), object_pairs_hook=_unique_keys)
-    if (not isinstance(case, dict) or set(case) != _CASE_KEYS or
-            type(case['version']) is not int or case['version'] != 1):
-        raise BenchError(f'只接受版本 1 的用例字段：{", ".join(sorted(_CASE_KEYS))}')
+    if (not isinstance(case, dict) or not _CASE_KEYS <= set(case)
+            or not set(case) <= _CASE_KEYS | _OPTIONAL_CASE_KEYS
+            or type(case['version']) is not int or case['version'] != 1):
+        raise BenchError(f'版本 1 用例必填字段：{", ".join(sorted(_CASE_KEYS))}')
     base = case_file.parent
     game = _resolve_input(base, case['game'], 'game')
     for directory in GAME_DIRECTORIES:
@@ -162,16 +209,19 @@ def _make_plan(case_file: Path, run_dir: Path) -> Plan:
         parts = tuple(piece.casefold() for piece in target.parts)
         if any(parts[:len(other)] == other or other[:len(parts)] == parts for other in targets):
             raise BenchError(f'资产目的路径重名或相互包含：{name}')
-        if not isinstance(entry, dict) or set(entry) != {'file', 'sha256'}:
-            raise BenchError(f'assets[{name!r}] 必须含且只含 file、sha256')
-        source = _resolve_input(base, entry['file'], f'assets[{name!r}].file')
-        assets.append(_pinned(source, entry['sha256'], PROFILE / target))
+        assets.append(_asset_input(base, entry, f'assets[{name!r}]', PROFILE / target))
         targets.add(parts)
+    program = _program(case['program'], assets) if 'program' in case else None
+    expected = (
+        _asset_input(base, case['expected_source'], 'expected_source', Path('expected.si'))
+        if 'expected_source' in case else None
+    )
     runtime = []
     for name in GAME_LIBRARIES:
         source = (game / name).resolve(strict=True)
         runtime.append(InputFile(source, _sha256(source), Path('game') / name))
-    plan = Plan(case_file, run_dir, game, exe, compiler, board, tuple(assets), tuple(runtime))
+    plan = Plan(case_file, run_dir, game, exe, compiler, board, tuple(assets),
+                tuple(runtime), expected, program)
     for source in (game, case_file, *(item.source for item in plan.files)):
         if source.is_relative_to(run_dir) or run_dir.is_relative_to(source):
             raise BenchError(f'运行目录与输入重叠：{run_dir} / {source}')

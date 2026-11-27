@@ -86,9 +86,6 @@ def _warmup(path: Path, run: dict, points: list[tuple[float, float]]) -> int:
 
 def _summary(path: Path, run: dict, points: list[tuple[float, float]], warmup: int) -> dict:
     kept = points[warmup:]
-    window = kept[-1][0] - kept[0][0]
-    if window <= 0:
-        raise BenchError(f'{path} 的采样窗长度必须为正：{window}')
     cycles = (_count(run['cycle_after'], f'{path} 的 cycle_after') -
               _count(run['cycle_before'], f'{path} 的 cycle_before'))
     if cycles <= 0:
@@ -100,7 +97,7 @@ def _summary(path: Path, run: dict, points: list[tuple[float, float]], warmup: i
     median = statistics.median(values)
     return {
         'median_hz': median,
-        'cycle_hz': cycles / window,
+        'cycle_hz': cycles / elapsed,
         'spread_pct': (max(values) - min(values)) / median * 100,
     }
 
@@ -109,7 +106,7 @@ def compare_runs(before: Path, after: Path) -> dict:
     """按各自原始点复算两轮；compiler 与产物摘要不参与比对。
 
     `delta_pct` 用中位数口径（与 `tools/freq` 的 `relative_pct` 一致）；`cycle_hz`
-    是同一采样窗内的拍数÷时间，供交叉读数。
+    是拍计数差除以读取这两个拍计数时的 elapsed_seconds，供交叉读数。
     """
     before, after = Path(before), Path(after)
     first = _load(before)

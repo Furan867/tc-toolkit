@@ -191,10 +191,15 @@ class BenchStageTest(unittest.TestCase):
         self.assertEqual(self.phase().phase, 'no_frame')
 
     def test_menu_hit_but_the_delay_has_not_elapsed(self):
-        self.stage(button_calls=2, sandbox_calls=1, first_menu_ms=1000)
+        self.stage(button_calls=2, sandbox_calls=1, first_menu_ms=1000, sandbox_last_ms=4999)
         stage = self.phase()
         self.assertEqual(stage.phase, 'menu_pending')
         self.assertIn('延迟', stage.summary)
+
+    def test_the_delay_boundary_matches_the_native_rule(self):
+        """4000 ms 是探针 bench_menu_delay_elapsed 的门槛；两边的边界必须一致。"""
+        self.stage(button_calls=2, sandbox_calls=1, first_menu_ms=1000, sandbox_last_ms=5000)
+        self.assertEqual(self.phase().phase, 'menu_idle')
 
     def test_entered_but_no_expected_compile_yet(self):
         self.stage(button_calls=2, sandbox_calls=1, attempted_ms=5100, entered=1)
@@ -227,6 +232,27 @@ class BenchStageTest(unittest.TestCase):
         self.stage(button_calls='13')
         with self.assertRaises(BenchError):
             self.phase()
+
+    def test_negative_timestamps_stay_rejected(self):
+        """放宽验证会让真正的截断 bug 隐身，所以负数仍必须是错误。"""
+        from services.bench_sim import BenchError
+
+        for field in ('first_menu_ms', 'sandbox_last_ms', 'attempted_ms'):
+            with self.subTest(field=field):
+                self.stage(button_calls=1, **{field: -2134967296})
+                with self.assertRaises(BenchError):
+                    self.phase()
+
+    def test_25_day_uptime_is_a_valid_receipt(self):
+        """探针现在是 64 位毫秒；25 天的读取值必须被当成正常收据。"""
+        twenty_five_days = 2_160_000_000
+        self.stage(button_calls=9, sandbox_calls=2, first_menu_ms=twenty_five_days,
+                   sandbox_last_ms=twenty_five_days + 4000,
+                   attempted_ms=twenty_five_days + 4000, entered=1)
+        (self.capture / 'entered.txt').write_bytes(b'sandbox\n')
+        stage = self.phase()
+        self.assertEqual(stage.phase, 'entered_no_compile')
+        self.assertEqual(stage.signals['attempted_ms'], twenty_five_days + 4000)
 
 
 if __name__ == '__main__':

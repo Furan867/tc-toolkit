@@ -45,7 +45,8 @@ static compile_fn original_compile;
 static uintptr_t image_base;
 static volatile LONG64 first_menu_ms;
 static volatile LONG64 sandbox_last_ms;
-static volatile LONG attempted_ms;
+/* 毫秒启动钟必须 64 位：接近 24.8 天时截断成 LONG 会变负，收据被下游判无效。 */
+static volatile LONG64 attempted_ms;
 static volatile LONG entered;
 static volatile LONG sandbox_calls;
 static volatile LONG compile_seq;
@@ -91,10 +92,10 @@ static void publish_stage(void) {
     const int len = snprintf(
         json, sizeof json,
         "{\"pid\":%lu,\"button_calls\":%ld,\"sandbox_calls\":%ld,"
-        "\"first_menu_ms\":%lld,\"sandbox_last_ms\":%lld,\"attempted_ms\":%ld,"
+        "\"first_menu_ms\":%lld,\"sandbox_last_ms\":%lld,\"attempted_ms\":%lld,"
         "\"enter_failures\":%ld,\"entered\":%ld,\"compile_seq\":%ld,\"jit_seq\":%ld}\n",
         (unsigned long)GetCurrentProcessId(), (long)button_calls, (long)sandbox_calls,
-        (long long)first_menu_ms, (long long)sandbox_last_ms, (long)attempted_ms,
+        (long long)first_menu_ms, (long long)sandbox_last_ms, (long long)attempted_ms,
         (long)enter_failures, (long)entered, (long)compile_seq, (long)jit_seq);
     if (len > 0 && (size_t)len < sizeof json) (void)publish(L"stage.json", json, (DWORD)len);
 }
@@ -127,6 +128,8 @@ static bool evidence(const wchar_t* kind, unsigned seq, int64_t entry, bench_byt
            publish(name, json, (DWORD)len);
 }
 
+/* 先记录正在执行的一次，再判断延迟：两者都必须在同一毫秒值上，所以只取一次 now。
+   全程 64 位（含 Interlocked 变体）：截成 LONG 在开机 24.8 天后变负、在 4.29e9 ms 时回绕。 */
 static bool on_button(const char* label, vec2 size, int flags) {
     const uintptr_t caller = (uintptr_t)__builtin_return_address(0);
     const bool clicked = original_button(label, size, flags);
@@ -136,15 +139,15 @@ static bool on_button(const char* label, vec2 size, int flags) {
         stage_tick();
         return clicked;
     }
-    const LONG now = (LONG)GetTickCount64();
+    const LONG64 now = (LONG64)GetTickCount64();
     InterlockedIncrement(&sandbox_calls);
     InterlockedExchange64(&sandbox_last_ms, now);
     const LONG64 first = InterlockedCompareExchange64(&first_menu_ms, now, 0);
-    if (first == 0 || now - first < 4000) {
+    if (!bench_menu_delay_elapsed(first, now)) {
         publish_stage();
         return clicked;
     }
-    if (InterlockedCompareExchange(&attempted_ms, now, 0) != 0) {
+    if (InterlockedCompareExchange64(&attempted_ms, now, 0) != 0) {
         publish_stage();
         return clicked;
     }

@@ -20,4 +20,12 @@ static inline bool bench_payload(const unsigned char* ptr, int64_t len,
     return true;
 }
 
+/* 菜单延迟。GetTickCount64 开机 292 百万年才回绕，但 32 位截断在 24.8 天后就会翻转，
+   所以接口与差值都固定成 64 位：截成 LONG 后 25 天的收据会变成负数而被下游拒掉。 */
+#define BENCH_MENU_DELAY_MS 4000
+
+static inline bool bench_menu_delay_elapsed(int64_t first_ms, int64_t now_ms) {
+    return first_ms != 0 && now_ms - first_ms >= BENCH_MENU_DELAY_MS;
+}
+
 #endif

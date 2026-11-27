@@ -65,21 +65,43 @@ def _wait_capture(evidence: Path, pid: int, expected_source: bytes, *,
 
 def _write_diagnosis(plan: Plan, evidence: Path, pid: int | None,
                      mismatch: CaptureMismatch | None = None) -> None:
-    """把「等到超时」拆成具体阶段；没有配对证据时不冒充身份结论。"""
+    """把「等到超时」拆成具体阶段；没有配对证据时不冒充身份结论。
+
+    这里永远不会抛：它在拒绝路径上被调用，一次写盘失败或一份读不出的收据
+    不该把已经成立的「.si 身份不符」主角换成环境错误。
+    """
     if mismatch is not None:
-        stage = session_stage(evidence, mismatch.capture.pid)
         record = {'version': 1, 'pid': mismatch.capture.pid, 'phase': 'identity_mismatch',
                   'summary': '已拿到同一私有 PID 的配对源码与产物，但其 .si 身份不是预期电路',
-                  'signals': stage.signals, 'paired': mismatch.describe()}
+                  'paired': mismatch.describe()}
+        stage_pid = mismatch.capture.pid
     elif pid is None:
         record = {'version': 1, 'pid': None, 'phase': 'no_process',
                   'summary': '私有进程没有起来，探针无法留下阶段信号'}
+        stage_pid = None
     else:
-        stage = session_stage(evidence, pid)
-        record = {'version': 1, 'pid': pid, 'phase': stage.phase,
-                  'summary': stage.summary, 'signals': stage.signals}
-    path = plan.run_dir / 'diagnosis.json'
-    path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        record = {'version': 1, 'pid': pid, 'phase': 'unknown', 'summary': ''}
+        stage_pid = pid
+    if stage_pid is not None:
+        try:
+            stage = session_stage(evidence, stage_pid)
+        except (BenchError, OSError) as problem:
+            # 信号读不出时保留主结论，只把失败原因附在旁边。
+            record['signals_error'] = str(problem)
+            if record['phase'] == 'unknown':
+                record['phase'] = 'signals_unreadable'
+                record['summary'] = f'阶段信号读不出：{problem}'
+        else:
+            record['signals'] = stage.signals
+            if record['phase'] == 'unknown':
+                record['phase'] = stage.phase
+                record['summary'] = stage.summary
+    try:
+        path = plan.run_dir / 'diagnosis.json'
+        path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    except OSError:
+        # result.json 里的拒绝原因已经是判据本身；诊断只是附带证据。
+        pass
 
 
 def _program_observer(plan: Plan, source: bytes, read):

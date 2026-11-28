@@ -95,9 +95,10 @@ class GraphATest(unittest.TestCase):
         self.assertEqual((node['input_pins'], node['output_pins']), (1, 1))
 
     def test_node_90_ports(self):
+        # 位宽取端口项 +0x38，与 .si:4148 的 `<U32>` 一致（原先误取 +0x10，报成 4）。
         ports = {(p['direction'], p['pin']): p for p in self.graph['ports'] if p['node'] == 90}
         self.assertEqual(ports[('in', 0)]['net'], 1753)
-        self.assertEqual(ports[('in', 0)]['bits'], 4)
+        self.assertEqual(ports[('in', 0)]['bits'], 32)
         self.assertEqual(ports[('out', 0)]['net'], 1823)
         self.assertEqual(ports[('out', 0)]['bits'], 1)
 
@@ -162,11 +163,68 @@ class GraphATest(unittest.TestCase):
         self.assertEqual(entry['comment_text'],
                          '    // 90 com_static_indexer 1 4053713532245795918 ')
 
-    def test_components_without_comments_are_unknown(self):
-        node = self.node(1)
-        self.assertIsNone(node['kind_name'])
-        self.assertFalse(any(entry['node'] == 1
-                             for entry in self.graph['source_lines']['components']))
+    def test_every_component_has_both_source_segments(self):
+        # 元件注释的尾随部分有四种形态（空 / LATE / UI 标签 / 中文名），早先只认第一种，
+        # 于是 25 个元件在两段里都"没有注释"，它们的 body 又被并进前一个元件 ——
+        # 表现为 `--line 9635` 把元件 3 的段报成元件 55。现在 692 个元件两段都得有。
+        segmented = {(entry['node'], entry['mode'])
+                     for entry in self.graph['source_lines']['components']}
+        expected = {(node['index'], mode) for node in self.graph['nodes'] for mode in ('refresh', 'run')}
+        self.assertEqual(segmented, expected)
+
+    def test_component_3_has_a_segment_at_run_9631(self):
+        entry = self.component(3, 'run')
+        self.assertEqual(entry['comment_line'], 9631)
+        self.assertEqual(entry['comment_text'].strip(),
+                         '// 3 com_load_port 32 1180636021725001077 load')
+        self.assertIn(9635, [record['line'] for record in entry['reads']])
+        self.assertIn(9635, [record['line'] for record in entry['writes']])
+
+    def test_compound_assignment_reads_and_writes(self):
+        # `vid2154 |= ...` 要先取旧值：这一行对 2154 既读又写。
+        entry = self.component(3, 'run')
+        reads = [r['nets'] for r in entry['reads'] if r['line'] == 9635]
+        writes = [r['nets'] for r in entry['writes'] if r['line'] == 9635]
+        self.assertEqual(reads, [[2154]])
+        self.assertEqual(writes, [[2154]])
+
+    def test_bits_come_from_stable_field_on_read_nets(self):
+        # 有读者的网：+0x38 与 .si 里该网实际的载入/存储宽度 0 处不符（588 个可比网）。
+        self.assertEqual(self.net(1753)['bits'], 32)
+        self.assertEqual(self.net(2154)['bits'], 32)
+        self.assertEqual(self.net(1823)['bits'], 1)
+        self.assertEqual(self.net(2184)['bits'], 8)
+
+    def test_bits_match_si_on_every_net_with_readers(self):
+        """位宽必须与 `.si` 实际载入/存储宽度一致：所有有读者的网 0 处不符。
+
+        这条是 M2 验收退回的直接原因（原先误取 `+0x10`，把 32 位网报成 4 位）。
+        只比有读者的网：无读者网里 `+0x38` 有 17 处比 `.si` 宽 1 位，那是另一个未证语义。
+        """
+        import re as _re
+        source = (ARCHIVE_A / 'request.si').read_bytes()
+        lines = [line.rstrip(b'\r').decode('utf-8') for line in source.split(b'\n')]
+        window = self.graph['source_lines']['modes']['refresh']
+        usage = {}
+        for line_no in range(1, window['end_line'] + 1):
+            text = lines[line_no - 1]
+            for match in _re.finditer(r'<(U\d+)>, #SIMULATION_STATE \+ (\d+)', text):
+                usage.setdefault(int(match[2]), set()).add(int(match[1][1:]))
+            for match in _re.finditer(r'store\(#SIMULATION_STATE \+ (\d+), (U\d+|Bool) ', text):
+                usage.setdefault(int(match[1]), set()).add(
+                    1 if match[2] == 'Bool' else int(match[2][1:]))
+        compared = mismatched = 0
+        for net in self.graph['nets']:
+            if not net['readers']:
+                continue
+            widths = usage.get(net['id'])
+            if not widths or len(widths) != 1:
+                continue
+            compared += 1
+            if net['bits'] != next(iter(widths)):
+                mismatched += 1
+        self.assertGreater(compared, 500)
+        self.assertEqual(mismatched, 0)
 
     def test_describe_node_line_net(self):
         self.assertIn('元件 90', describe_node(self.graph, 90))

@@ -23,11 +23,20 @@ HEADER_SIZE = si_archive.HEADER.size
 STRIDE = si_archive.STRIDE
 MODES = ('refresh', 'run')
 MAX_INLINE = 12
-# `.si` 里元件注释：下标、kind 名、位宽、永久 ID。行尾可能带 LATE 标记和空格。
-COMPONENT = re.compile(r'^\s*// (\d+) (com_[a-z0-9_]+) (-?\d+) (-?\d+)(?: LATE)?\s*$')
+# `.si` 里元件注释：下标、kind 名、声明位宽、永久 ID。
+#
+# 尾随部分有四种形态，都必须在场：空、`LATE`（延迟元件）、UI 标签（`load`、`[csr]load`、
+# 中文名）、以及它们与空白的组合。早先只认「permid 后仅剩空白」，于是 25 个元件
+# （下标 1,2,3,4,5,8,9,10,24,…）在两段里都没有注释行，它们的 body 又被并进前一个元件，
+# 使 `--line` 把元件 3 的段报成元件 55。现在允许 permid 之后任意尾随，标签本身不进任何判据。
+COMPONENT = re.compile(r'^\s*// (\d+) (com_[a-z0-9_]+) (-?\d+) (?:LATE )?(-?\d+)(?:[ \t].*)?$')
 SLOT = re.compile(r'#SIMULATION_STATE \+ (\d+)')
 WIRE_VAR = re.compile(r'\bvid(\d+)\b')
-WIRE_DEF = re.compile(r'^\s*var vid(\d+) =')
+# run 段对同一个网变量有两种写：`var vidN = ...` 与 `vidN |= ...`。
+# 只认前者会漏掉 67 处写，`--line` 就会把「既读又写」的行报成只读。
+# (`var )?vidN <op>=` 里 `<op>` 若是复合赋值（|= &= += …），该行同时**读** N：
+# 复合赋值必须先取旧值。9635 的 `vid2154 |= U32 (U32 (value_3))` 就是这样一行。
+WIRE_WRITE = re.compile(r'^\s*(?:var )?vid(\d+)\s*(=|\|=|&=|\+=|-=|\^=|<<=|>>=)')
 MODE_DEF = re.compile(r'^def mode_(\w+)\(')
 
 
@@ -63,6 +72,15 @@ def _records(snapshot: dict) -> list[dict]:
 def _port_blocks(snapshot: dict) -> dict[tuple[int, int], list[dict]]:
     """(元件下标, side) → 端口项。side=0 是输入（读者），side=1 是输出（驱动）。
 
+    两个字段的取法都来自交叉验证，不是猜：
+
+    - **位宽 = `+0x38`**。用 `.si` 里各网实际的载入/存储宽度（`load(<U32>, #SIMULATION_STATE + N)`、
+      `store(+N, U1 (...))`）比对所有**有读者**的网：0 处不符（588 个可比的网里）。带读者的网上
+      `+0x38` 还与同网所有端口项恒等。**不要在无读者网上拿它当定论**：68 个无读者网里有 63 个
+      能比对，17 个 `+0x38` 比 `.si` 宽 1 位（`.si` 都写 U1、`+0x38` 记 2，全是按位切分的单输出）。
+      M2 只读拓扑，这些网没有下游读者，位宽不参与任何判断，照原样输出即可。
+    - `+0x10` 不是位宽（拿它比 `.si` 有 325 处不符）。
+
     端口项自带的 `+0x40` 只作原始读数保留：它不与实际驱动数一致（网 2154 记 5、
     网 1144 记 1 却有 2 个驱动），语义未证，不参与任何判据。
     """
@@ -80,7 +98,7 @@ def _port_blocks(snapshot: dict) -> dict[tuple[int, int], list[dict]]:
                     'direction': 'in' if side == 0 else 'out',
                     'pin': pin,
                     'net': struct.unpack_from('<Q', item, 8)[0],
-                    'bits': struct.unpack_from('<Q', item, 0x10)[0],
+                    'bits': struct.unpack_from('<Q', item, 0x38)[0],
                     'driver_count': struct.unpack_from('<H', item, 0x40)[0],
                     'state': state,
                 })
@@ -137,9 +155,10 @@ def _line_roles(line: str) -> tuple[list[int], list[int]]:
 
     - `refresh` 体用状态槽 `#SIMULATION_STATE + N`。`store(...)` 的第一处槽是被写目标，
       同行其余槽是被读源（`store(+1823, U1 (load(+1753)))` 写 1823、读 1753）。
-    - `run` 体既有状态槽行（跨拍状态），也有网变量 `vid<N>`。`var vid<N> =` 的 N 是被写，
+    - `run` 体既有状态槽行（跨拍状态），也有网变量 `vid<N>`。赋值目标 `vid<N>` 是被写，
       同行其他 `vid<M>` 是被读 —— 9030 行 `var vid1823 = ... vid1753 ...` 同时写 1823、读 1753。
-      不分开就会把 run 段整体记成写、读为空，`--line` 与 HTML 都会缺一半。
+      复合赋值（`vidN |= ...`）还要读旧值，所以那一行的目标网同时出现在读与写里。
+      不这样分就会把 run 段整体记成写、读为空，`--line` 与 HTML 都会缺一半。
     """
     writes: list[int] = []
     reads: list[int] = []
@@ -153,11 +172,15 @@ def _line_roles(line: str) -> tuple[list[int], list[int]]:
         else:
             reads.extend(n for n in nets if n not in reads)
         return writes, reads
-    definition = WIRE_DEF.match(line)
+    target = WIRE_WRITE.match(line)
+    target_net = int(target[1]) if target else None
+    compound = bool(target) and target[2] != '='
     for net in (int(n) for n in WIRE_VAR.findall(line)):
-        if definition is not None and net == int(definition[1]):
-            if net not in writes:
-                writes.append(net)
+        if net == target_net:
+            writes.append(net)
+            # 复合赋值要读旧值，所以这一行对同一个网既读又写。
+            if compound and net not in reads:
+                reads.append(net)
         elif net not in reads:
             reads.append(net)
     return writes, reads

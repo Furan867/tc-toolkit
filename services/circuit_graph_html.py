@@ -109,6 +109,13 @@ function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&l
 function kindName(n) { return n.kind_name || ('kind ' + n.kind); }
 function kidsOf(i) { return G.nodes.filter(n => n.parent === i); }
 function portsOf(i, dir) { return (ports.get(i) || []).filter(p => p.direction === dir); }
+const MAX_INLINE = 12;
+function linkList(items, self) {
+  // 网 1 在 RV32IM 档里有 66 驱动 / 127 读者，全列会把右边挤爆；超出就折起来只给数字。
+  const shown = items.slice(0, MAX_INLINE).map(self);
+  if (items.length > MAX_INLINE) shown.push('…共 ' + items.length + ' 个');
+  return shown.join(', ');
+}
 function netMates(net, self) {
   const w = byNet.get(net);
   if (!w) return { unknown: true };
@@ -119,8 +126,8 @@ function matesHtml(net, self) {
   const m = netMates(net, self);
   if (m.unknown) return '<span class="unknown">未知（该网缺少证据）</span>';
   const parts = [];
-  if (m.drivers.length) parts.push('驱动 ' + m.drivers.map(d => nodeLink(d[0])).join(', '));
-  if (m.readers.length) parts.push('读者 ' + m.readers.map(r => nodeLink(r[0])).join(', '));
+  if (m.drivers.length) parts.push('驱动 ' + linkList(m.drivers, d => nodeLink(d[0])));
+  if (m.readers.length) parts.push('读者 ' + linkList(m.readers, r => nodeLink(r[0])));
   if (!parts.length) parts.push('<span class="unknown">无其他端口连接到该网</span>');
   return parts.join('；');
 }
@@ -183,9 +190,9 @@ function netView(id) {
   let s = '<h3>网 ' + id + ' <span class="dim">' + (w.bits || '?') + ' 位</span></h3>';
   if (!G.evidence.ports) return s + '<p class="unknown">未知：该归档没有端口正文</p>';
   s += '<table><tr><th>驱动 (' + w.drivers.length + ')</th><td>' +
-       (w.drivers.length ? w.drivers.map(d => nodeLink(d[0]) + ' <span class="dim">pin ' + d[1] + '</span>').join(', ') : '<span class="unknown">无</span>') +
+       (w.drivers.length ? linkList(w.drivers, d => nodeLink(d[0]) + ' <span class="dim">pin ' + d[1] + '</span>') : '<span class="unknown">无</span>') +
        '</td></tr><tr><th>读者 (' + w.readers.length + ')</th><td>' +
-       w.readers.map(r => nodeLink(r[0]) + ' <span class="dim">pin ' + r[1] + '</span>').join(', ') +
+       linkList(w.readers, r => nodeLink(r[0]) + ' <span class="dim">pin ' + r[1] + '</span>') +
        '</td></tr></table>';
   if (w.drivers.length > 1) s += '<p class="warn">多驱动：互斥性未证，不能据此声称任一驱动可省。</p>';
   const dc = new Set((G.ports || []).filter(p => p.net === id).map(p => p.driver_count));
@@ -264,8 +271,7 @@ function left(state) {
 }
 function draw() {
   document.getElementById('crumbs').innerHTML = crumbs(state);
-  document.getElementById('left').innerHTML =
-    state.kind === 'node' ? nodeView(state.value) : (state.node !== null ? nodeView(state.node) : home());
+  document.getElementById('left').innerHTML = left(state);
   document.getElementById('right').innerHTML =
     state.kind === 'node' ? (state.node !== null && state.node !== state.value
       ? '<p class="dim">上一个：元件 ' + nodeLink(state.node) + '</p>' + nodeView(state.node) : '<p class="dim">点左边的端口、网或行号继续。</p>')

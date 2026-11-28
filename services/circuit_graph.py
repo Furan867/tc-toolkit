@@ -200,7 +200,8 @@ def _source_components(lines, modes, kinds, ports_by_node) -> list[dict]:
                             bound += 1
                             entry['port_lines'].append({'line': line_no, 'net': net,
                                                         'direction': direction, 'pins': pins})
-                    if bound != len(nets):
+                    # 没有端口证据时不能记 unbound —— 那是「未知」，不是「源码里出现但没连上」。
+                    if ports and bound != len(nets):
                         entry['unbound'].append({'line': line_no, 'op': role, 'nets': nets,
                                                  'text': text})
             out.append(entry)
@@ -451,12 +452,14 @@ def _node_ports(graph: dict, index: int, direction: str) -> list[dict]:
 
 
 def _mates(graph: dict, net_id: int, skip: tuple | None) -> tuple[list, list]:
+    """该网的驱动与读者；`skip=(node, direction, pin)` 用于去掉「自己的这一个端口」。"""
     net = next((item for item in graph['nets'] if item['id'] == net_id), None)
     if net is None:
         return [], []
-    drivers = [pair for pair in net['drivers'] if not skip or (skip[0], skip[1]) != tuple(pair)]
-    readers = [pair for pair in net['readers'] if not skip or (skip[0], skip[1]) != tuple(pair)]
-    return drivers, readers
+    def keep(pair, direction):
+        return not (skip and skip[0] == pair[0] and skip[1] == direction and skip[2] == pair[1])
+    return ([pair for pair in net['drivers'] if keep(pair, 'out')],
+            [pair for pair in net['readers'] if keep(pair, 'in')])
 
 
 def describe_node(graph: dict, index: int) -> str:

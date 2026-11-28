@@ -343,6 +343,23 @@ def require_ports(root: Path, index: dict) -> dict:
             'records': size}
 
 
+def has_port_body(root: Path, index: dict) -> bool:
+    """快照里到底有没有端口区。决定「缺 = 未知」还是「缺 = 证据不完整」。
+
+    这两件事完全不同：小反馈板的 generate_enter 只有元件记录、没有端口区，那是**没有采到**
+    （未知）；RV32IM 有端口区却缺一块，那是**证据不完整**（必须拒绝）。判据只看字节布局，
+    不看错误措辞 —— 按消息文本分流会在改一处措辞时静默放宽。
+    """
+    seq = index['events'].get('generate_enter')
+    if seq is None:
+        raise Rejected('缺 generate_enter 阶段')
+    blob = (root / f'e-{seq}.bin').read_bytes()[HEADER.size:]
+    if len(blob) < 96:
+        raise Rejected('generate_enter 快照结构不完整')
+    size = struct.unpack_from('<Q', blob, 80)[0]
+    return len(blob) > 96 + size * STRIDE
+
+
 def check(root: Path, board: str = 'feedback', require_topology: bool = False):
     if board not in BOARDS:
         raise Rejected(f'unknown board: {board}（可选 {sorted(BOARDS)}）')

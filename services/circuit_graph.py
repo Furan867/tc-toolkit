@@ -251,16 +251,15 @@ def _nets_and_edges(ports: list[dict]) -> tuple[list[dict], list[dict]]:
 def parse_archive(root: Path, board: str = 'feedback') -> dict:
     """校验归档并构图。拒绝条件见契约 §5；这里不写任何文件。"""
     root = Path(root)
-    include_ports = True
+    # 先按无端口区做一次常规校验，再按字节布局判断是否该要求端口完备性：
+    # 「没有端口区」= 未知（小反馈板就没采），「有端口区但缺块」= 证据不完整（拒绝）。
     try:
-        index = si_archive.check(root, board, require_topology=True)
-    except si_archive.Rejected as error:
-        # 端口正文缺失是可判定的「未知」（小反馈板就没有），不是来源错误；
-        # 其他拒绝（摘要不符、缺阶段、端口块缺/重/错）一律上抛。
-        if '缺端口正文' not in str(error):
-            raise GraphRejected(str(error)) from error
-        include_ports = False
         index = si_archive.check(root, board, require_topology=False)
+        include_ports = si_archive.has_port_body(root, index)
+        if include_ports:
+            index = si_archive.check(root, board, require_topology=True)
+    except si_archive.Rejected as error:
+        raise GraphRejected(str(error)) from error
 
     source = (root / 'request.si').read_bytes()
     lines = _source_lines(source)

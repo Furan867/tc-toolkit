@@ -62,18 +62,30 @@ M2 的字段表。**版本号 1**；未知版本、引用缺失、来源不可�
             "run":     {"start_line": 6397, "end_line": 10515}},
   "components": [
     {"node": 90, "mode": "refresh", "comment_line": 4147, "body_start": 4148, "body_end": 4150,
-     "reads":  [{"line": 4148, "nets": [1753]}],
-     "writes": [{"line": 4149, "nets": [1823]}, {"line": 4150, "nets": [1824]}],
+     "comment_text": "    // 90 com_static_indexer 1 4053713532245795918 ",
+     "reads":  [{"line": 4148, "nets": [1753], "text": "    let value_id1823 = ..."}],
+     "writes": [{"line": 4149, "nets": [1823], "text": "    store(...)"},
+                {"line": 4150, "nets": [1824], "text": "    store(...)"}],
      "port_lines": [{"line": 4148, "net": 1753, "direction": "in",  "pins": [0]},
                     {"line": 4149, "net": 1823, "direction": "out", "pins": [0]}],
-     "unbound": [{"line": 4150, "op": "store", "nets": [1824]}]}
+     "unbound": [{"line": 4150, "op": "store", "nets": [1824], "text": "    store(...)"}]}
   ]
 }
 ```
 
+`text` 是原始 `.si` 该行原文（去掉行尾，保留缩进），**必须**带上：HTML 与 `inspect` 在只拿到
+`graph.json` 时没有 `.si` 也要能显示片段。只嵌被引用的那几行，不嵌整份源码。
+
 - 元件归属由 `.si` 注释 `// <idx> <kind> <bits> <permid>` 决定：`body_start = comment_line + 1`，
   `body_end` = 下一个元件注释的前一行（尾随空行不算），且不越出所属 `mode_*` 函数体。
-- `reads` 只认含 `load(` 的行，`writes` 只认含 `store(` 的行；网号取自 `#SIMULATION_STATE + N`。
+- **两种 mode 的网提取方式不同，不得互相套用**：
+  - `refresh` 函数体用状态槽寻址：行里出现 `#SIMULATION_STATE + N` 就记网 `N`；含 `load(` 的进
+    `reads`，含 `store(` 的进 `writes`。
+  - `run` 函数体用网变量：行里出现 `vid<N>` 就记网 `N`；`^\s*var vid<N> =` 定义的进 `writes`，
+    其余出现处进 `reads`。实测：元件 90 的 run 注释行 9029，体首行 9030 是
+    `var vid1823 = U1 (U1 ((U32 vid1753)) << 0)` → `reads=[{9030, [1753]}]`、
+    `writes=[{9030, [1823]}]`，与它的入 1753／出 1823 一致。
+- 两种 mode 的 `port_lines` 判据相同：行上的网 ∈ 该元件该方向的端口网，方向一致。
 - `port_lines` **必须**同时满足：行上的网号 ∈ 该元件该方向的端口网，方向与端口方向一致。
   不满足的进 `unbound`，显示为「源码里出现、未关联到端口」，**不反推成连接**。
 - 同一元件的 kind 在记录（`rec[0]`）与注释（`// idx <kind>`）不一致 → 拒绝（来源错误）。
@@ -85,9 +97,34 @@ M2 的字段表。**版本号 1**；未知版本、引用缺失、来源不可�
 3. 来源不可复核：`request.archive_dir` 不存在，或用 M1 v6 校验重算后 `si_sha256`／`session_id`／
    `pid`／`request_index`／`board`／`canonical_sha256` 任一不符（换源、跨请求都落在这里）。
 4. 归档本身被 M1 v6 校验拒绝（含端口块缺／重／错——即使同步改了 `bytes`／`sha`）。
+5. `text` 与行号不符（`text` 不是该行原文）、`port_lines` 的网号不在该方向端口网里。
+6. 从归档构图时 `--board` 必须与归档实际相符；RV32IM 归档用 `feedback`（缺省）即按错板拒绝。
 
 ## 6. `inspect` 输出（人读文本，非 JSON）
 
-`--node N`：节点身份、父、每个端口 → 网 → 同网其他读者/驱动、两种 mode 下的源码行与绑定；
-`--net N`：驱动、读者、位宽，多驱动时标注「互斥性未证」；
-`--line N`：该行所属 mode 与元件、该行的读写网、能绑上的端口，绑不上的标「未知」。
+首行固定以 `元件 <N>`／`网 <N>`／`行 <N>` 开头（断言与 grep 靠它定位），其后字段名固定：
+
+`--node N`：节点身份、父、每个端口 → 网 → 同网其他读者/驱动、两种 mode 下的源码行与绑定。
+
+```
+元件 90 com_static_indexer 永久 ID 4053713532245795918
+父 7 永久 ID 3066499806548770345
+入 pin0 → 网 1753（4 位，驱动 88；读者 91, 93, …）
+出 pin0 → 网 1823（1 位，读者 92）
+refresh 注释行 4147，主体 4148–4150
+  4148 读 网 1753：let value_id1823 = ...
+  4149 写 网 1823：store(#SIMULATION_STATE + 1823, ...)
+  4150 未绑定端口 网 1824：store(...)
+run 注释行 9029，主体 9030
+  9030 读 网 1753：var vid1823 = ...
+  9030 写 网 1823：var vid1823 = ...
+```
+
+`--net N`：`网 N`、`驱动 <个>：88(pin0), …`、`读者 <个>：90(pin0), …`，多驱动时追加一行
+`多驱动：互斥性未证`。
+
+`--line N`：`行 N <mode>`，然后每行 `元件 <N> <mode> <read|write|unbound>` + 原文；未知时输出
+`未知：` 开头的一句，**不得**输出成空列表。
+
+`ports: false` 的归档：端口相关的每一行都必须以 `未知：` 开头（如
+`未知：该归档没有端口正文，不能当作没有连接`），不得省略。

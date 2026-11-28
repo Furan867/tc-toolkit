@@ -11,8 +11,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from services.bench_evidence import canonical_source  # noqa: E402  (路径注入之后)
-from services.circuit_graph import (  # noqa: E402
+from services.circuit_graph import (  # noqa: E402  (路径注入之后)
     GraphRejected, describe_line, describe_net, describe_node, load_graph, parse_archive,
     validate_graph,
 )

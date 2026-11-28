@@ -201,4 +201,35 @@ frontend → `ModuleAst` → `lower::Program` → `assemble()` → blob，不经
 验证：`docs/notes/2026-10-18-str-interp.md`（含每类的探针与读出字节）
 最后验证：2026-10-18
 
+## 电路图（M2）
 
+### 归档到图的字段来自现场字节，不来自推断
+`services/circuit_graph.py` 只写四种能复算的关系，其余显式未知：
+- **层级**：元件记录 `+0x010` 命中的元件下标（该永久 ID 必须唯一命中一条记录；`+0x010 == 0` 只说「无父」）。
+- **端口与网**：`generate_enter` 快照里端口正文的 `(node, side, pin, net)`；`side=0` 是读者、`side=1` 是驱动。
+- **源码关联**：`.si` 里元件注释行及其后实际读写行。**两种 mode 的写法不同**：`refresh` 体用状态槽
+  `#SIMULATION_STATE + N`（`store` 的第一处槽是被写目标，其余是读），`run` 体已改用网变量 `vid<N>`
+  （`var vid<N> =` 定义处写、同行其他 `vid<M>` 读）；两种写法都不做跨 mode 套用。
+- **未知**：没有端口正文的归档（小反馈板）不得输出任何网/边，端口相关一律标「未知」，不从状态槽推成网。
+
+端口项自带的 `+0x40` **不是驱动数**：网 2154 的五个驱动都记 5，而网 1144 有 2 个驱动（元件 31 pin1、
+238 pin0）却记 1。它只作原始读数展示，判据用端口块里实际有几个 `side=1` 项。
+
+元件下标到 kind 名的映射只能取自 `.si` 注释；RV32IM 档有 25 个元件（下标 1,2,3,4,5,8,…）没有注释，
+它们的 `kind_name` 是 `null`，不猜。
+
+`modes` 的边界是 1-based 闭区间 = `def mode_*` 那一行到该函数体首个顶格 `}` 那一行；
+RV32IM 是 refresh 237–6395、run 6397–10429（`.si` 共 10515 行正文，其后 3 行 CRLF 空行不算）。
+
+验证：`python -m unittest tools.test_circuit_graph_data tools.test_circuit_graph_cli`；
+两档实测 692 元件 / 619 网 / 1913 端口项 / 9592 边，与 `tmp/si-generation/m1-rv32im-hierarchy-rework.md` 的端口读数一致
+最后验证：2026-11-28
+
+### 「没有端口正文」与「端口块缺失」是两件事
+小反馈板的 `generate_enter` 只有元件记录、没有端口区 → 那是**没采到**（未知，构图时 `evidence.ports=false`）；
+RV32IM 有端口区却缺一块 → 那是**证据不完整**，必须拒绝。判据按字节布局（`len(blob) > 96 + size*0x238`），
+不按错误消息文本分流。删掉 RV32IM 最后一条零端口块并同步改 `bytes`/`sha` 后，正式 CLI 仍是
+`reject: 缺端口块（缺证不能判为完整）：[(691, 1)] 共 1 条`。
+
+验证：`tools/test_circuit_graph_cli.py::test_reject_incomplete_ports`（在临时副本上改）+ 同一档 `--board feedback` 仍正常出图
+最后验证：2026-11-28

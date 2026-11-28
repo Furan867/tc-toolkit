@@ -3,12 +3,29 @@
 
 目标：在不变更仿真语义的前提下，提高通用电路的真实仿真吞吐。RV32IM 是大型基准之一，不是优化特判。
 
-- **当前：`feat/bench-sim` 已过 M0（原厂实机基线验收），等顶层复核。** `tools/bench_sim.py {plan,run,compare}` 接线完成并已提交。两次 RV32IM 同板同程序，30 点中位数 **6.923 / 6.943 MHz**（+0.29%，是两轮自然波动，不是优化收益），拍增量交叉读数 6.915 / 6.950 MHz。原厂编译器与优化过的 `simplexc` 数字不能横比。
-- **进板失败现在能分诊。** 探针每秒刷 `evidence/stage.json`（`button_calls`／`sandbox_calls`／`first_menu_ms`／`attempted_ms`／`enter_failures`／`entered`／`compile_seq`／`jit_seq`），失败档把阶段名写进 `diagnosis.json`：`no_signal`／`no_frame`／`no_menu`／`menu_pending`／`menu_idle`／`menu_hit`／`enter_failed`／`entered_no_compile`／`compiled_no_jit`／`identity_mismatch`。入板后停止刷新，采样窗口内不再有本进程的文件 I/O。
-- **真实错板已命中。** `tmp/bench-sim/feedback-wrong-board-05/`（PID 15644）：实际加载反馈板但要求 RV32IM 身份，同一私有 PID 的 `compile-000001` 与 `jit-000001` 字节与入口（entry 8495）配对上，原始 `.si` 经 `canonical_source` 复核等于反馈板、不等于 RV32IM，拒绝原因落在 `.si` 身份不符，`simctl.run` 未被调用（未发 F6），`result.json` 为 `blocked` 且无 `samples`。旧 `feedback-wrong-board-04`（PID 58572）有同一结论；`-03`（PID 57544）当时的探针还有 `stage.json` 只写一次的缺陷。更早的两轮空白档（`-01`、`rv32im-bad-live-image-01`）没有 `stage.json`，不能用来判断当时停在哪一步。
-- **计时宽度已修。** `on_button` 曾把 `GetTickCount64()` 缩成有符号 `LONG`，开机 24.8 天后 `attempted_ms` 变负、`session_stage` 会拒绝有效收据。现在全部计时为 64 位（字段、`Interlocked*64`、`%lld`），菜单延迟抽成 `payload.h:bench_menu_delay_elapsed`，`tc_bench_payload_test` 覆盖 25 天整、`INT32_MAX` 边界与 32 位回绕。Python 侧未放宽：负数仍拒绝，但 `_write_diagnosis` 不再抛，信号读不出时保留身份主结论并附 `signals_error`。
-- **两处已修的实测缺陷。** `publish` 原先用 `CREATE_NEW` + 不覆盖的 `MoveFileExW`，同名终态只能写一次——`stage.json` 因此只留下入板前那一份、`entered` 永远读成 0；现已改成按线程号命名临时文件并 `MOVEFILE_REPLACE_EXISTING`。`_wait_capture` 原先一见身份不符就等到 60 s 才报，把错板说成「还没有进入 Sandbox」；现在保留**第一份**不匹配证据并给 8 s 宽限（`_GRACE_AFTER_MISMATCH`），「先编空板、后编目标板」的会话不会被误拒。
-- **运行行为。** `rv32im-live-02/window-check.json` 测得私有窗口 815×571、屏幕 2560×1440；退出后私有 `settings.txt` 保留窗口模式和 `Chinese (Simplified)`。未改正式游戏和玩家存档，测试进程均已关闭。
-- **复跑。** `cmake --build native/build --target tc_loader tc_bench_probe tc_bench_payload_test`；`native/build/tc_bench_payload_test.exe`；`python -m unittest tools.test_bench_sim tools.test_bench_compare tools.test_bench_evidence tools.test_bench_wait tools.test_bench_diagnosis`；`python tools/check_deps.py`；`python tools/bench_sim.py run --case tmp/bench-sim-cases/rv32im.json --label <新名> --samples 30`（反馈板换 `feedback.json`）；`python tools/bench_sim.py compare tmp/bench-sim/rv32im-live-01/result.json tmp/bench-sim/rv32im-live-02/result.json`。错板复跑：`python tmp/bench-sim-cases/run_wrong_board_m0.py`（改 `LABEL`）。结果中的 `compile_seq` / `jit_seq` 是采样窗口用到的记录，退出可能另编空板，离线回放不要取目录最后一份。设计与边界见 [设计](specs/2026-11-26-bench-sim.md)、[计划](superpowers/plans/2026-11-26-bench-sim.md)。
-- **后续（M1，未开始）。** 同请求追 `preorder` 前后、`generate_source` 入口及运行／刷新输出，再交付可查询的 `graph.json` 和离线交互报告。先证实一段计算在无需求时能从 `.si` 发射中跳过，按拍对照，再测实机吞吐。
-- **历史结果别混用。** 早期未验工作负载的读数无效；带镜像短窗 [不能分辨 +0.56% 与波动](notes/2026-11-20-hardware-ir-loaded-ab.md)。更晚的私有长窗和正式未接入停点见 `feat/tc-demand-regions@d812dd6:docs/status.md`。
+- **当前 M2 已交付，等顶层验收。** 分支 `feat/circuit-graph`（基线 `9cef18d`，不推送、不合并）。
+  `python tools/circuit_graph.py {report,inspect}` 从已验身份的 M1 归档构版本化 `graph.json`（v1），
+  并从同一份数据生成可双击的离线 HTML。RV32IM 档（692 元件 / 619 网 / 9592 边）与小反馈板档
+  （无端口正文，端口关系全显「未知」）都过了正例；错版本、悬空边、换源、缺端口块四类反例走正式
+  CLI 全部非零且不写报告。契约 `docs/specs/2026-11-28-circuit-graph-json.md`，证据
+  `tmp/si-generation/m2-circuit-graph-evidence.md`，报告 `tmp/si-generation/m2-reports/`。
+- **M1 已验收（build `25294874`）。** 小板 `tmp/si-feedback/v4-01/request-fixed/`：实收逐字相同，
+  运行读状态槽 260，刷新从旧值缓存 261 重放。RV32IM `tmp/si-feedback/rv32im-v6-02/request/`：同请求
+  元件链、层级、端口及运行/刷新发射可复算；网 2154 的五驱动与读者有现场端口证据，互斥性未证。
+  `python tmp/si-generation/topology_negative.py` 验原档通过、缺／重／错端口拒绝。`v6-01` 保留为失败轮。
+  证据 `tmp/si-generation/m1-rv32im-hierarchy-rework.md`。
+- **M0 已验收：** `feat/bench-sim@9cef18d`，`tools/bench_sim.py {plan,run,compare}`。两次同板同程序的
+  RV32IM 原厂中位数 6.923 / 6.943 MHz（30 点，差 +0.29% 是自然波动），拍增量交叉值 6.915 / 6.950 MHz。
+  不要与 `simplexc` 优化成绩横比。
+- **M0 证据：** `tmp/bench-sim/feedback-wrong-board-05/`（PID 15644）编译/JIT 入口与机器码一致；实收源码
+  归一化后等于反馈板、不等于 RV32IM，`simctl.run` 未调用，无采样。`feedback-live-03`（PID 37392）正例
+  通过。实机仅私有副本，窗口模式、简体中文，不改正式安装/档案。
+- **复跑。** `python -m unittest tools.test_circuit_graph_data tools.test_circuit_graph_cli
+  tools.test_circuit_graph_html`（41 项）；`python -m unittest tools.test_bench_sim tools.test_bench_compare
+  tools.test_bench_evidence tools.test_bench_wait tools.test_bench_diagnosis`（51 项）；`python
+  tools/check_deps.py`。生成报告见证据 §1。原厂结果复算：`python tools/bench_sim.py compare
+  tmp/bench-sim/rv32im-live-01/result.json tmp/bench-sim/rv32im-live-02/result.json`。用 `compile_seq` /
+  `jit_seq` 选收据，不取退出时的最后一份。见 [bench_sim 设计](specs/2026-11-26-bench-sim.md)。
+- **下一步 M3（未开始）：** 首个受控的按需发射切片，靶子 `simplexc/corpus/src/082.si` 的 `Set` 覆盖计数器
+  写回；需要该场景的 M1 归档与 M2 图。见 [分阶段设计](specs/2026-11-27-si-generation.md)。
+- **历史结果别混用：** 早期未验工作负载的读数无效；带镜像短窗[不能分辨 +0.56% 与波动](notes/2026-11-20-hardware-ir-loaded-ab.md)。更晚私有长窗及未接正式安装的停点见 `feat/tc-demand-regions@d812dd6:docs/status.md`。

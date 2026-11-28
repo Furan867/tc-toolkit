@@ -169,7 +169,8 @@ def _source_components(lines, modes, kinds, ports_by_node) -> list[dict]:
         mode = modes[name]
         order = kinds[name]
         for position, (index, kind_name, comment_line) in enumerate(order):
-            following = order[position + 1][2] if position + 1 < len(order) else mode['end_line'] + 1
+            following = (order[position + 1][2] if position + 1 < len(order)
+                         else mode['end_line'] + 1)
             body_end = following - 1
             # 元件体尾部是排版空行，不算进范围。
             while body_end > comment_line and not lines[body_end - 1].strip():
@@ -475,7 +476,10 @@ def describe_node(graph: dict, index: int) -> str:
         out.append(f'父 {node["parent"]} 永久 ID {node["parent_permanent_id"]}')
     kids = [item['index'] for item in graph['nodes'] if item['parent'] == index]
     if kids:
-        out.append('子元件 ' + _pin_text([(kid, 0) for kid in kids[:MAX_INLINE]]).replace('(pin0)', ''))
+        listed = ', '.join(str(kid) for kid in kids[:MAX_INLINE])
+        if len(kids) > MAX_INLINE:
+            listed += f', …共 {len(kids)} 个'
+        out.append('子元件 ' + listed)
     for direction in ('in', 'out'):
         ports = _node_ports(graph, index, direction)
         label = '入' if direction == 'in' else '出'

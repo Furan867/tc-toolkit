@@ -156,15 +156,17 @@ class GraphATest(unittest.TestCase):
 
     def test_source_text_is_verbatim(self):
         entry = self.component(90, 'refresh')
-        self.assertEqual(entry['reads'][0]['text'],
-                         '    let value_id1823 = (U1 (load(<U32>, #SIMULATION_STATE + 1753)) << 0)')
+        self.assertEqual(
+            entry['reads'][0]['text'],
+            '    let value_id1823 = (U1 (load(<U32>, #SIMULATION_STATE + 1753)) << 0)')
         self.assertEqual(entry['comment_text'],
                          '    // 90 com_static_indexer 1 4053713532245795918 ')
 
     def test_components_without_comments_are_unknown(self):
         node = self.node(1)
         self.assertIsNone(node['kind_name'])
-        self.assertFalse(any(entry['node'] == 1 for entry in self.graph['source_lines']['components']))
+        self.assertFalse(any(entry['node'] == 1
+                             for entry in self.graph['source_lines']['components']))
 
     def test_describe_node_line_net(self):
         self.assertIn('元件 90', describe_node(self.graph, 90))

@@ -106,12 +106,14 @@ class EndToEndTest(unittest.TestCase):
         result = run('inspect', broken / 'graph.json', '--node', 90)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('reject:', result.stderr)
-        self.assertEqual(run('report', broken / 'graph.json', '--out', self.tmp / 'out-version').returncode != 0, True)
+        result = run('report', broken / 'graph.json', '--out', self.tmp / 'out-version')
+        self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.tmp / 'out-version' / 'graph.json').exists())
 
     def test_reject_dangling_edge(self):
         def mutate(graph):
-            graph['edges'].append({'net': 1753, 'from': {'node': 9999, 'direction': 'out', 'pin': 0},
+            graph['edges'].append({'net': 1753,
+                                   'from': {'node': 9999, 'direction': 'out', 'pin': 0},
                                    'to': {'node': 90, 'direction': 'in', 'pin': 0}})
         broken = self._mutated('dangling', mutate)
         result = run('inspect', broken / 'graph.json', '--node', 90)

@@ -85,10 +85,13 @@ td, th { text-align:left; padding:1px 10px 1px 0; font-weight:normal; vertical-a
 "use strict";
 const G = JSON.parse(document.getElementById('graph').textContent);
 const byNode = new Map(), byNet = new Map(), lineOwner = new Map(), comp = new Map();
+const commentOwner = new Map();
 for (const n of G.nodes) byNode.set(n.index, n);
 for (const w of G.nets) byNet.set(w.id, w);
 for (const c of (G.source_lines.components || [])) {
   comp.set(c.node + '@' + c.mode, c);
+  if (!commentOwner.has(c.comment_line)) commentOwner.set(c.comment_line, []);
+  commentOwner.get(c.comment_line).push(c);
   for (const r of [...(c.reads||[]), ...(c.writes||[]), ...(c.unbound||[])]) {
     if (!lineOwner.has(r.line)) lineOwner.set(r.line, []);
     lineOwner.get(r.line).push({c, kind: (c.reads||[]).includes(r) ? 'read'
@@ -201,8 +204,17 @@ function netView(id) {
 }
 function lineView(l) {
   const owners = lineOwner.get(l);
+  const heads = commentOwner.get(l);
   const mode = Object.entries(G.source_lines.modes || {}).find(([, m]) => m.start_line <= l && l <= m.end_line);
   let s = '<h3>行 ' + l + (mode ? ' <span class="dim">' + mode[0] + '</span>' : '') + '</h3>';
+  if (heads && heads.length) {
+    for (const c of heads) {
+      s += '<p>这是元件 ' + nodeLink(c.node) + ' 在 ' + c.mode + ' 的注释头，主体 ' +
+           c.body_start + '–' + c.body_end + '</p><pre><span class="ln">' + l + '│</span>' +
+           esc(c.comment_text || '') + '</pre>';
+    }
+    return s;
+  }
   if (!owners || !owners.length) return s + '<p class="unknown">未知：该行没有绑定到元件的读写</p>';
   for (const o of owners) {
     s += '<p>元件 ' + nodeLink(o.c.node) + ' <span class="dim">' + o.c.mode + '，' + o.kind + '</span></p>';
@@ -264,9 +276,8 @@ function right(state) {
   return '<p class="dim">选一个元件、网或行号。</p>';
 }
 function left(state) {
+  // 选中网或行号时，左栏留在层级概览，这样才能继续往下走；详情统一放右栏。
   if (state.kind === 'node') return nodeView(state.value);
-  if (state.kind === 'net') return netView(state.value);
-  if (state.kind === 'line') return lineView(state.value);
   return home();
 }
 function draw() {

@@ -33,8 +33,8 @@ CMAKE_BUILD = os.path.join(SIMPLEXC, "build", "cmake")     # = CMakePresets.json
 # 与 simplexc/CMakeLists.txt 头部的清单一一对应；其余目标在 CMake 里是 EXCLUDE_FROM_ALL（要显式 --target）。
 ALL = ("objs", "tcblob", "llvm_prog", "hook", "ast_dump", "hir_selftest",
        "analyze_selftest", "codegen_selftest")
-TARGETS = ALL + ("simplexc_dll", "core_selftest", "spike", "simplexc_cli", "difftrace",
-                 "difftrace_selftest", "asm_x64_selftest")
+TARGETS = ALL + ("simplexc_dll", "core_selftest", "spike", "simplexc_cli", "tick_plan",
+                 "difftrace", "difftrace_selftest", "asm_x64_selftest")
 
 
 def cmake() -> str:

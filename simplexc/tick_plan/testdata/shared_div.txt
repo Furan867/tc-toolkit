@@ -1,0 +1,26 @@
+# 两份条件读者共享一次昂贵纯计算（`f = x / d`）；d 与 x 是固定输入。
+# 行式记录：`key value...`，`#` 起注释；缺字段当场报错，不猜默认值。
+fixture shared_div
+scaffold simplexc/tick_plan/testdata/scaffold.si
+fragment simplexc/tick_plan/testdata/fragment.si
+ticks 4
+output_slots 2000 2008
+input 0 0
+input 0 1
+input 1 0
+input 1 1
+source x U64 state 1200 v0
+source d U64 state 1208 v0
+seed 1200 97
+seed 1208 7
+source p U1 state 1216 v0
+source q U1 state 1224 v0
+compute f U64 div x d
+select selected_use U64 p f const:100
+select replay U64 q f const:200
+reader selected_use f p
+reader replay f q
+guard p value
+guard q value
+effect store 2000 selected_use
+effect store 2008 replay

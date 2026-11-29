@@ -1,6 +1,6 @@
 # TC 通用电路仿真优化战略
 
-**维护规则：** 顶层 GPT 在目标、路线或根本契约经确认改变时就地更新本页。技术机制见[设计](notes/2026-11-29-tc-execution-plan-design.md)，实施顺序和门槛见[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)，当前停点见[状态](status.md)；本页不记任务进度。
+**维护规则：** 本页、[技术设计](notes/2026-11-29-tc-execution-plan-design.md)和[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)只保留当前有效内容，待确认项显式标注；历史由 Git 和证据链接保留。提交用户裁决时直接给变更摘要、决策依据、影响范围、待确认项及对应 Git diff。目标、路线或根本契约经确认后就地更新；[状态](status.md)单独记执行停点。
 
 ## 目标与非目标
 

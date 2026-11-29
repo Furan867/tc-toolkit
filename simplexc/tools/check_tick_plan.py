@@ -272,7 +272,7 @@ def run_arm(program: Path, blob: Path, fixture: Path,
     return seen, [hits.get(n, 0) for n in range(len(PQ))]
 
 
-SINGLE = '''import ctypes, json, sys, importlib.util
+SINGLE = '''import ctypes, json, re, sys, importlib.util
 from pathlib import Path
 def load(p, n):
     s = importlib.util.spec_from_file_location(n, p)
@@ -284,6 +284,8 @@ y_slot, z_slot, diag_slot, counter_slot = (int(sys.argv[4]), int(sys.argv[5]), i
                                            int(sys.argv[7]))
 p_slot, q_slot, pv, qv = (int(sys.argv[8]), int(sys.argv[9]), int(sys.argv[10]), int(sys.argv[11]))
 seeds = json.loads(sys.argv[12])
+ysrc, zsrc = int(sys.argv[14]), int(sys.argv[15])
+# 源行号 → 产物行号（`--debug-info` 的行表带 stdlib 前缀偏移）。
 data = Path(blob).read_bytes()
 spec = support.simspec.SimSpec.parse(src)
 entry = int(Path(blob + ".entry").read_text(encoding="ascii"), 16)
@@ -298,7 +300,33 @@ try:
         ctypes.memmove(base + slot, int(val).to_bytes(8, "little"), 8)
     for slot, val in ((p_slot, pv), (q_slot, qv)):
         ctypes.memmove(base + slot, int(val).to_bytes(8, "little"), 8)
-    # 一次 run，目标超过停机点：停机如果生效，它必须自己提前结束。
+    # 断点计数：只记「这两条 store 语句各执行了几次」，不读值。
+    # 为什么不能用值比较：单次 run 里 p/q 恒定，「停机拍没写」读到的就是上一拍的同值。
+    # 为什么不能用 watchpoint：watchpoint 只在值**变化**时触发，恒定值只报一次。
+    nl = chr(10)
+    layout = json.loads(Path(blob).with_suffix(".json").read_text(encoding="utf-8"))
+    ysrc += layout["line_offset"]
+    zsrc += layout["line_offset"]
+    section, = [s for s in layout["sections"] if s["obj"] == 0 and s["name"] == ".text"]
+    rows = Path(blob).with_suffix(".asm").read_text(encoding="utf-8", errors="replace").splitlines()
+    sites, line = {}, None
+    for row in rows:
+        m = re.search(r"[.]si:([0-9]+)", row)
+        if m:
+            line = int(m.group(1))
+        if line in (ysrc, zsrc):
+            m2 = re.match(r"[ 	]*([0-9a-f]+):", row)
+            if m2 and "	mov" in row:
+                sites.setdefault(line, []).append(section["blob_off"] + int(m2.group(1), 16))
+    cmds = []
+    for tag, src_line in (("WY", ysrc), ("WZ", zsrc)):
+        # 某条 store 被改写掉时它没有站点：计数自然是 0，判据会当场看见「少写」。
+        for off in sites.get(src_line, []):
+            cmds.append(nl.join(["break *%#x" % (sim.code_alloc + off),
+                                  "commands", "  silent",
+                                  '  printf "' + tag + chr(92) + 'n"', "  continue", "end", ""]))
+    Path(sys.argv[13]).write_bytes("".join(cmds).encode("ascii"))
+    ctypes.WinDLL("kernel32").DebugBreak()
     snap = sim.tick(target)
     print("ONE " + json.dumps({"reason": snap["reason"], "sim_cycle": snap["sim_cycle"],
                                "counter": rd(counter_slot), "diag": rd(diag_slot),
@@ -310,26 +338,49 @@ finally:
 
 def run_once(program: Path, blob: Path, fixture: Path, work: Path, target: int,
              pv: int, qv: int) -> dict:
-    """**一次** run（target 超过停机点），读回执行计数、诊断拍号与两个输出。
+    """**一次** run（target 超过停机点），读回执行计数、诊断拍号、两个输出与**写入次数**。
 
-    为什么必须这样：每拍重发 run 的写法无法区分「停机生效」与「停机没生效」—— 两次 run 之间
-    拍号与批次状态都被重新驱动，停机会被下一次 run 掩盖。验收壳原先正是这个形状，退回成立。
+    为什么必须一次 run：每拍重发 run 的写法无法区分「停机生效」与「停机没生效」—— 两次 run
+    之间拍号与批次状态都被重新驱动，停机会被下一次 run 掩盖。
+
+    为什么还要数写入次数：单次 run 里 `p`/`q` 恒定，「停机拍没写」读到的就是上一拍的同值，
+    值比对区分不出来（顶层复核的状态反例）。写入次数与值无关：正常臂在 -1..halt_tick 每拍都写，
+    漏掉停机拍就少两次。
     """
     work.mkdir(parents=True, exist_ok=True)
     harness = (work / "single.py").resolve()
+    gdb_path = (work / "single.gdb").resolve()
     harness.write_text(SINGLE.replace("{host_dir}", str(HOST_DIR))
                         .replace("{host_py}", str(HOST_DIR / "host.py")), encoding="utf-8")
-    cmd = [sys.executable, harness, program.resolve(), Path(blob).resolve(), str(target),
-           str(2000), str(2008),
-           str(diag_slot(fixture)), str(run_counter_slot(fixture)),
+    cmd = [tool("gdb"), "-nx", "-batch", "-ex", "set pagination off", "-ex", "set confirm off",
+           "-ex", "run", "-ex", f"source {gdb_path.as_posix()}", "-ex", "continue", "-ex", "kill",
+           "--args", sys.executable, harness, program.resolve(), Path(blob).resolve(), str(target),
+           str(2000), str(2008), str(diag_slot(fixture)), str(run_counter_slot(fixture)),
            str(state_slot(fixture, "p")), str(state_slot(fixture, "q")), str(pv), str(qv),
-           json.dumps(seeds(fixture))]
+           json.dumps(seeds(fixture)), str(gdb_path),
+           str(effect_line(program, 2000)), str(effect_line(program, 2008))]
     r = run(cmd, cwd=work)
+    got = None
+    writes = {"WY": 0, "WZ": 0}
     for line in r.stdout.splitlines():
         if line.startswith("ONE "):
-            return json.loads(line[4:])
-    print(r.stdout[-4000:], r.stderr[-4000:], file=sys.stderr)
-    raise SystemExit("单次 run 没有返回结果")
+            got = json.loads(line[4:])
+        elif line.strip() in writes:
+            writes[line.strip()] += 1
+    if got is None:
+        print(r.stdout[-4000:], r.stderr[-4000:], file=sys.stderr)
+        raise SystemExit("单次 run 没有返回结果")
+    got["writes_y"], got["writes_z"] = writes["WY"], writes["WZ"]
+    return got
+
+
+def effect_line(program: Path, slot: int) -> int:
+    """已发射 `.si` 里 `store(#SIMULATION_STATE + <slot>, ...)` 的行号（1 基）。"""
+    needle = f"store(#SIMULATION_STATE + {slot},"
+    for no, line in enumerate(fixture_lines(program), 1):
+        if needle in line:
+            return no
+    raise SystemExit(f"{program} 里没有对槽 {slot} 的 store")
 
 
 def diag_slot(path: Path) -> int:
@@ -538,11 +589,21 @@ def group_halt(work: Path) -> None:
     else:
         fail(f"停机拍的诊断错误：diag={got['diag']}，期望 {HALT_TICK}")
 
+    # 同一拍**确实发生**了那两次写入：单次 run 里 p/q 恒定，值比对区分不出「没写」与
+    # 「上一拍写过同值」（顶层复核正是这样绕过值判据的）。所以这里数机器码层面这两条 store
+    # 各执行了几次 —— 正常臂在 -1..halt_tick 每拍都写，包进条件里就少一次。
+    want_writes = HALT_TICK + 2
+    if [got["writes_y"], got["writes_z"]] == [want_writes, want_writes]:
+        ok(f"停机拍的那两次 state 写入确实发生（两槽各 {want_writes} 次）")
+    else:
+        fail(f"state 写入次数不对：{[got['writes_y'], got['writes_z']]} ≠ "
+             f"{[want_writes, want_writes]}（停机漏写会少一次）")
+
     want = ref[HALT_TICK]
     if [got["y"], got["z"]] == want:
-        ok(f"同拍的 state 写入已提交 {[got['y'], got['z']]} == {want}")
+        ok(f"停机拍读到的 state 与参考一致 {[got['y'], got['z']]} == {want}")
     else:
-        fail(f"同拍的 state 写入不对：{[got['y'], got['z']]} ≠ {want}")
+        fail(f"停机拍读到的 state 不对：{[got['y'], got['z']]} ≠ {want}")
 
     # 同一次 run 内仍要证明「计算真的被执行了」（否则停机判据会被空转满足）。
     seen, calls = run_arm(program, blob, fx, out)
@@ -578,6 +639,41 @@ def group_halt_mutant(work: Path) -> None:
     else:
         fail(f"停机不可达的改写版计数 {got['counter']} 既不是停机值也不是目标值")
 
+
+def group_state_mutant(work: Path) -> None:
+    """必败负例：把两条 `state` store 包进 `if cycle != halt_tick`，同拍提交判据必须变红。
+
+    这条负例针对「只比值」的漏洞：单次 run 里 p/q 恒定，漏写停机拍后读到的仍是上一拍的
+    同值，所以比值会漏判。判据看「这两条 store 各执行了几次」，与该值是否巧合相同无关。
+    """
+    fx = halt_fixture(work)
+    out = work / "state_mutant"
+    plan(fx, out)
+    program = out / "shared_div.si"
+    slots = (2000, 2008)
+    wrapped = []
+    guard = None
+    for line in program.read_text(encoding="utf-8").splitlines():
+        if any("store(#SIMULATION_STATE + %d," % slot in line for slot in slots):
+            guard = " " * (len(line) - len(line.lstrip()))
+            wrapped.append(guard + "if cycle != %d {" % HALT_TICK)
+            wrapped.append(line)
+            wrapped.append(guard + "}")
+        else:
+            wrapped.append(line)
+    if guard is None:
+        fail("生成稿里找不到两条 state store，反射例无法构造")
+        return
+    broken = out / "shared_div.mutant.si"
+    broken.write_text("\n".join(wrapped) + "\n", encoding="utf-8")
+    blob, _ = compile_arm(broken, out, "shared_div")
+    got = run_once(broken, blob, fx, out, HALT_TICK + 5, 1, 1)
+    want = HALT_TICK + 2
+    writes = [got["writes_y"], got["writes_z"]]
+    if writes == [want, want]:
+        fail("漏写停机拍的改写版仍报「两槽各 %d 次」—— 同拍提交判据无法击穿" % want)
+    else:
+        ok("漏写停机拍的改写版被写入次数击穿 %r != %r" % (writes, [want, want]))
 
 def group_fallback(work: Path) -> None:
     """拒绝时：完整 `.si` == 外壳 + 原稿片段（逐字节）。"""
@@ -671,6 +767,7 @@ GROUPS = {
     "mutant": group_mutant,
     "halt": group_halt,
     "halt_mutant": group_halt_mutant,
+    "state_mutant": group_state_mutant,
     "fallback": group_fallback,
 }
 

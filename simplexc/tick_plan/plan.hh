@@ -82,6 +82,9 @@ struct Fixture {
   int ticks = 4;
   int halt_tick = -1;
   std::pair<long long, long long> output_slots{2000, 2008}; /* y / z 的落点 */
+  /* 「本次 run 到底执行了几次单拍体」的独立计数槽：正例必须等于 halt_tick+1，
+     不可达 halt 的改写版会一路跑到 target。停机判据靠它，不靠计划自己的摘要。 */
+  long long run_counter = -1;
   std::vector<std::pair<long long, long long>> inputs;      /* 每拍 `(p, q)` 的种子值 */
   /* 固定输入的**初始内存值**：`(槽位, 值)`。对编译器必须是动态读（否则常量折叠把计算消掉），
      对判据是固定输入（宿主按它播种）。 */

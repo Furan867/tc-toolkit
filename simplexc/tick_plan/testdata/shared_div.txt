@@ -4,6 +4,7 @@ fixture shared_div
 scaffold simplexc/tick_plan/testdata/scaffold.si
 fragment simplexc/tick_plan/testdata/fragment.si
 ticks 4
+halt_tick 3
 output_slots 2000 2008
 input 0 0
 input 0 1
@@ -22,5 +23,8 @@ reader selected_use f p
 reader replay f q
 guard p value
 guard q value
+effect diag 3000 cycle
+effect halt
 effect store 2000 selected_use
 effect store 2008 replay
+run_counter 4000

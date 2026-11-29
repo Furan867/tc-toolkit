@@ -74,6 +74,9 @@ Fixture load_fixture(const std::string& path) {
     } else if (key == "output_slots") {
       need(3);
       fx.output_slots = {parse_i64(t[1], "y 槽位", line_no), parse_i64(t[2], "z 槽位", line_no)};
+    } else if (key == "run_counter") {
+      need(2);
+      fx.run_counter = parse_i64(t[1], "run_counter 槽位", line_no);
     } else if (key == "seed") {
       need(3);
       fx.seeds.emplace_back(parse_i64(t[1], "seed 槽位", line_no),

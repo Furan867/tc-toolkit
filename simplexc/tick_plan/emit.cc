@@ -30,7 +30,8 @@ std::string read_text(const std::string& path) {
 }
 
 /* 值编号 → `.si` 求值表达式。只有字面量写类型：值编号本身已带绑定位宽，再套一层转换等于让
-   宽度由上下文重新猜一次（猜错就是另一个数）。 */
+   宽度由上下文重新猜一次（猜错就是另一个数）。`cycle` 是外壳里的拍号，判据用它当**拍标记**：
+   一次 run 之后该槽的值就是最后一次真正执行的拍，能直接区分「停机生效」与「停机没生效」。 */
 std::string value_expr(const std::string& ty, const std::string& id) {
   if (id.rfind("const:", 0) == 0) return ty + " " + id.substr(6);
   return id;
@@ -100,7 +101,8 @@ std::string emit_region(const Fixture& fx, const Plan& plan) {
         << value_expr(s.ty, s.then_id) << " : " << value_expr(s.ty, s.else_id) << "\n";
   }
 
-  /* 效果：顺序照夹具。`halt` 只设置停机条件，其后的效果同拍仍要提交。 */
+  /* 效果：顺序照夹具。`halt` 只设置停机条件，其后的效果同拍仍要提交 ——
+     所以 `halt` 不能改成 `return`，它只是把一个批次级 flag 置上。 */
   const std::string halt_cond =
       fx.halt_tick < 0 ? std::string() : "cycle == " + std::to_string(fx.halt_tick);
   for (const Effect& e : fx.effects) {
@@ -114,7 +116,17 @@ std::string emit_region(const Fixture& fx, const Plan& plan) {
       }
       continue;
     }
+    /* `diag` 记录**这一拍的拍号**：它落在 `cycle += 1` 之前，所以停在 halt 拍时读到的就是
+       那一拍。用它证明「同拍的 diag 确实提交了」，不靠计划摘要。 */
     out << kIndent << "store(#SIMULATION_STATE + " << e.slot << ", U64 " << e.value << ")\n";
+  }
+
+  /* 执行计数：每执行一次单拍体就加一。这是停机判据的**独立不变量** ——
+     「halt 生效」意味着它停在 `halt_tick + 1`，「halt 不可达」意味着一路跑到 target。
+     它排在全部效果之后，所以顺便证明效果没有被提前的返回截断。 */
+  if (fx.run_counter >= 0) {
+    const std::string slot = "#SIMULATION_STATE + " + std::to_string(fx.run_counter);
+    out << kIndent << "store(" << slot << ", U64 load(<U64>, " << slot << ") + 1)\n";
   }
   return out.str();
 }

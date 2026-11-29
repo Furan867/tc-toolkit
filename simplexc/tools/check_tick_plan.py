@@ -247,12 +247,13 @@ print("SEEN " + json.dumps(seen))
 
 def run_arm(program: Path, blob: Path, fixture: Path,
             work: Path) -> tuple[list[list[int]], list[int]]:
-    harness, gdb_path = work / "harness.py", work / "sites.gdb"
+    work.mkdir(parents=True, exist_ok=True)
+    harness, gdb_path = (work / "harness.py").resolve(), (work / "sites.gdb").resolve()
     harness.write_text(HARNESS.format(host_dir=HOST_DIR, host_py=HOST_DIR / "host.py",
                                       gdb_path=gdb_path), encoding="utf-8")
     cmd = [tool("gdb"), "-nx", "-batch", "-ex", "set pagination off", "-ex", "set confirm off",
            "-ex", "run", "-ex", f"source {gdb_path.as_posix()}", "-ex", "continue", "-ex", "kill",
-           "--args", sys.executable, harness, program, blob, json.dumps(PQ),
+           "--args", sys.executable, harness, program.resolve(), Path(blob).resolve(), json.dumps(PQ),
            str(2000), str(2008), str(region_span(program)[0]), str(region_span(program)[1]),
            str(state_slot(fixture, "p")), str(state_slot(fixture, "q")),
            json.dumps(seeds(fixture))]
@@ -269,6 +270,82 @@ def run_arm(program: Path, blob: Path, fixture: Path,
         print(r.stdout[-4000:], r.stderr[-4000:], file=sys.stderr)
         raise SystemExit("宿主没跑出逐拍结果")
     return seen, [hits.get(n, 0) for n in range(len(PQ))]
+
+
+SINGLE = '''import ctypes, json, sys, importlib.util
+from pathlib import Path
+def load(p, n):
+    s = importlib.util.spec_from_file_location(n, p)
+    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+sys.path.insert(0, r"{host_dir}")
+support = load(r"{host_py}", "host")
+src, blob, target = sys.argv[1], sys.argv[2], int(sys.argv[3])
+y_slot, z_slot, diag_slot, counter_slot = (int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]),
+                                           int(sys.argv[7]))
+p_slot, q_slot, pv, qv = (int(sys.argv[8]), int(sys.argv[9]), int(sys.argv[10]), int(sys.argv[11]))
+seeds = json.loads(sys.argv[12])
+data = Path(blob).read_bytes()
+spec = support.simspec.SimSpec.parse(src)
+entry = int(Path(blob + ".entry").read_text(encoding="ascii"), 16)
+sim = support.Host(spec, data, entry, verbose=False, budget=30,
+                    stub_path=support.sidecar_path_for(blob))
+support.install_veh(lambda: sim.code_alloc, lambda: sim.dll_base)
+sim.setup()
+base = spec.addr("SIMULATION_STATE")
+rd = lambda slot: ctypes.c_uint64.from_address(base + slot).value
+try:
+    for slot, val in seeds:
+        ctypes.memmove(base + slot, int(val).to_bytes(8, "little"), 8)
+    for slot, val in ((p_slot, pv), (q_slot, qv)):
+        ctypes.memmove(base + slot, int(val).to_bytes(8, "little"), 8)
+    # 一次 run，目标超过停机点：停机如果生效，它必须自己提前结束。
+    snap = sim.tick(target)
+    print("ONE " + json.dumps({"reason": snap["reason"], "sim_cycle": snap["sim_cycle"],
+                               "counter": rd(counter_slot), "diag": rd(diag_slot),
+                               "y": rd(y_slot), "z": rd(z_slot)}), flush=True)
+finally:
+    sim.close()
+'''
+
+
+def run_once(program: Path, blob: Path, fixture: Path, work: Path, target: int,
+             pv: int, qv: int) -> dict:
+    """**一次** run（target 超过停机点），读回执行计数、诊断拍号与两个输出。
+
+    为什么必须这样：每拍重发 run 的写法无法区分「停机生效」与「停机没生效」—— 两次 run 之间
+    拍号与批次状态都被重新驱动，停机会被下一次 run 掩盖。验收壳原先正是这个形状，退回成立。
+    """
+    work.mkdir(parents=True, exist_ok=True)
+    harness = (work / "single.py").resolve()
+    harness.write_text(SINGLE.replace("{host_dir}", str(HOST_DIR))
+                        .replace("{host_py}", str(HOST_DIR / "host.py")), encoding="utf-8")
+    cmd = [sys.executable, harness, program.resolve(), Path(blob).resolve(), str(target),
+           str(2000), str(2008),
+           str(diag_slot(fixture)), str(run_counter_slot(fixture)),
+           str(state_slot(fixture, "p")), str(state_slot(fixture, "q")), str(pv), str(qv),
+           json.dumps(seeds(fixture))]
+    r = run(cmd, cwd=work)
+    for line in r.stdout.splitlines():
+        if line.startswith("ONE "):
+            return json.loads(line[4:])
+    print(r.stdout[-4000:], r.stderr[-4000:], file=sys.stderr)
+    raise SystemExit("单次 run 没有返回结果")
+
+
+def diag_slot(path: Path) -> int:
+    for line in fixture_lines(path):
+        t = line.split("#", 1)[0].split()
+        if t[:1] == ["effect"] and len(t) >= 3 and t[1] == "diag":
+            return int(t[2])
+    raise SystemExit(f"夹具 {path} 没有 diag 效果")
+
+
+def run_counter_slot(path: Path) -> int:
+    for line in fixture_lines(path):
+        t = line.split("#", 1)[0].split()
+        if t[:1] == ["run_counter"]:
+            return int(t[1])
+    raise SystemExit(f"夹具 {path} 没有 run_counter")
 
 
 def xy(seen) -> list[list[int]]:
@@ -292,15 +369,13 @@ def replay_fixture(work: Path) -> Path:
 
 
 def halt_fixture(work: Path) -> Path:
-    """第 3 拍 `halt`：只设置停机条件，该拍效果仍要提交。"""
+    """钉住第 3 拍 `halt`。基础夹具（`shared_div.txt`）里已经有 `halt_tick 3` 与 `effect halt`，
+    所以这里只把 `halt_tick` 写成判据用的值，不再插入第二份 —— 否则生成稿会有两个 halt 块，
+    改掉其中一处停机仍然生效（这正是被退回的那个反例形状）。"""
     out = []
     for line in fixture_lines(TESTDATA / "shared_div.txt"):
         t = line.split("#", 1)[0].split()
-        out.append(line)
-        if t == ["reader", "replay", "f", "q"]:
-            out.append("effect halt")
-        if t[:1] == ["ticks"]:
-            out.append("halt_tick 3")
+        out.append(f"halt_tick {HALT_TICK}" if t[:1] == ["halt_tick"] else line)
     dest = work / "fx_halt.txt"
     dest.write_text("\n".join(out) + "\n", encoding="utf-8")
     return dest
@@ -423,17 +498,54 @@ def group_mutant(work: Path) -> None:
 
 
 def group_halt(work: Path) -> None:
-    """第 3 拍 `halt`：其后效果同拍仍提交，停机拍一致。"""
+    """停机判据：**一次** target 超过停机点的 run，核对首次停机、同拍提交、后续拍未执行。
+
+    这条组原先每拍重发一次 run，因此无法证明停机：两次 run 之间拍号与批次状态被重新驱动，
+    「halt 生效」与「halt 根本没生效」得到的逐拍输出完全一样（顶层复核已用
+    `if cycle == 999` 的改写版证明这种写法全绿）。现在改成一次 run + 三个独立不变量：
+
+    | 不变量 | 含义 |
+    |---|---|
+    | `run_counter == halt_tick + 2` | 单拍体只执行了 halt 拍及其之前，**后续拍没有发生**（`cycle` 初值 -1，所以 -1..halt_tick 共 halt_tick+2 次） |
+    | `diag == halt_tick` | 停机那一拍的诊断已提交 |
+    | `y,z` 与参考在该拍的值相同 | 同拍的 `state` 写入也提交了（不是提前返回） |
+    """
     fx = halt_fixture(work)
     out = work / "halt"
     plan(fx, out)
     program = out / "shared_div.si"
-    if "halt()" not in program.read_text(encoding="utf-8"):
+    body = program.read_text(encoding="utf-8")
+    if "halt()" not in body:
         fail("halt 没有被发射")
         return
     blob, _ = compile_arm(program, out, "shared_div")
-    seen, calls = run_arm(program, blob, fx, out)
+    # 一次 run，目标远超停机点（9 拍 vs halt_tick=3）。p/q 全开，让该拍确有可观察输出。
+    target = HALT_TICK + 5
+    got = run_once(program, blob, fx, out, target, 1, 1)
     ref = reference(fx)
+
+    # `cycle` 初值 -1（`reset_sim`），所以执行到 halt 拍共 halt_tick + 2 次；一路跑到 target 则是
+    # target + 1 次。两个数差着 target - halt_tick，任何「停机没生效」都跑不出期望值。
+    want_calls = HALT_TICK + 2
+    if got["counter"] == want_calls:
+        ok(f"首次在第 {HALT_TICK} 拍停止（单拍体执行 {got['counter']} 次，目标 {target} 拍）")
+    else:
+        fail(f"停机没有生效：单拍体执行 {got['counter']} 次（目标 {target} 拍，期望 "
+             f"{want_calls} 次）")
+
+    if got["diag"] == HALT_TICK:
+        ok(f"停机拍的诊断已提交（diag={got['diag']}）")
+    else:
+        fail(f"停机拍的诊断错误：diag={got['diag']}，期望 {HALT_TICK}")
+
+    want = ref[HALT_TICK]
+    if [got["y"], got["z"]] == want:
+        ok(f"同拍的 state 写入已提交 {[got['y'], got['z']]} == {want}")
+    else:
+        fail(f"同拍的 state 写入不对：{[got['y'], got['z']]} ≠ {want}")
+
+    # 同一次 run 内仍要证明「计算真的被执行了」（否则停机判据会被空转满足）。
+    seen, calls = run_arm(program, blob, fx, out)
     if xy(seen) != ref:
         fail(f"halt 臂逐拍输出 {xy(seen)} ≠ 参考 {ref}")
     else:
@@ -442,6 +554,29 @@ def group_halt(work: Path) -> None:
         fail(f"halt 臂机器码 div 命中 {calls} ≠ {EXPECTED_CALLS}")
     else:
         ok(f"halt 臂机器码 div 命中 {calls}")
+
+
+def group_halt_mutant(work: Path) -> None:
+    """必败负例：把生成稿的停机条件改成不可达（`cycle == 999`），停机组必须变红。"""
+    out = work / "halt_unreachable"
+    plan(halt_fixture(work), out)
+    program = out / "shared_div.si"
+    text = program.read_text(encoding="utf-8")
+    needle = f"if cycle == {HALT_TICK} {{"
+    if needle not in text:
+        fail(f"生成稿里没有 {needle!r}，反射例无法构造")
+        return
+    broken = out / "halt_unreachable.si"
+    broken.write_text(text.replace(needle, "if cycle == 999 {", 1), encoding="utf-8")
+    blob, _ = compile_arm(broken, out, "shared_div")
+    fx = halt_fixture(work)
+    got = run_once(broken, blob, fx, out, HALT_TICK + 5, 1, 1)
+    if got["counter"] == HALT_TICK + 2:
+        fail(f"停机不可达的改写版仍报「停在第 {HALT_TICK} 拍」—— 判据无法击穿")
+    elif got["counter"] == HALT_TICK + 5 + 1:
+        ok(f"停机不可达的改写版被执行计数击穿（counter={got['counter']}，一路跑到目标）")
+    else:
+        fail(f"停机不可达的改写版计数 {got['counter']} 既不是停机值也不是目标值")
 
 
 def group_fallback(work: Path) -> None:
@@ -535,6 +670,7 @@ GROUPS = {
     "disasm": group_disasm,
     "mutant": group_mutant,
     "halt": group_halt,
+    "halt_mutant": group_halt_mutant,
     "fallback": group_fallback,
 }
 

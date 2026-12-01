@@ -2,7 +2,7 @@
 
 ## 候选增量：在按需除法上叠加符号位广播折叠
 
-同一 RV32IM request 2 归档 SI、同一 B1 冻结的 `3419acb8…` simplexc/O2。对照只开 `--division-demand`，候选再加 `--fold-bit-broadcasts`。两臂均命中一组门控除法，完整产物从 24476 降至 24348 字节。启动五拍符合独立指令推导且两臂逐拍相同；真实 RAM 262144 拍和诊断 ROM 18 拍的提交点、PC/取指/下一 PC、32 寄存器与七区摘要相同。另做机器码计数和实机对照后才能判断增量收益；字节数不等于性能。
+同一 RV32IM request 2 归档 SI、同一 B1 冻结的 `3419acb8…` simplexc/O2。对照只开 `--division-demand`，候选再加 `--fold-bit-broadcasts`。两臂均命中一组门控除法，完整产物从 24476 降至 24348 字节。启动五拍符合独立指令推导且两臂逐拍相同；真实 RAM 262144 拍和诊断 ROM 18 拍的提交点、PC/取指/下一 PC、32 寄存器与七区摘要相同。对同一输入另外导出未插桩 COFF，产物仍与回放的 bin 逐字节相同。`objdump --disassemble=tc_main` 的静态指令行 4399→4381，其中 `imul` 17→11、`div` 仍为 5 个站点。[反汇编](../../tmp/shared-run/flag-pair-native-ElY6bc/) 这不是每拍执行次数，也不用于推算实机增益。
 
 [复跑包装](../../tmp/shared-run/check_rv32im_flag_pair.py) 复用 `simplexc/tools/check_rv32im_archive.py` 的原版宿主、RAM 身份和独立期望。`TC_FLAG_PAIR_ORIGINAL='--division-demand'`、`TC_FLAG_PAIR_CANDIDATE='--division-demand --fold-bit-broadcasts'`，`--candidate` 传同一份 `--archive` 下的 `request.si`，分别不传窗口、传 `--commit-window archive`、传 `--commit-window diagnostic`。编译日志含实际 CLI 参数和输入摘要。[启动](../../tmp/shared-run/flag-pair-WoU2Jj/) · [RAM](../../tmp/shared-run/flag-pair-2L7BBC/) · [诊断](../../tmp/shared-run/flag-pair-V1LltI/)
 

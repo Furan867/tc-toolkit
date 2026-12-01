@@ -26,7 +26,9 @@
 
 ## 独立离线补证
 
-用同一冻结 CLI/O2、相同 SI 分别关闭和打开 `--division-demand`：Counter request 4、语料 `002` 的 bin、entry、stubs 字节相等；语料 `178` 命中一组，原序和候选以原 SI 的独立宿主运行 128 拍，六个区域的每拍摘要、测试结果和结束状态一致。状态摘要确实随拍变化。`178` 正例不算非 CPU 实机成绩，也不用于推算总体收益。[产物与双臂输出](../../tmp/shared-run/division-noncpu-zLDCy1/)复跑见证据目录的 `src/resume_thread_probe.py`、`resume-thread-default/`、`resume-thread-hotcpu19/` 与 `resume-thread-hotcpu19-r2/`。
+用同一冻结 CLI/O2、相同 SI 分别关闭和打开 `--division-demand`：Counter request 4、语料 `002` 的 bin、entry、stubs 字节相等；语料 `178` 命中一组，原序和候选以原 SI 的独立宿主运行 128 拍，六个区域的每拍摘要、测试结果和结束状态一致。状态摘要确实随拍变化。`178` 正例不算非 CPU 实机成绩，也不用于推算总体收益。[产物与双臂输出](../../tmp/shared-run/division-noncpu-zLDCy1/)
+
+线程级诊断复跑见证据目录的 `src/resume_thread_probe.py`、`resume-thread-default/`、`resume-thread-hotcpu19/` 与 `resume-thread-hotcpu19-r2/`。
 
 从持久的 `../.wt/tc-toolkit/bench-owner-v2` 运行，仍需私有目录与输入自检、桌面空闲和唯一控制锁：
 

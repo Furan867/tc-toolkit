@@ -10,6 +10,17 @@ DECODER_2 = 44
 DECODER_3 = 45
 
 
+def output_value_bits(kind, pin):
+    if kind == ADD and pin in (0, 1):
+        return (32, 1)[pin]
+    if kind == MUL and pin == 0:
+        return 64
+    if ((kind == DECODER_2 and 0 <= pin < 4)
+            or (kind == DECODER_3 and 0 <= pin < 8)):
+        return 1
+    return None
+
+
 def _shape(row):
     inputs = tuple(port.bits for port in row.inputs)
     outputs = tuple(port.bits for port in row.outputs)

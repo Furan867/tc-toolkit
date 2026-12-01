@@ -11,11 +11,29 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import check_run_families as shared
-from arithmetic_run_family import ADD, DECODER_2, DECODER_3, FAMILIES, MUL, check_refresh_reference
+from arithmetic_run_family import (
+    ADD, DECODER_2, DECODER_3, FAMILIES, MUL, check_refresh_reference, output_value_bits,
+)
 from services.si_archive import Rejected
 
 
 COUNTS = {ADD: 7, MUL: 1, DECODER_2: 1, DECODER_3: 1}
+
+
+def check_reference_mutation(row, body, check):
+    if row.kind == ADD:
+        before, after = ' >> 32)', ' >> 31)'
+    elif row.kind == MUL:
+        before, after = ' * ', ' + '
+    else:
+        before, after = f'val{row.index} == 0', f'val{row.index} == 1'
+    mutated = [line.replace(before, after) for line in body]
+    shared.require(mutated != body, f'#{row.index}: reference mutation did not apply')
+    try:
+        check(row, mutated)
+    except Rejected:
+        return
+    raise Rejected(f'#{row.index}: reference accepted mutated arithmetic')
 
 
 def audit_archive(run_dir):
@@ -32,23 +50,27 @@ def audit_archive(run_dir):
             peers[port.net].append(port)
     lines = ['record\tkind\trecord_e0\tdirection\tpin\tnet\traw_bits\tvalue_bits\tpeers']
     for row in rows:
-        FAMILIES[row.kind].check_reference(row, run[row.index])
+        check_run_reference = FAMILIES[row.kind].check_reference
+        check_run_reference(row, run[row.index])
         check_refresh_reference(row, refresh[row.index])
+        check_reference_mutation(row, run[row.index], check_run_reference)
+        check_reference_mutation(row, refresh[row.index], check_refresh_reference)
         record_width, = unpack_from('<q', archive.records[row.index], 0xe0)
         expected_width = {ADD: 32, MUL: 64, DECODER_2: 2, DECODER_3: 2}[row.kind]
         shared.require(record_width == expected_width, f'#{row.index}: unexpected record +0xe0')
         for port in (*row.inputs, *row.outputs):
             net_peers = [peer for peer in peers[port.net] if peer != port]
-            bit_output = port.direction == 'out' and (
-                row.kind in (DECODER_2, DECODER_3) or (row.kind == ADD and port.pin == 1))
-            value_bits = 1 if bit_output else port.bits
-            if bit_output and port.bits == 2:
-                shared.require(not net_peers, f'#{row.index} pin {port.pin}: placeholder has peers')
+            value_bits = (output_value_bits(row.kind, port.pin)
+                          if port.direction == 'out' else port.bits)
+            if value_bits != port.bits:
+                shared.require(port.bits == 2 and value_bits == 1 and not net_peers,
+                               f'#{row.index} pin {port.pin}: unsupported peer or width mismatch')
             peer_ids = ','.join(f'{peer.record_index}:{peer.direction}{peer.pin}:{peer.bits}'
                                 for peer in net_peers)
             lines.append('\t'.join(map(str, (row.index, row.kind, record_width, port.direction,
                                              port.pin, port.net, port.bits, value_bits, peer_ids))))
-    print(f'PASS indexed run and refresh bodies {len(rows)}/{sum(COUNTS.values())}', flush=True)
+    print(f'PASS indexed run and refresh bodies {len(rows)}/{sum(COUNTS.values())}, '
+          f'{2 * len(rows)} mutated bodies rejected', flush=True)
     return rows, '\n'.join(lines) + '\n'
 
 
@@ -110,9 +132,10 @@ def check_normalized_packet(run_dir, cli, work, rows):
                 external[pin.net] = pin.bits
         outputs = []
         for pin in row.outputs:
-            if pin.bits == 2:
+            value_bits = output_value_bits(row.kind, pin.pin)
+            if pin.bits != value_bits:
                 # audit_archive independently tied the peer-free pin to the U1 run and refresh writes.
-                outputs.append(replace(pin, bits=1))
+                outputs.append(replace(pin, bits=value_bits))
                 boundaries[row.index, pin.pin] = False
             else:
                 net = ports.net(pin.net, identity=identity)

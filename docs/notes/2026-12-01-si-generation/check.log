@@ -1,0 +1,78 @@
+counter-v6-02b: request=4 N=53 ids(+/0/-)=51/1/1 ports=106 pins=147 blocks(refresh/run)=53/53 bytes=68856
+  phase=0 len=0 sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+  phase=1 len=216 sha256=55361ef5db36399654dab40b4d67fd7441be9ddd6eebf349e9df88b9245da5e8
+  phase=2 len=30320 sha256=787b189d30db7d69edc503a4d3c932b74526df83ab67bbe4532feab23e7cad67
+  phase=3 len=43232 sha256=d9c04153aef0e762779fa46affb0df3c9a2f8bb1be7c63e9339a943367b3e69d
+  phase=4 len=39358 sha256=637219517cef7e1725f879452254226493d446f37f3945c9cf19f37de1db9079
+  phase=5 len=50731 sha256=9f3edd5e687ee7d304a4093891e8504edaa3bb885f334ba182920f92088e7cbf
+  phase=6 len=82670 sha256=4493618b81990cecd93d8bb21096d0e49efff573adaf6769777987350dd57bd8
+  phase=7 len=63724 sha256=6f5e471cf6376ed34129623193e74d6b79f592af598a0d61a468ac7aded35bcd
+  phase=8 len=68856 sha256=8a2a31b9c6f207b3303df05fdf169240b48db3bf2f599fd12738d67b785062ea
+  phase=9 len=68856 sha256=8a2a31b9c6f207b3303df05fdf169240b48db3bf2f599fd12738d67b785062ea
+  missing run blocks=[]
+  LATE 4 -> 52 ('com_delay_line_word', 1659)
+rv32im-v6-02: request=2 N=692 ids(+/0/-)=598/90/4 ports=1384 pins=1913 blocks(refresh/run)=682/682 bytes=359627
+  phase=0 len=0 sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+  phase=1 len=216 sha256=1ea1f7aa9ed239726ea05ee7a3bc0266d433e3d1978ba0c0795f5ba716c85a73
+  phase=2 len=393272 sha256=ece10141ad9ffedc941371db5955ca02bb46026184f3da60cedf38fec4833f9e
+  phase=3 len=562800 sha256=6e7b5998fe33bce6a9a89f1d6cfbd58c67391c438c79b34058d4aad7280c9a87
+  phase=4 len=403717 sha256=6c3611d32efccdb270af336335cb338245be8e7e06abefed5d973e28a87d0f13
+  phase=5 len=246188 sha256=504d00084cb5d78ef0c08ac67177570d6cc0e775ab345b960791580c40bd27e2
+  phase=6 len=640961 sha256=c6fc95f666302e31bf263c37b2df3ac21687083681070416a6cf6a1762ccb11c
+  phase=7 len=356002 sha256=d7396b659f8df5622577ae18cab3ca2565f8619f8825ddc2393904518b408f5b
+  phase=8 len=359627 sha256=959be75f720a0971cc6a414ae3878519aaaeba84287a3d3a7174da1279dad950
+  phase=9 len=359627 sha256=959be75f720a0971cc6a414ae3878519aaaeba84287a3d3a7174da1279dad950
+  missing run blocks=[490, 495, 649, 654, 659, 664, 669, 674, 679, 684]
+  LATE 50 -> 688 ('com_register_word', 9605)
+  LATE 64 -> 689 ('com_delay_line_word', 7649)
+  LATE 211 -> 690 ('com_delay_line_word', 10316)
+  LATE 216 -> 691 ('com_delay_line_bit', 7339)
+Counter: port +8 value 295 members
+  43:out:0 fields=(1, 295, 1, 1, 301, 1, 1, 1, 196615, 136)
+  44:out:0 fields=(1, 295, 1, 1, 307, 1, 1, 1, 393223, 136)
+  45:out:0 fields=(1, 295, 1, 1, 299, 1, 1, 1, 131079, 136)
+  46:out:0 fields=(1, 295, 1, 1, 305, 1, 1, 1, 327687, 136)
+  47:out:0 fields=(1, 295, 1, 1, 309, 1, 1, 1, 458759, 136)
+  48:out:0 fields=(1, 295, 1, 1, 297, 1, 1, 1, 65543, 136)
+  49:out:0 fields=(1, 295, 1, 1, 303, 1, 1, 1, 262151, 136)
+  50:in:1 fields=(1, 295, 1, 1, 295, 1, 1, 1, 7, 136)
+Counter: selected blocks; port tuple = (+8,+10,+18byte,+20,+38)
+  index=4 kind=55 ('com_delay_line_word', 1302, 8) [[], [(260, 1, 0, 261, 8)]]
+  index=5 kind=42 ('com_mux', 1654, 8) [[(378, 1, 0, 378, 1), (374, 1, 0, 374, 8), (376, 1, 0, 376, 8)], [(380, 1, 0, 381, 8)]]
+  index=12 kind=12 ('com_switch_bit', 1527, 2) [[(290, 1, 0, 290, 1), (258, 1, 0, 258, 1)], [(367, 1, 1, 369, 1)]]
+  index=21 kind=17 ('com_splitter_bit_8', 1309, 2) [[(260, 1, 0, 260, 8)], [(262, 1, 0, 263, 1), (264, 1, 0, 265, 1), (266, 1, 0, 267, 1), (268, 1, 0, 269, 1), (270, 1, 0, 271, 1), (272, 1, 0, 273, 1), (274, 1, 0, 275, 1), (276, 1, 0, 277, 1)]]
+  index=47 kind=12 ('com_switch_bit', 1542, 2) [[(292, 1, 0, 292, 1), (256, 1, 0, 256, 1)], [(295, 1, 1, 309, 1)]]
+  index=48 kind=12 ('com_switch_bit', 1347, 2) [[(282, 1, 0, 282, 1), (256, 1, 0, 256, 1)], [(295, 1, 1, 297, 1)]]
+  index=49 kind=12 ('com_switch_bit', 1332, 2) [[(280, 1, 0, 280, 1), (256, 1, 0, 256, 1)], [(295, 1, 1, 303, 1)]]
+  index=50 kind=10 ('com_xor_bit', 1554, 2) [[(278, 1, 0, 278, 1), (295, 1, 1, 295, 1)], [(310, 1, 0, 311, 1)]]
+  index=52 kind=55 ('com_delay_line_word', 1659, 8) [[(380, 1, 0, 380, 8)], []]
+RV32IM: port +8 value 2154 members
+  3:out:0 fields=(1, 2154, 4, 1, 2179, 4, 1, 32, 327685, 142)
+  28:out:0 fields=(1, 2154, 4, 1, 2174, 4, 1, 32, 262149, 142)
+  54:out:0 fields=(1, 2154, 4, 1, 2169, 4, 1, 32, 196613, 142)
+  55:out:0 fields=(1, 2154, 4, 1, 2159, 4, 1, 32, 65541, 142)
+  56:out:0 fields=(1, 2154, 4, 1, 2164, 4, 1, 32, 131077, 142)
+  77:in:4 fields=(1, 2154, 4, 1, 2154, 4, 1, 32, 1, 0)
+  290:in:0 fields=(1, 2154, 4, 1, 2154, 4, 1, 32, 5, 142)
+RV32IM: selected blocks; port tuple = (+8,+10,+18byte,+20,+38)
+  index=3 kind=54 ('com_load_port', 9631, 32) [[(2111, 1, 1, 2111, 1), (2115, 4, 1, 2115, 32), (1, 256, 1, 1, 0)], [(2154, 4, 1, 2179, 32), (2184, 1, 1, 2186, 8)]]
+  index=28 kind=54 ('com_load_port', 9620, 32) [[(2089, 1, 1, 2089, 1), (2115, 4, 1, 2115, 32), (1, 256, 1, 1, 0)], [(2154, 4, 1, 2174, 32), (2148, 1, 1, 2152, 8)]]
+  index=54 kind=25 ('com_switch_word', 9409, 32) [[(2057, 1, 1, 2057, 1), (2066, 4, 0, 2066, 32)], [(2154, 4, 1, 2169, 32)]]
+  index=55 kind=25 ('com_switch_word', 9612, 32) [[(2145, 1, 0, 2145, 1), (1046, 4, 0, 1046, 32)], [(2154, 4, 1, 2159, 32)]]
+  index=56 kind=25 ('com_switch_word', 9592, 32) [[(2143, 1, 0, 2143, 1), (1014, 4, 0, 1014, 32)], [(2154, 4, 1, 2164, 32)]]
+  index=77 kind=78 ('com_custom', 7467, 8) [[(1153, 4, 1, 1153, 32), (1383, 4, 1, 1383, 32), (1864, 4, 1, 1864, 32), (2332, 4, 1, 2332, 32), (2154, 4, 1, 2154, 32)], [(1579, 1, 0, 1579, 1), (1952, 4, 1, 1952, 32), (2806, 4, 1, 2806, 32), (1583, 1, 0, 1583, 1), (1726, 1, 1, 1726, 1), (2730, 4, 1, 2730, 32)]]
+  index=290 kind=80 ('com_cc_input_buffer', 9646, 32) [[(2154, 4, 1, 2154, 32)], [(2189, 4, 0, 2193, 32)]]
+RV32IM AND/register: port +8 value 766 members
+  373:out:0 fields=(0, 766, 1, 0, 767, 1, 0, 1, 1, 0)
+  570:in:0 fields=(0, 766, 1, 0, 766, 1, 0, 1, 1, 0)
+RV32IM AND/register: selected blocks; port tuple = (+8,+10,+18byte,+20,+38)
+  index=50 kind=39 ('com_register_word', 7512, 32) [[], [(1014, 4, 0, 1018, 32)]]
+  index=373 kind=4 ('com_and_bit', 7074, 2) [[(760, 1, 0, 760, 1), (764, 1, 0, 764, 1)], [(766, 1, 0, 767, 1)]]
+  index=688 kind=39 ('com_register_word', 9605, 32) [[(2145, 1, 0, 2145, 1), (1038, 4, 0, 1038, 32)], []]
+  kinds: 0:com_none@0x140227e30, 2:com_on@0x14023a799, 3:com_not_bit@0x14023a653, 10:com_xor_bit@0x1402392ef, 12:com_switch_bit@0x140238fe0, 16:com_maker_bit_8@0x14022e404, 17:com_splitter_bit_8@0x14022d87b, 42:com_mux@0x140238a60, 55:com_delay_line_word@0x14022a814, 60:com_level_input_1_pin@0x140227e30, 61:com_level_input_word@0x140227e30, 69:com_level_output_word@0x14022a3ad
+  kinds: 0:com_none@0x140227e30, 1:com_off@0x14022ab20, 2:com_on@0x14023a799, 3:com_not_bit@0x14023a653, 4:com_and_bit@0x140239e07, 7:com_or_bit@0x140239fd5, 8:com_or_3_bit@0x14023a3b2, 9:com_nor_bit@0x140238d05, 10:com_xor_bit@0x1402392ef, 12:com_switch_bit@0x140238fe0, 13:com_delay_line_bit@0x140238f18, 16:com_maker_bit_8@0x14022e404, 17:com_splitter_bit_8@0x14022d87b, 18:com_not_word@0x14023797e, 19:com_or_word@0x14023776f, 20:com_and_word@0x14023755e, 23:com_xor_word@0x140236f1f, 25:com_switch_word@0x140236c0d, 26:com_equal@0x140236a09, 27:com_less_u@0x1402367c9, 28:com_less_s@0x14023641f, 29:com_neg@0x1402362d3, 30:com_add@0x1402357ea, 31:com_mul@0x14023b308, 32:com_div@0x14023aa91, 33:com_lsl@0x14023a7ea, 34:com_lsr@0x14023ead4, 37:com_asr@0x14023e320, 39:com_register_word@0x14022a8d8, 42:com_mux@0x140238a60, 44:com_decoder_2@0x14023d2f6, 45:com_decoder_3@0x14023c530, 46:com_constant@0x14023efda, 47:com_splitter_word_2@0x14023fa07, 51:com_probe_wire_asm@0x140227e30, 54:com_load_port@0x14023bebe, 55:com_delay_line_word@0x14022a814, 56:com_store_port@0x140237aa2, 78:com_custom@0x140227e30, 80:com_cc_input_buffer@0x140232890, 84:com_probe_wire_bit@0x140227e30, 85:com_probe_wire_word@0x140227e30, 87:com_halt@0x140232574, 90:com_static_value@0x14023247a, 91:com_screen@0x14023090d, 92:com_time@0x1402308b1, 93:com_keyboard@0x14022f31b, 94:com_static_eval@0x14022f2a1, 97:com_maker_word_4@0x140231ae0, 98:com_maker_word_8@0x14022cabc, 99:com_splitter_word_4@0x14022be54, 101:com_static_indexer@0x14022a0a5
+  delay model: run output=7 following refresh output=7 pending=21
+  delay model: run output=21 following refresh output=21 pending=184
+  delay model: run output=184 following refresh output=184 pending=45
+  bus model: exhaustive enabled values for U1/U2/U4, 0 to 3 drivers; all assertions hold
+PASS

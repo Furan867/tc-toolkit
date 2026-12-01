@@ -229,22 +229,17 @@ public:
                 require(port != pins.out.end(), "single-driver net has no output pin");
                 const auto bound = output_boundaries_.find({driver, port->first});
                 external_output = bound != output_boundaries_.end() && bound->second.complete;
-                if (kind(driver) == Kind::cc_input_buffer) {
+                const auto driver_kind = kind(driver);
+                if (driver_kind == Kind::cc_input_buffer) {
                     require(external_output,
                             "unknown input buffer boundary readers at record " + std::to_string(driver));
-                } else if (is_constant_source(kind(driver)) && external_output) {
-                    external_output = kind(driver) == Kind::static_value || bound->second.has_out_of_region_readers;
-                } else if (kind(driver) == Kind::static_indexer_config) {
+                } else if (is_constant_source(driver_kind) && external_output) {
+                    external_output = driver_kind == Kind::static_value || bound->second.has_out_of_region_readers;
+                } else if (driver_kind == Kind::static_indexer_config) {
                     external_output = bound != output_boundaries_.end() && !bound->second.closed();
-                } else if (packing_shape(kind(driver))) {
-                    external_output = std::ranges::any_of(pins_.at(driver).out, [&](const auto& entry) {
-                        const auto boundary = output_boundaries_.find({driver, entry.first});
-                        return entry.second->net == id && boundary != output_boundaries_.end() &&
-                               boundary->second.complete;
-                    });
                 }
                 // The legacy slice rewrite retains the original consumers and does not move definitions.
-                if (kind(driver) == Kind::static_indexer && bound != output_boundaries_.end()) {
+                if (driver_kind == Kind::static_indexer && bound != output_boundaries_.end()) {
                     const auto data = pins.in.find(0);
                     external_output |= data != pins.in.end() &&
                         std::ranges::find(bindings_.static_indexer_external_nets, data->second->net) !=

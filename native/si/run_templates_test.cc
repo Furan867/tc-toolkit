@@ -238,12 +238,12 @@ void check_unread_u2_equality_output() {
     expect_rejected(request, unknown, "unknown output boundary readers");
     auto outside = bindings;
     outside.output_boundaries.front().readers.has_out_of_region_readers = true;
-    expect_rejected(request, outside, "U2 equality output requires a proven empty reader boundary");
+    expect_rejected(request, outside, "U2 output carrying U1 requires a proven empty reader boundary");
     request.records.push_back({27, 26, 2});
     request.actions.push_back({27, Phase::early});
     request.ports.insert(request.ports.end(), {{27, in, 0, 120, 2}, {27, in, 1, 100, 4}, {27, out, 0, 121, 1}});
     bindings.output_boundaries.push_back({27, 0, {true, {}}});
-    expect_rejected(request, bindings, "U2 equality output requires a proven empty reader boundary");
+    expect_rejected(request, bindings, "U2 output carrying U1 requires a proven empty reader boundary");
     std::cout << "PASS unread U2 equality output retains U1 operation\n";
 }
 

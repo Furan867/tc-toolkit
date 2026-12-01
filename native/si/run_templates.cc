@@ -20,8 +20,9 @@ enum class Kind : std::uint32_t {
     nor_bit = 9, xor_bit = 10, switch_bit = 12, delay_line_bit = 13,
     maker_bit_8 = 16, splitter_bit_8 = 17, not_word = 18, or_word = 19, and_word = 20, xor_word = 23,
     switch_word = 25, equal_word = 26, less_unsigned_word = 27, less_signed_word = 28,
-    neg_word = 29, div_word = 32, lsl_word = 33, lsr_word = 34, asr_word = 37,
-    register_word = 39, mux = 42, constant = 46, splitter_word_2 = 47, probe_wire_asm = 51, load_port = 54, delay_line_word = 55, store_port = 56,
+    neg_word = 29, add_word = 30, mul_word = 31, div_word = 32, lsl_word = 33, lsr_word = 34, asr_word = 37,
+    register_word = 39, mux = 42, decoder_2 = 44, decoder_3 = 45,
+    constant = 46, splitter_word_2 = 47, probe_wire_asm = 51, load_port = 54, delay_line_word = 55, store_port = 56,
     level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, custom = 78,
     cc_input_buffer = 80, probe_wire_bit = 84, probe_wire_word = 85, static_value = 90, static_eval = 94,
     maker_word_4 = 97, maker_word_8 = 98, splitter_word_4 = 99,
@@ -98,6 +99,11 @@ bool is_static_shape_source(Kind kind) {
     return kind == Kind::static_value || kind == Kind::static_eval;
 }
 
+bool supports_unread_u2_u1_output(Kind kind, std::uint32_t pin) {
+    return (kind == Kind::equal_word && pin == 0) || (kind == Kind::add_word && pin == 1) ||
+           (kind == Kind::decoder_2 && pin < 4) || (kind == Kind::decoder_3 && pin < 8);
+}
+
 bool is_constant_source(Kind kind) {
     return kind == Kind::off || kind == Kind::on || kind == Kind::constant || kind == Kind::static_value;
 }
@@ -129,6 +135,11 @@ std::optional<PackingShape> packing_shape(Kind kind) {
 bool has_disconnected_packing_input(Kind kind) {
     return kind == Kind::maker_word_4 || kind == Kind::splitter_word_4 ||
            kind == Kind::concatenator_4 || kind == Kind::concatenator_8;
+}
+
+bool disconnected_add_carry(Kind kind, const Port& port) {
+    return kind == Kind::add_word && port.direction == PortDirection::input &&
+           port.pin == 2 && port.net == unconnected_net && port.bits == 0;
 }
 
 bool is_static_indexer(Kind kind) {
@@ -252,6 +263,10 @@ public:
             if (const auto* rule = pure_rule(port_kind); rule && port.net == unconnected_net) {
                 require(!output && port.bits == 0, "invalid disconnected pure operation port");
                 require(zero_default_pin(rule->op, port.pin), "unsupported disconnected pure input");
+                continue;
+            }
+            if (port_kind == Kind::add_word && (port.net <= unconnected_net || port.bits == 0)) {
+                require(disconnected_add_carry(port_kind, port), "invalid disconnected add port");
                 continue;
             }
             require(is_unsigned_value_width(port.bits), "unsupported net width");
@@ -602,10 +617,21 @@ private:
     }
 
     void publish(std::uint32_t pin, ValueId value) {
-        auto& net = nets_.at(output_net(pin));
+        const auto id = output_net(pin);
+        auto& net = nets_.at(id);
         require(net.drivers.size() == 1 && net.emitted_drivers == 0, "unexpected shared output net");
-        require(net.bits == static_cast<std::uint32_t>(graph_.definitions.at(value.index).width),
-                "template output width mismatch");
+        const auto width = graph_.definitions.at(value.index).width;
+        if (net.bits == 2 && width == Width::u1 &&
+            supports_unread_u2_u1_output(kind(action_.record_index), pin)) {
+            const auto boundary = output_boundaries_.find({action_.record_index, pin});
+            require(boundary != output_boundaries_.end() && boundary->second.closed() &&
+                    net.readers.empty() && std::ranges::count(graph_.request.ports, id, &Port::net) == 1,
+                    "U2 output carrying U1 requires a proven empty reader boundary");
+            // A value published on the physical port must fit its declared width.
+            value = define(Width::u2, Convert{value});
+        } else {
+            require(net.bits == static_cast<std::uint32_t>(width), "template output width mismatch");
+        }
         net.value = value;
         ++net.emitted_drivers;
         bind_output_boundary(pin, value);
@@ -675,14 +701,6 @@ private:
         const auto output_bits = nets_.at(output_net(0)).bits;
         auto data_bits = output_bits;
         if (comparison(op)) {
-            if (op == PureOp::equal && output_bits == 2) {
-                const auto boundary = output_boundaries_.find({action_.record_index, 0});
-                require(boundary != output_boundaries_.end() && boundary->second.closed() &&
-                        nets_.at(output_net(0)).readers.empty(),
-                        "U2 equality output requires a proven empty reader boundary");
-            } else {
-                require(output_bits == 1, "template output width mismatch");
-            }
             data_bits = std::max(input_port(0).bits, input_port(1).bits);
         }
         require(data_bits > 0 && std::ranges::find(rule.data_widths, data_bits) != rule.data_widths.end(),
@@ -723,8 +741,6 @@ private:
             result = define(width, Select{read_pin(0, Width::u1), read(2), read(1)});
             break;
         }
-        // The comparison itself produces U1 even when its unused port allocates U2.
-        if (op == PureOp::equal && output_bits == 2) result = define(static_cast<Width>(output_bits), Convert{result});
         publish(0, result);
     }
 
@@ -992,6 +1008,37 @@ private:
         publish(0, define(Width::u64, Constant{static_cast<std::uint64_t>(fields->word_size)}));
     }
 
+    void emit_add_word() {
+        arity(3, 2);
+        const auto lhs = define(Width::u33, Convert{read_pin(0, Width::u32)});
+        const auto rhs = define(Width::u33, Convert{read_pin(1, Width::u32)});
+        const auto carry = disconnected_add_carry(Kind::add_word, input_port(2))
+            ? define(Width::u33, Constant{0})
+            : define(Width::u33, Convert{read_pin(2, Width::u1)});
+        const auto pair = define(Width::u33, Binary{BitOp::add, lhs, rhs});
+        const auto sum = define(Width::u33, Binary{BitOp::add, pair, carry});
+        publish(0, define(Width::u32, Convert{sum}));
+        publish(1, define(Width::u1, ExtractBits{sum, 32}));
+    }
+
+    void emit_decoder(Kind component_kind) {
+        const bool has_inhibit = component_kind == Kind::decoder_3;
+        const auto outputs = has_inhibit ? 8u : 4u;
+        arity(has_inhibit ? 2 : 1, outputs);
+        auto address = read_pin(0, has_inhibit ? Width::u3 : Width::u2);
+        if (has_inhibit) {
+            const auto inhibit = read_pin(1, Width::u1);
+            const auto disabled = define(Width::u8, Constant{8});
+            const auto data = define(Width::u8, Convert{address});
+            address = define(Width::u8, Select{inhibit, disabled, data});
+        }
+        const auto width = has_inhibit ? Width::u8 : Width::u2;
+        for (std::uint8_t pin = 0; pin < outputs; ++pin) {
+            const auto match = define(width, Constant{pin});
+            publish(pin, define(Width::u1, UnsignedCompare{UnsignedRelation::equal, address, match}));
+        }
+    }
+
     void emit_action() {
         const auto record = action_.record_index;
         const auto component_kind = kind(record);
@@ -1004,6 +1051,18 @@ private:
             return;
         }
         switch (component_kind) {
+        case Kind::add_word:
+            emit_add_word();
+            return;
+        case Kind::mul_word:
+            arity(2, 1);
+            publish(0, define(Width::u64, Binary{BitOp::multiply,
+                                               read_pin(0, Width::u64), read_pin(1, Width::u64)}));
+            return;
+        case Kind::decoder_2:
+        case Kind::decoder_3:
+            emit_decoder(component_kind);
+            return;
         case Kind::none:
             arity(0, 0);
             require(this->record(record).permanent_id == 0, "unsupported empty record");

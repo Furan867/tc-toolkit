@@ -19,7 +19,8 @@ struct StateSlotId { std::uint32_t index; auto operator<=>(const StateSlotId&) c
 struct StateVersion { std::uint32_t index; auto operator<=>(const StateVersion&) const = default; };
 
 enum class Width : std::uint32_t {
-    u1 = 1, u3 = 3, u8 = 8, u12 = 12, u16 = 16, u20 = 20, u24 = 24, u27 = 27, u32 = 32, u64 = 64,
+    u1 = 1, u2 = 2, u3 = 3, u8 = 8, u12 = 12, u16 = 16, u20 = 20, u24 = 24, u27 = 27,
+    u32 = 32, u33 = 33, u64 = 64,
 };
 
 constexpr bool is_unsigned_value_width(std::uint32_t bits) {
@@ -125,7 +126,7 @@ struct SignedLess32 { ValueId lhs; ValueId rhs; };
 enum class ShiftOp { logical_left, logical_right, arithmetic_right };
 struct WordShift { ShiftOp op; ValueId word; ValueId count; };
 struct Concatenate { std::vector<ValueId> low_to_high; };
-enum class BitOp { add, bit_and, bit_or, bit_xor };
+enum class BitOp { add, multiply, bit_and, bit_or, bit_xor };
 struct Binary { BitOp op; ValueId lhs; ValueId rhs; };
 enum class DivModOp { quotient, remainder };
 struct UnsignedDivMod { DivModOp op; ValueId dividend; ValueId divisor; };

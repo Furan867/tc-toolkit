@@ -3,15 +3,16 @@
 
 顶层恢复顺序为[项目战略](strategy.md)、[技术设计](notes/2026-11-29-tc-execution-plan-design.md)、[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)。执行边界见[协同规约 §8](../.pi/prompts/dev-mode-v2.1.md#8-状态与恢复)。
 
-## 当前停点：独立 SI 发射路线已确认
+## 当前停点：独立 SI 发射路线与共用模型已确认
 
-- 长期实现完整独立 SI 生成器，先复用 `preorder` 结果独立生成 `mode_run` 电路段。先验原序语义，再在已验子集优化，并行扩展模板覆盖。[TC-SI 研究](notes/2026-12-01-si-generation/TC-SI.md) · [归档复跑](../tmp/si-emitter-review-P6BFtx/check.log)
-- 旧片段重组、原模板改序与 S2a/S2 从当前计划撤下，历史见 `eec523a` 和[旧接点复核](notes/2026-11-29-direct-generation-review.md)。新的独立 run 离线等价、实机接入和单拍优化尚未派单。
+- 当前阶段完整替换 `mode_run` 电路发射，按模板与公共机制分批，完整覆盖独立验收。优化沿用已知热点和既定算法，在相关语义等价后并行验证按需计算、条件专门化和执行计划搜索。跨 tick 独立取证。[TC-SI 研究](notes/2026-12-01-si-generation/TC-SI.md) · [归档复跑](../tmp/si-emitter-review-P6BFtx/check.log)
+- 下一步是[共用模型贯通](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md#1-交付与验收)。复用 M2 拓扑和 S1 反例，明确[共用接口](notes/2026-11-29-tc-execution-plan-design.md#共用模型与接口)并用真实归档验证。当前无实施任务在跑。
+- 旧片段重组、原模板改序与 S2a/S2 历史见 `eec523a` 和[旧接点复核](notes/2026-11-29-direct-generation-review.md)。
 - **E1/E2 已结案。** 顺序深拷与关键链分离、早晚动作和共享累积作为输入与语义证据。E2 超时，只收经复核的静态证据。[E1](../tmp/gen-seam/e1-review-susuSR/check.log) · [E2](../tmp/gen-seam/e2-review-sB3oX6/check.log)
 - **B1 离线已验收。** 已核旧收据及 B1.2 v3 的 21 项判据。正式 A/A 待接线冻结和单独实机授权。[旧收据复算](../tmp/post-g1/b1-review-2l4xn4/check.log) · [B1.2](../tmp/gen-seam/b12-final-CUut2p/check.log)
 - **P1/H1 已结案。** P1 保留候选来源的部分证据。H1 为固定源手选根的离线记录，未派 H2。[P1](../tmp/post-g1/p1/evidence.md) · [H1](../tmp/post-g1/h1/evidence.md)
 - **G1 结案未通过。** [复核](notes/2026-11-29-g1-s1-acceptance.md)保留错读者与私有槽缺口。原版 SI 生成报告旧单超时（todo `#3/#4`）。
-- 主工作树为 `feat/bench-sim`，保留原有工作区改动。
+- 主工作树为 `feat/bench-sim`。
 
 ## 已验收资产（不重做）
 

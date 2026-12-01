@@ -193,7 +193,8 @@ def check_bridge(archive_path: Path, work: Path, bridge: Path) -> None:
     missing_readers = missing_readers.replace(
         f'{reader["node"]} in {reader["pin"]} {PACK_NET} {reader["bits"]}\n', '', 1,
     )
-    check_bad_packet(bridge, work, missing_readers, 'net missing driver or reader')
+    check_bad_packet(bridge, work, missing_readers,
+                     f'unsupported port arity at record {reader["node"]}')
     for arm, region in [('original', original), ('demand', demand)]:
         candidate = work / f'{arm}.si'
         candidate.write_bytes(archive.source[:archive.start] + region + archive.source[archive.stop:])

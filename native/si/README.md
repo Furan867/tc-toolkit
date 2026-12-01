@@ -110,6 +110,24 @@ done
 
 `services/si_saved_indexers.py` 提供归档电路的配置解析。以上命令只需归档计划、暂存电路以及请求目录。旧 `check_slice101.py` 的原始存档字节交换和历史向量复跑仍使用原取证脚本和夹具。
 
+## RV32IM request 2 纯逻辑、比较与 MUX
+
+下列命令在同一张图中组合 16 个 kind，选取归档中的全部 148 条。固定 simplexc/O2 分别执行候选、原版和两种错误候选，并对照独立数值模型检查整页。逐记录发射结果和拒因见输出目录的 `records.tsv`。
+
+```sh
+tc_main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+PYTHONPATH="$tc_main/tmp/pydeps" python -X utf8 -B native/si/check_run_families.py \
+    --run "$tc_main/tmp/si-feedback/rv32im-v6-02" \
+    --cli "$tc_main/simplexc/build/simplexc_cli.exe" \
+    --registry pure_run_family --selection 1,2,3,4,7,8,9,10,18,19,20,23,26,27,28,42 \
+    --expected-count 148 --work tmp/shared-run/wave2/pure \
+    --expect-rejection '214=record #214: net 930: unknown direct driver cache timing' \
+    --expect-rejection '217=record #217: net 918: unknown direct driver cache timing' \
+    --expect-rejection '219=input net 920 depends on rejected records [217]'
+```
+
+148 条原版正文均匹配。145 条发射记录含所有 27 条 EQ、六条 U7 AND、34 条 MUX。#214 和 #217 读取延迟记录直接发布的旧态，端口绑定尚未核定相应缓存动作。#219 消费 #217。EQ #61、#237、#410 的物理端口宽度为 U2，归档中 run 和 refresh 均写 U1，且无读者。图以 U1 计算并转换为未读端口的 U2 宽度，存在读者或边界缺证时拒绝。
+
 其他纯组合族在自己的 Python 模块导出 `FAMILIES = {kind: FamilySpec(...)}`。`FamilySpec.label` 核对原版动作名，`check_reference(record, body)` 独立核对存档正文，`evaluate(record, inputs)` 接受输入 pin 到整数的映射，返回已发布输出 pin 到整数的映射。每条记录可以有零到多个输入和输出。`FamilyRecord.inputs` 与 `.outputs` 保留原始端口。如果端口中含配置针，`observed_outputs(record)` 返回有证发布的原始端口子集。共用驱动将该子集与图中实际发布逐 pin 比对。数值判据直接使用外部向量与原始网连接逐记录计算。需要存档常量时，`prepare(archive, run_dir, records)` 返回记录下标到 `SavedConstant(word_size, config_length, setting)` 的映射。驱动将配置填入 `FamilyRecord.saved_constant`，并附上记录下标和永久 ID。
 
 将注册模块所在目录加入 `PYTHONPATH`。使用同一入口的 `--registry MODULE --selection KIND[,KIND...] --expected-count N`，已知拒因可用 `--expect-rejection RECORD=REASON` 固定。每个已观测输出要求同请求的发布与读者证据。段外 run 读者以及 refresh 读者保留在边界中。C++ 驱动拒绝有副作用的图。两路 O2 执行分别核对数值和整页字节。

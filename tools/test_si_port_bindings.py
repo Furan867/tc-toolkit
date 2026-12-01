@@ -174,6 +174,22 @@ class PortBindingsTest(unittest.TestCase):
         with self.assertRaisesRegex(PortBindingRejected, 'unknown reader boundary at #212'):
             incomplete.net(2875, identity=self.identity)
 
+    def test_unread_u2_equality_ports_publish_u1(self):
+        for record, number, run_line, refresh_line in (
+            (61, 3238, 7500, 1618), (237, 3282, 9044, 4167), (410, 3335, 6821, 720),
+        ):
+            with self.subTest(record=record):
+                net = self.net(number)
+                driver, = net.drivers
+                self.assertEqual((net.bits, driver.port.bits), (2, 2))
+                self.assertEqual((driver.port.record_index, driver.run_definition.line),
+                                 (record, run_line))
+                self.assertEqual(net.boundary.readers, ())
+                self.assertEqual(driver.refresh_stores[0].line, refresh_line)
+                incomplete = self.mutate_statement_evidence(refresh_line)
+                with self.assertRaisesRegex(PortBindingRejected, 'no refresh publication'):
+                    incomplete.net(number, identity=self.identity)
+
     def test_2875_is_direct_with_parent_alias_and_no_tail(self):
         net = self.net(2875)
         driver, = net.drivers

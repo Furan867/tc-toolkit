@@ -554,7 +554,14 @@ private:
         const auto output_bits = nets_.at(output_net(0)).bits;
         auto data_bits = output_bits;
         if (comparison(op)) {
-            require(output_bits == 1, "template output width mismatch");
+            if (op == PureOp::equal && output_bits == 2) {
+                const auto boundary = output_boundaries_.find({action_.record_index, 0});
+                require(boundary != output_boundaries_.end() && boundary->second.closed() &&
+                        nets_.at(output_net(0)).readers.empty(),
+                        "U2 equality output requires a proven empty reader boundary");
+            } else {
+                require(output_bits == 1, "template output width mismatch");
+            }
             data_bits = std::max(input_port(0).bits, input_port(1).bits);
         }
         require(data_bits > 0 && std::ranges::find(rule.data_widths, data_bits) != rule.data_widths.end(),
@@ -595,6 +602,8 @@ private:
             result = define(width, Select{read_pin(0, Width::u1), read(2), read(1)});
             break;
         }
+        // The comparison itself produces U1 even when its unused port allocates U2.
+        if (op == PureOp::equal && output_bits == 2) result = define(static_cast<Width>(output_bits), Convert{result});
         publish(0, result);
     }
 

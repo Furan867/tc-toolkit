@@ -215,6 +215,38 @@ void check_bit_gate_rejections() {
     bad.ports.push_back({10, PortDirection::output, 1, 120, 1});
     expect_rejected(bad, bindings, "unverified shared net drivers");
 }
+void check_unread_u2_equality_output() {
+    constexpr auto in = PortDirection::input;
+    constexpr auto out = PortDirection::output;
+    PreparedRequest request{
+        {"8875da0e88cc878cb0fce30cfb63d20c5500cae341608af4d786649b88c8eb21", "equal",
+         "template-test", 10, 22, "synthetic-source"},
+        {{26, 26, 1}}, {{26, in, 0, 100, 4}, {26, in, 1, 101, 4}, {26, out, 0, 120, 2}},
+        {}, {{26, Phase::early}}, ActionOrderEvidence::observed_region,
+    };
+    RunTemplateBindings bindings{request.identity, {}, {}, {}, {{26, 0, {true, {}}}}};
+    bindings.external_input_nets = {100, 101};
+    const auto graph = build_run_graph(request, bindings);
+    const auto& output = graph.definitions.at(graph.published_outputs.at(0).value.index);
+    const auto& equal = graph.definitions.at(std::get<Convert>(output.op).operand.index);
+    require(static_cast<std::uint32_t>(output.width) == 2 && equal.width == Width::u1 &&
+                std::get<UnsignedCompare>(equal.op).relation == UnsignedRelation::equal,
+            "U2 storage changed equality computation width");
+
+    auto unknown = bindings;
+    unknown.output_boundaries.front().readers.complete = false;
+    expect_rejected(request, unknown, "unknown output boundary readers");
+    auto outside = bindings;
+    outside.output_boundaries.front().readers.has_out_of_region_readers = true;
+    expect_rejected(request, outside, "U2 equality output requires a proven empty reader boundary");
+    request.records.push_back({27, 26, 2});
+    request.actions.push_back({27, Phase::early});
+    request.ports.insert(request.ports.end(), {{27, in, 0, 120, 2}, {27, in, 1, 100, 4}, {27, out, 0, 121, 1}});
+    bindings.output_boundaries.push_back({27, 0, {true, {}}});
+    expect_rejected(request, bindings, "U2 equality output requires a proven empty reader boundary");
+    std::cout << "PASS unread U2 equality output retains U1 operation\n";
+}
+
 void check_projected_splitter_outputs() {
     PreparedRequest request{
         {"8875da0e88cc878cb0fce30cfb63d20c5500cae341608af4d786649b88c8eb21", "splitter",
@@ -321,6 +353,7 @@ int main() {
         check_build_run_graph();
         check_bit_gate_truth_tables();
         check_bit_gate_rejections();
+        check_unread_u2_equality_output();
         check_projected_splitter_outputs();
         check_cc_input_buffer();
         return 0;

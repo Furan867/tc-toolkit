@@ -13,7 +13,8 @@ constexpr std::string_view reviewed_build =
     "8875da0e88cc878cb0fce30cfb63d20c5500cae341608af4d786649b88c8eb21";
 
 enum class Kind : std::uint32_t {
-    none = 0, on = 2, not_bit = 3, xor_bit = 10, switch_bit = 12,
+    none = 0, off = 1, on = 2, not_bit = 3, and_bit = 4, or_bit = 7, or_3_bit = 8,
+    nor_bit = 9, xor_bit = 10, switch_bit = 12,
     maker_bit_8 = 16, splitter_bit_8 = 17, mux = 42, delay_line_word = 55,
     level_input_1_pin = 60, level_input_word = 61, level_output_word = 69,
 };
@@ -202,12 +203,20 @@ private:
         }
     }
 
+    ValueId define_bit_pair(BitOp op) {
+        return define(Width::u1, Binary{op, read_pin(0, Width::u1), read_pin(1, Width::u1)});
+    }
+
     void emit_action() {
         const auto record = action_.record_index;
         switch (kind(record)) {
         case Kind::none:
             arity(0, 0);
             require(this->record(record).permanent_id == 0, "unsupported empty record");
+            return;
+        case Kind::off:
+            arity(0, 1);
+            publish(0, define(Width::u1, Constant{0}));
             return;
         case Kind::on:
             arity(0, 1);
@@ -217,6 +226,26 @@ private:
             arity(1, 1);
             publish(0, define(Width::u1, BitNot{read_pin(0, Width::u1)}));
             return;
+        case Kind::and_bit:
+            arity(2, 1);
+            publish(0, define_bit_pair(BitOp::bit_and));
+            return;
+        case Kind::or_bit:
+            arity(2, 1);
+            publish(0, define_bit_pair(BitOp::bit_or));
+            return;
+        case Kind::or_3_bit: {
+            arity(3, 1);
+            const auto first_pair = define_bit_pair(BitOp::bit_or);
+            publish(0, define(Width::u1, Binary{BitOp::bit_or, first_pair, read_pin(2, Width::u1)}));
+            return;
+        }
+        case Kind::nor_bit: {
+            arity(2, 1);
+            const auto either = define_bit_pair(BitOp::bit_or);
+            publish(0, define(Width::u1, BitNot{either}));
+            return;
+        }
         case Kind::xor_bit:
             arity(2, 1);
             publish(0, define(Width::u1, Binary{

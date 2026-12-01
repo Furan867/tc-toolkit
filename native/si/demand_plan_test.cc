@@ -14,6 +14,8 @@ constexpr Action action{4, Phase::early};
 constexpr StateSlotId state{7}, cache{3};
 constexpr EffectId save{30}, commit{8}, output{23};
 constexpr ValueId other_producer{19}, other_selector{64};
+constexpr ValueId second_guard{302}, second_fallback{303}, second_selected{304};
+constexpr EffectId second_output{31};
 
 struct FixtureIds {
     ValueId set, input, old, one, producer, inverted, selected;
@@ -166,6 +168,129 @@ void write_region(const std::filesystem::path& path, const std::string& region) 
     require(static_cast<bool>(out), "cannot write " + path.string());
 }
 
+SemanticGraph shared_fixture(bool first_when_true, bool second_when_true) {
+    auto graph = fixture(dense, false, false);
+    definition(graph, dense.selected).op = first_when_true
+        ? Select{dense.set, dense.producer, dense.input}
+        : Select{dense.set, dense.input, dense.producer};
+    graph.definitions.insert(graph.definitions.end(), {
+        {second_guard, action, Width::u1, Input{2}, {}},
+        {second_fallback, action, Width::u8, Input{3}, {}},
+        {second_selected, action, Width::u8, second_when_true
+            ? Select{second_guard, dense.producer, second_fallback}
+            : Select{second_guard, second_fallback, dense.producer}, {}}
+    });
+    graph.original_order.insert(graph.original_order.begin() + 5, {second_guard, second_fallback});
+    graph.original_order.insert(graph.original_order.end() - 2, second_selected);
+    std::get<Output>(graph.effects.back().op).value = dense.selected;
+    graph.effects.push_back({second_output, action, {}, Output{1, second_selected}});
+    graph.original_order.push_back(second_output);
+    return graph;
+}
+
+void reject_shared(const SemanticGraph& graph, const ExecutionPlan& plan, std::string_view name,
+                   std::string_view diagnostic) {
+    const auto reject = [&](const auto& run) {
+        try {
+            run();
+        } catch (const RunPlanError& error) {
+            require(std::string_view(error.what()).find(diagnostic) != std::string_view::npos,
+                    std::string(name) + " wrong diagnostic: " + error.what());
+            return;
+        }
+        throw std::runtime_error("accepted " + std::string(name));
+    };
+    reject([&] { validate_plan(graph, plan); });
+    reject([&] { (void)emit_run(graph, plan); });
+    std::cout << "PASS rejected " << name << '\n';
+}
+
+void test_shared_negatives() {
+    const auto graph = shared_fixture(false, true);
+    const auto plan = plan_single_demand(graph);
+
+    auto wrong_guard = plan;
+    std::get<SharedDemandGuard>(wrong_guard.blocks.front().branch->condition).terms[0].when_true = true;
+    reject_shared(graph, wrong_guard, "wrong demand polarity", "guard must match");
+    std::get<SharedDemandGuard>(wrong_guard.blocks.front().branch->condition).terms[0] = {second_guard, false};
+    reject_shared(graph, wrong_guard, "wrong demand value", "guard must match");
+
+    auto reordered = plan;
+    std::ranges::reverse(reordered.blocks.back().merges);
+    reject_shared(graph, reordered, "reordered selector results", "merges must match");
+    auto wrong_select = plan;
+    std::get<Select>(wrong_select.blocks.back().merges[0].from_true).when_true = second_fallback;
+    reject_shared(graph, wrong_select, "changed true select", "merges must match");
+    auto wrong_fallback = plan;
+    wrong_fallback.blocks.back().merges[1].from_false = dense.producer;
+    reject_shared(graph, wrong_fallback, "unavailable false merge source", "merges must match");
+
+    auto eager = plan;
+    eager.blocks.front().steps.push_back(dense.producer);
+    reject_shared(graph, eager, "producer also evaluated before the branch", "changes original steps");
+    auto on_both = plan;
+    on_both.blocks[2].steps.push_back(dense.producer);
+    reject_shared(graph, on_both, "producer evaluated on both paths", "shared demand path only");
+    auto moved_effect = plan;
+    std::swap(moved_effect.blocks.back().steps[0], moved_effect.blocks.back().steps[1]);
+    reject_shared(graph, moved_effect, "reordered shared join effects", "changes original steps");
+
+    auto strict = graph;
+    strict.effects.push_back({{32}, action, {}, Output{2, dense.producer}});
+    strict.original_order.push_back(EffectId{32});
+    reject_shared(strict, plan, "additional unconditional shared reader", "exactly two graph reads");
+    check_original(strict, "additional unconditional shared reader");
+
+    auto third = graph;
+    third.definitions.push_back({{305}, action, Width::u8, Select{dense.set, dense.producer, dense.input}, {}});
+    third.original_order.push_back(ValueId{305});
+    reject_shared(third, plan, "third conditional reader", "exactly two graph reads");
+    check_original(third, "third conditional reader");
+
+    auto dependent = graph;
+    std::get<Select>(definition(dependent, second_selected).op).when_false = dense.selected;
+    reject_shared(dependent, plan, "dependent selectors", "must be independent");
+    check_original(dependent, "dependent selectors");
+
+    auto separated = graph;
+    std::iter_swap(separated.original_order.end() - 4, separated.original_order.end() - 3);
+    reject_shared(separated, plan, "effect between selectors", "must be adjacent");
+    check_original(separated, "effect between selectors");
+
+    auto unknown = graph;
+    definition(unknown, dense.producer).boundary.complete = false;
+    reject_shared(unknown, plan, "unknown shared boundary", "unknown boundary");
+    check_original(unknown, "unknown shared boundary");
+
+    auto external = graph;
+    definition(external, dense.producer).boundary.readers = {action};
+    reject_shared(external, plan, "external shared reader", "external boundary reader");
+    check_original(external, "external shared reader");
+
+    auto read = graph;
+    definition(read, dense.producer).op = StateRead{{state, {0}}};
+    reject_shared(read, plan, "shared state read", "supported pure operation");
+    check_original(read, "shared state read");
+}
+
+void test_shared_demand(const std::filesystem::path& work) {
+    for (bool first_when_true : {false, true}) {
+        for (bool second_when_true : {false, true}) {
+            auto graph = shared_fixture(first_when_true, second_when_true);
+            if (first_when_true != second_when_true) std::ranges::reverse(graph.definitions);
+            const std::string name = std::string("shared-") + (first_when_true ? 't' : 'f') +
+                                     (second_when_true ? 't' : 'f');
+            const auto plan = plan_single_demand(graph);
+            validate_plan(graph, plan);
+            require(plan.blocks.size() == 4 && plan.blocks.back().merges.size() == 2,
+                    name + ": expected one diamond with two merges");
+            write_region(work / (name + "-original.si"), emit_run(graph, original_plan(graph)));
+            write_region(work / (name + "-demand.si"), emit_run(graph, plan));
+            std::cout << "PASS " << name << " diamond and two merges\n";
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -185,6 +310,8 @@ int main(int argc, char** argv) {
         }
         test_readers();
         test_candidate_order();
+        test_shared_demand(work);
+        test_shared_negatives();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << error.what() << '\n';

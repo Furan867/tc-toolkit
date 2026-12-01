@@ -15,8 +15,13 @@ mkdir -p "$work"
 g++ "${flags[@]}" native/si/run_plan.cc native/si/demand_plan.cc native/si/demand_plan_test.cc \
     -o "$work/demand_plan_test.exe"
 "$work/demand_plan_test.exe" "$work"
+g++ "${flags[@]}" -c native/si/run_plan_trace.cc -o "$work/run_plan_trace.o"
 
-for fixture in false-dense false-sparse true-dense true-sparse; do
+for fixture in false-dense false-sparse true-dense true-sparse shared-ff shared-ft shared-tf shared-tt; do
+    host_args=()
+    if [[ $fixture == shared-* ]]; then
+        host_args+=("${fixture#shared-}")
+    fi
     for plan in original demand; do
         for mode in plain trace; do
             printf '%s %s %s\n' "$fixture" "$plan" "$mode"
@@ -33,6 +38,7 @@ for fixture in false-dense false-sparse true-dense true-sparse; do
                         /store\(#SIMULATION_STATE \+ 1,/ { print "record_event(U8 1, load(<U8>, #SIMULATION_STATE + 1))" }
                         /store\(#SIMULATION_STATE \+ 0,/ { print "record_event(U8 3, load(<U8>, #SIMULATION_STATE + 0))" }
                         /store\(#RUN_OUTPUT \+ 0,/ { print "record_event(U8 4, load(<U8>, #RUN_OUTPUT + 0))" }
+                        /store\(#RUN_OUTPUT \+ 1,/ { print "record_event(U8 5, load(<U8>, #RUN_OUTPUT + 1))" }
                     ' "$region"
                 else
                     cat "$region"
@@ -40,8 +46,8 @@ for fixture in false-dense false-sparse true-dense true-sparse; do
                 printf 'break\n}\n'
             } > "$program.si"
             "$cli" --src "$program.si" --obj-out "$program.obj"
-            g++ "${flags[@]}" native/si/run_plan_trace.cc "$program.obj" -o "$program.exe"
-            "$program.exe" "$base" "$plan" "$mode"
+            g++ "$work/run_plan_trace.o" "$program.obj" -o "$program.exe"
+            "$program.exe" "$base" "$plan" "$mode" "${host_args[@]}"
         done
     done
 done

@@ -86,7 +86,12 @@ struct PackByte { std::array<ValueId, 8> bits; };
 enum class BitOp { add, bit_and, bit_or, bit_xor };
 struct Binary { BitOp op; ValueId lhs; ValueId rhs; };
 struct StateRead { SlotVersion source; };
-struct Select { ValueId condition; ValueId when_true; ValueId when_false; };
+struct Select {
+    ValueId condition;
+    ValueId when_true;
+    ValueId when_false;
+    bool operator==(const Select&) const = default;
+};
 using ValueOp = std::variant<Constant, Input, LevelInput, Convert, ExtractBit, BitNot,
                              UnsignedCompare, PackByte, Binary, StateRead, Select>;
 
@@ -127,17 +132,31 @@ struct SemanticGraph {
     std::vector<Step> original_order;
 };
 
-struct Branch {
+struct DemandTerm {
     ValueId condition;
+    bool when_true;
+    bool operator==(const DemandTerm&) const = default;
+};
+
+struct SharedDemandGuard {
+    std::array<DemandTerm, 2> terms;
+    bool operator==(const SharedDemandGuard&) const = default;
+};
+
+struct Branch {
+    std::variant<ValueId, SharedDemandGuard> condition;
     BlockId when_true;
     BlockId when_false;
     BlockId join;
 };
 
+using MergeSource = std::variant<ValueId, Select>;
+
 struct Merge {
     ValueId result;
-    ValueId from_true;
-    ValueId from_false;
+    MergeSource from_true;
+    MergeSource from_false;
+    bool operator==(const Merge&) const = default;
 };
 
 struct Block {

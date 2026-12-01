@@ -1,6 +1,7 @@
 #include "run_templates.hh"
 
 #include <algorithm>
+#include <initializer_list>
 #include <iostream>
 #include <string_view>
 
@@ -73,11 +74,152 @@ void check_build_run_graph() {
     other_bindings.request = other_build.identity;
     expect_rejected(other_build, other_bindings, "unsupported run template build");
 }
+
+constexpr std::uint32_t gate_record = 40;
+
+PreparedRequest bit_gate_request(std::uint32_t kind, std::uint32_t inputs, std::uint32_t pattern) {
+    PreparedRequest request{
+        {"8875da0e88cc878cb0fce30cfb63d20c5500cae341608af4d786649b88c8eb21", "bit_gate",
+         "template-test", 10, 22, "synthetic-source"},
+        {{gate_record, kind, 7}, {50, 16, 8}, {60, 69, 9}},
+        {{gate_record, PortDirection::output, 0, 120, 1},
+         {50, PortDirection::output, 0, 130, 8}, {60, PortDirection::input, 0, 130, 8}},
+        {}, {}, ActionOrderEvidence::captured_index_array,
+    };
+    for (std::uint32_t pin = 0; pin < inputs; ++pin) {
+        const auto producer = 10 + pin;
+        const auto net = 100 + pin;
+        request.records.push_back({producer, 1 + ((pattern >> pin) & 1), producer});
+        request.actions.push_back({producer, Phase::early});
+        request.ports.push_back({producer, PortDirection::output, 0, net, 1});
+        request.ports.push_back({gate_record, PortDirection::input, pin, net, 1});
+    }
+    for (std::uint32_t pin = 0; pin < 8; ++pin) {
+        request.ports.push_back({50, PortDirection::input, pin, 120, 1});
+    }
+    request.actions.insert(request.actions.end(), {{gate_record, Phase::early}, {50, Phase::early},
+                                                   {60, Phase::early}});
+    return request;
+}
+
+RunTemplateBindings bit_gate_bindings(const PreparedRequest& request) {
+    return {request.identity, {}, LevelOutputBinding{60}, {}, {{gate_record, 0, {true, {}}}}};
+}
+
+bool evaluate_bit(const SemanticGraph& graph, ValueId value) {
+    const auto& definition = graph.definitions.at(value.index);
+    require(definition.width == Width::u1, "expected a U1 gate operand or result");
+    if (const auto* constant = std::get_if<Constant>(&definition.op)) {
+        return constant->value != 0;
+    }
+    if (const auto* invert = std::get_if<BitNot>(&definition.op)) {
+        return !evaluate_bit(graph, invert->operand);
+    }
+    const auto& binary = std::get<Binary>(definition.op);
+    const bool lhs = evaluate_bit(graph, binary.lhs);
+    const bool rhs = evaluate_bit(graph, binary.rhs);
+    require(binary.op == BitOp::bit_and || binary.op == BitOp::bit_or, "unexpected bit gate operator");
+    return binary.op == BitOp::bit_and ? lhs && rhs : lhs || rhs;
+}
+
+void check_bit_gate_truth_table(std::uint32_t kind, std::uint32_t inputs, std::string_view name,
+                                std::initializer_list<bool> expected) {
+    require(expected.size() == (1u << inputs), "incomplete truth table");
+    std::uint32_t pattern = 0;
+    for (bool bit : expected) {
+        const auto request = bit_gate_request(kind, inputs, pattern);
+        const auto graph = build_run_graph(request, bit_gate_bindings(request));
+        const auto& output = std::get<LevelOutput>(graph.effects.at(0).op);
+        const auto& pack = std::get<PackByte>(graph.definitions.at(output.value.index).op);
+        const auto result = pack.bits.front();
+        const auto& definition = graph.definitions.at(result.index);
+        require(definition.origin == Action{gate_record, Phase::early} && definition.boundary.complete,
+                "gate output did not publish the settled definition");
+        require(std::ranges::all_of(pack.bits, [result](ValueId pin) { return pin == result; }),
+                "pack did not read the wired gate output");
+        if (evaluate_bit(graph, result) != bit) {
+            throw std::runtime_error(std::string(name) + " truth table mismatch at row " + std::to_string(pattern));
+        }
+        (void)emit_run(graph, original_plan(graph));
+        ++pattern;
+    }
+    std::cout << "PASS " << name << " truth table: " << pattern << " rows\n";
+}
+
+void check_bit_gate_truth_tables() {
+    check_bit_gate_truth_table(1, 0, "off", {false});
+    check_bit_gate_truth_table(4, 2, "and_bit", {false, false, false, true});
+    check_bit_gate_truth_table(7, 2, "or_bit", {false, true, true, true});
+    check_bit_gate_truth_table(8, 3, "or_3_bit", {false, true, true, true, true, true, true, true});
+    check_bit_gate_truth_table(9, 2, "nor_bit", {true, false, false, false});
+}
+
+void check_bit_gate_rejections() {
+    const auto gate = bit_gate_request(8, 3, 0);
+    const auto bindings = bit_gate_bindings(gate);
+    const auto gate_input = [](const Port& port) {
+        return port.record_index == gate_record && port.direction == PortDirection::input && port.pin == 2;
+    };
+    const auto gate_output = [](const Port& port) {
+        return port.record_index == gate_record && port.direction == PortDirection::output;
+    };
+
+    auto bad = gate;
+    std::erase_if(bad.records, [](const ComponentRecord& record) { return record.index == 12; });
+    std::erase_if(bad.actions, [](const Action& action) { return action.record_index == 12; });
+    std::erase_if(bad.ports, [](const Port& port) { return port.net == 102; });
+    expect_rejected(bad, bindings, "unsupported port arity at record 40");
+
+    bad = gate;
+    std::ranges::find_if(bad.ports, gate_input)->pin = 3;
+    expect_rejected(bad, bindings, "missing template input pin");
+
+    bad = gate;
+    std::ranges::find_if(bad.ports, gate_input)->bits = 0;
+    expect_rejected(bad, bindings, "unsupported net width");
+
+    bad = gate;
+    std::ranges::find_if(bad.records, [](const ComponentRecord& record) { return record.index == 12; })->kind = 61;
+    for (auto& port : bad.ports) {
+        if (port.net == 102) port.bits = 8;
+    }
+    auto wide_bindings = bindings;
+    wide_bindings.level_inputs.push_back({12, LevelInputField::value, 0});
+    expect_rejected(bad, wide_bindings, "template input width mismatch");
+
+    bad = gate;
+    std::erase_if(bad.ports, [](const Port& port) {
+        return port.net == 102 && port.direction == PortDirection::output;
+    });
+    expect_rejected(bad, bindings, "net missing driver or reader");
+
+    bad = gate;
+    std::ranges::find_if(bad.ports, gate_output)->pin = 1;
+    expect_rejected(bad, bindings, "missing template output pin");
+
+    bad = gate;
+    for (auto& port : bad.ports) {
+        if (port.net == 120) port.bits = 8;
+    }
+    expect_rejected(bad, bindings, "template output width mismatch");
+
+    bad = gate;
+    std::erase_if(bad.ports, [](const Port& port) {
+        return port.net == 120 && port.direction == PortDirection::input;
+    });
+    expect_rejected(bad, bindings, "net missing driver or reader");
+
+    bad = gate;
+    bad.ports.push_back({10, PortDirection::output, 1, 120, 1});
+    expect_rejected(bad, bindings, "unverified shared net drivers");
+}
 }  // namespace
 
 int main() {
     try {
         check_build_run_graph();
+        check_bit_gate_truth_tables();
+        check_bit_gate_rejections();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAIL run templates: " << error.what() << '\n';

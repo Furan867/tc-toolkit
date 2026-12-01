@@ -144,7 +144,7 @@ void test_negatives(const SemanticGraph& graph, const ExecutionPlan& demand) {
     auto guarded_plan = demand;
     guarded_plan.blocks.front().steps.insert(guarded_plan.blocks.front().steps.begin() + 2,
                                              ValueId{6});
-    guarded_plan.blocks.back().merges.front().from_true = {6};
+    guarded_plan.blocks.back().merges.front().from_true = ValueId{6};
     guarded_plan.blocks.back().steps.insert(guarded_plan.blocks.back().steps.begin(), ValueId{7});
     validate_graph(guarded);
     reject(guarded, guarded_plan, "effect guard reader", "additional graph reader");

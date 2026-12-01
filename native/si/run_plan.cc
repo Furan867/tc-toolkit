@@ -224,12 +224,63 @@ bool is_movable(const ValueOp& op) {
            std::holds_alternative<Binary>(op) || std::holds_alternative<PackByte>(op);
 }
 
+void check_movable_producer(const Definition& producer) {
+    check(is_movable(producer.op), "branch-local producer is not a supported pure operation");
+    check(producer.boundary.complete, "branch-local producer has unknown boundary readers");
+    check(producer.boundary.readers.empty(), "branch-local producer has an external boundary reader");
+}
+
 struct PlanBlocks {
     const Block* entry;
     const Block* when_true = nullptr;
     const Block* when_false = nullptr;
     const Block* join = nullptr;
 };
+
+void check_shared_demand(const SemanticGraph& graph, const CheckedGraph& checked,
+                         const PlanBlocks& blocks, const SharedDemandGuard& guard) {
+    const auto& moved_steps = blocks.when_true->steps;
+    check(moved_steps.size() == 1 && std::holds_alternative<ValueId>(moved_steps.front()) &&
+          blocks.when_false->steps.empty(), "expected one producer on the shared demand path only");
+    const ValueId producer = std::get<ValueId>(moved_steps.front());
+    const auto moved = checked.values.find(producer);
+    check(moved != checked.values.end(), "shared demand names an unknown producer");
+    check_movable_producer(*moved->second);
+    const auto reads = checked.readers.find(producer);
+    check(reads != checked.readers.end() && reads->second.size() == 2,
+          "shared demand requires exactly two graph reads");
+
+    SharedDemandGuard expected_guard{};
+    std::vector<Merge> merges;
+    // CheckedGraph records readers while walking original_order, which also orders the merges.
+    for (std::size_t i = 0; i < expected_guard.terms.size(); ++i) {
+        const Reader& reader = reads->second[i];
+        const auto* result = std::get_if<ValueId>(&reader.consumer);
+        check(result && reader.kind != ReadKind::strict, "shared demand requires two selector arm reads");
+        const auto& select = std::get<Select>(checked.values.at(*result)->op);
+        const bool when_true = reader.kind == ReadKind::when_true;
+        const ValueId fallback = when_true ? select.when_false : select.when_true;
+        check(fallback != producer, "shared demand producer appears on both selector arms");
+        expected_guard.terms[i] = {select.condition, when_true};
+        merges.push_back({*result, select, fallback});
+    }
+    const auto split = std::ranges::find(graph.original_order, Step{merges[0].result});
+    check(split + 1 != graph.original_order.end() && split[1] == Step{merges[1].result},
+          "shared demand selectors must be adjacent in original order");
+    // Original order already dominates every input of the first selector. The second
+    // selector can only introduce a new dependency on the first result at this split.
+    check(expected_guard.terms[1].condition != merges[0].result &&
+          std::get<ValueId>(merges[1].from_false) != merges[0].result,
+          "shared demand selectors must be independent");
+    check(guard == expected_guard, "shared demand guard must match both original selector arms");
+    check(blocks.join->merges == merges, "shared demand merges must match the original selectors in order");
+
+    std::vector<Step> prefix{graph.original_order.begin(), split};
+    std::erase(prefix, Step{producer});
+    check(blocks.entry->steps == prefix &&
+          std::equal(blocks.join->steps.begin(), blocks.join->steps.end(), split + 2, graph.original_order.end()),
+          "plan changes original steps outside the producer and selectors");
+}
 
 PlanBlocks check_plan(const SemanticGraph& graph, const CheckedGraph& checked,
                       const ExecutionPlan& plan) {
@@ -259,28 +310,31 @@ PlanBlocks check_plan(const SemanticGraph& graph, const CheckedGraph& checked,
     const Block& on_true = *get_block(branch.when_true);
     const Block& on_false = *get_block(branch.when_false);
     const Block& join = *get_block(branch.join);
-    check(!on_true.branch && !on_false.branch && !join.branch &&
-          on_true.merges.empty() && on_false.merges.empty() && join.merges.size() == 1,
-          "unsupported plan shape: expected one join merge");
+    check(!on_true.branch && !on_false.branch && !join.branch && on_true.merges.empty() && on_false.merges.empty(),
+          "unsupported plan shape: expected terminal branch arms and join");
+    const PlanBlocks shape{&entry, &on_true, &on_false, &join};
+    if (const auto* guard = std::get_if<SharedDemandGuard>(&branch.condition)) {
+        check_shared_demand(graph, checked, shape, *guard);
+        return shape;
+    }
+    check(join.merges.size() == 1, "unsupported plan shape: expected one join merge");
     const Merge& merge = join.merges.front();
     const auto result = checked.values.find(merge.result);
     check(result != checked.values.end(), "merge names an unknown result");
     const auto* select = std::get_if<Select>(&result->second->op);
     check(select != nullptr, "merge result must replace a graph selector");
-    check(branch.condition == select->condition, "branch condition must match the graph selector");
-    check(merge.from_true == select->when_true && merge.from_false == select->when_false,
+    check(std::get<ValueId>(branch.condition) == select->condition,
+          "branch condition must match the graph selector");
+    check(merge.from_true == MergeSource{select->when_true} && merge.from_false == MergeSource{select->when_false},
           "merge sources must match their graph selector arms");
 
     const bool moves_true = !on_true.steps.empty();
     const Block& moved_arm = moves_true ? on_true : on_false;
     const Block& unchanged_arm = moves_true ? on_false : on_true;
-    const ValueId producer = moves_true ? merge.from_true : merge.from_false;
+    const ValueId producer = moves_true ? select->when_true : select->when_false;
     check(unchanged_arm.steps.empty() && moved_arm.steps == std::vector<Step>{producer},
           "expected exactly one branch-local producer on its original selector arm");
-    const Definition& moved = *checked.values.at(producer);
-    check(is_movable(moved.op), "branch-local producer is not a supported pure operation");
-    check(moved.boundary.complete, "branch-local producer has unknown boundary readers");
-    check(moved.boundary.readers.empty(), "branch-local producer has an external boundary reader");
+    check_movable_producer(*checked.values.at(producer));
     const auto& readers = checked.readers.at(producer);
     const auto arm = moves_true ? ReadKind::when_true : ReadKind::when_false;
     check(readers.size() == 1 && readers.front().consumer == Step{merge.result} &&
@@ -296,7 +350,7 @@ PlanBlocks check_plan(const SemanticGraph& graph, const CheckedGraph& checked,
     check(entry.steps == prefix &&
           std::equal(join.steps.begin(), join.steps.end(), split + 1, graph.original_order.end()),
           "plan changes original steps outside the producer and selector");
-    return {&entry, &on_true, &on_false, &join};
+    return shape;
 }
 
 std::string local(ValueId id) {
@@ -315,8 +369,13 @@ std::string load(Width width, const std::string& location) {
     return "load(<" + std::string(si_type(width)) + ">, " + location + ')';
 }
 
-std::string truth(ValueId id) {
-    return local(id) + " != 0";
+std::string truth(ValueId id, bool when_true = true) {
+    return local(id) + (when_true ? " != 0" : " == 0");
+}
+
+std::string select_expression(Width width, const Select& select) {
+    return typed(width, truth(select.condition) + " ? " + local(select.when_true) + " : " +
+                 local(select.when_false));
 }
 
 class Emitter {
@@ -326,21 +385,44 @@ public:
     std::string run(const PlanBlocks& blocks) {
         steps(blocks.entry->steps, "");
         if (blocks.join) {
-            const auto& merge = blocks.join->merges.front();
-            // SI requires an initializer. Both incoming paths overwrite it before the join can read it.
-            out_ << "var " << local(merge.result) << " = "
-                 << si_type(graph_.values.at(merge.result)->width) << " 0\n";
-            out_ << "if " << truth(blocks.entry->branch->condition) << " {\n";
+            // SI requires initializers. Both incoming paths overwrite every result before the join reads it.
+            for (const Merge& merge : blocks.join->merges) {
+                out_ << "var " << local(merge.result) << " = "
+                     << si_type(graph_.values.at(merge.result)->width) << " 0\n";
+            }
+            const auto condition = std::visit(Visit{
+                [](ValueId value) { return truth(value); },
+                [](const SharedDemandGuard& guard) {
+                    const auto& [first, second] = guard.terms;
+                    return '(' + truth(first.condition, first.when_true) + ") || (" +
+                           truth(second.condition, second.when_true) + ')';
+                }
+            }, blocks.entry->branch->condition);
+            out_ << "if " << condition << " {\n";
             steps(blocks.when_true->steps, "    ");
-            out_ << "    " << local(merge.result) << " = " << local(merge.from_true) << "\n} else {\n";
+            assign_merges(blocks.join->merges, true);
+            out_ << "} else {\n";
             steps(blocks.when_false->steps, "    ");
-            out_ << "    " << local(merge.result) << " = " << local(merge.from_false) << "\n}\n";
+            assign_merges(blocks.join->merges, false);
+            out_ << "}\n";
             steps(blocks.join->steps, "");
         }
         return std::move(out_).str();
     }
 
 private:
+    void assign_merges(const std::vector<Merge>& merges, bool when_true) {
+        for (const Merge& merge : merges) {
+            const auto source = std::visit(Visit{
+                [](ValueId value) { return local(value); },
+                [&](const Select& select) {
+                    return select_expression(graph_.values.at(merge.result)->width, select);
+                }
+            }, when_true ? merge.from_true : merge.from_false);
+            out_ << "    " << local(merge.result) << " = " << source << '\n';
+        }
+    }
+
     std::string state_address(StateSlotId id) const {
         return address("#SIMULATION_STATE", graph_.slots.at(id)->byte_offset);
     }
@@ -370,10 +452,7 @@ private:
                 return typed(def.width, local(op.lhs) + ' ' + si_binary(op.op) + ' ' + local(op.rhs));
             },
             [&](const StateRead& op) { return load(def.width, state_address(op.source.slot)); },
-            [&](const Select& op) {
-                return typed(def.width, truth(op.condition) + " ? " + local(op.when_true) + " : " +
-                             local(op.when_false));
-            }
+            [&](const Select& op) { return select_expression(def.width, op); }
         }, def.op);
     }
 

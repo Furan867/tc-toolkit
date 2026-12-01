@@ -37,6 +37,21 @@ struct Case {
     Byte output;
 };
 
+void check_events(const FixturePage& page, const std::vector<Event>& expected, bool traced) {
+    require(page[trace_offset] == expected.size(), "wrong event count");
+    unsigned evaluations = 0;
+    constexpr std::array names{"", "cache", "increment", "commit", "output", "second-output"};
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const Byte kind = page[trace_offset + 1 + i * 2];
+        const Byte value = page[trace_offset + 2 + i * 2];
+        require(Event{kind, value} == expected[i], "wrong event order or value");
+        if (kind == 2) ++evaluations;
+        std::cout << ' ' << names.at(kind) << ':' << +value;
+    }
+    if (traced) std::cout << " evaluations=" << evaluations;
+    std::cout << '\n';
+}
+
 void check_tick(FixturePage& page, bool demand, bool traced, const Case& tick) {
     page.fill(Byte{0xca});
     page[input_offset] = tick.set;
@@ -61,18 +76,47 @@ void check_tick(FixturePage& page, bool demand, bool traced, const Case& tick) {
         expected.push_back({3, tick.committed});
         expected.push_back({4, tick.output});
     }
-    require(page[trace_offset] == expected.size(), "wrong event count");
-    unsigned evaluations = 0;
-    constexpr std::array names{"", "cache", "increment", "commit", "output"};
-    for (std::size_t i = 0; i < expected.size(); ++i) {
-        const Byte kind = page[trace_offset + 1 + i * 2];
-        const Byte value = page[trace_offset + 2 + i * 2];
-        require(Event{kind, value} == expected[i], "wrong event order or value");
-        if (kind == 2) ++evaluations;
-        std::cout << ' ' << names.at(kind) << ':' << +value;
+    check_events(page, expected, traced);
+}
+
+void check_shared_tick(FixturePage& page, bool demand, bool traced, std::string_view polarity,
+                       bool first_needs, bool second_needs) {
+    const Byte old = first_needs ? 127 : 255;
+    const Byte incremented = static_cast<Byte>(old + 1);
+    const Byte first_fallback = first_needs ? 3 : 9;
+    const Byte second_fallback = second_needs ? 42 : 203;
+    const std::array<Byte, 4> inputs{
+        Byte(first_needs == (polarity[0] == 't')), first_fallback,
+        Byte(second_needs == (polarity[1] == 't')), second_fallback
+    };
+    page.fill(Byte{0xca});
+    for (std::size_t i = 0; i < inputs.size(); ++i) page[input_offset + i] = inputs[i];
+    page[state_offset] = old;
+    page[trace_offset] = 0;
+    tc_main();
+
+    const Byte first = first_needs ? incremented : first_fallback;
+    const Byte second = second_needs ? incremented : second_fallback;
+    require(page[state_offset + 1] == old, "wrong shared old cache");
+    require(page[state_offset] == first, "wrong shared committed state");
+    require(page[output_offset] == first, "wrong first selector output");
+    require(page[output_offset + 1] == second, "wrong second selector output");
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        require(page[input_offset + i] == inputs[i], "shared input was overwritten");
     }
-    if (traced) std::cout << " evaluations=" << evaluations;
-    std::cout << '\n';
+    std::cout << (demand ? "demand" : "original") << (traced ? " trace" : " plain")
+              << " polarity=" << polarity << " p=" << +inputs[0] << " q=" << +inputs[2]
+              << " needs=" << first_needs << second_needs
+              << " -> outputs=" << +page[output_offset] << ',' << +page[output_offset + 1];
+    std::vector<Event> expected;
+    if (traced) {
+        expected.push_back({1, old});
+        if (!demand || first_needs || second_needs) expected.push_back({2, incremented});
+        expected.push_back({3, first});
+        expected.push_back({4, first});
+        expected.push_back({5, second});
+    }
+    check_events(page, expected, traced);
 }
 
 }  // namespace
@@ -81,7 +125,7 @@ int main(int argc, char** argv) {
     int status = 1;
     void* memory = nullptr;
     try {
-        require(argc == 4, "usage: PROGRAM BASE original|demand plain|trace");
+        require(argc == 4 || argc == 5, "usage: PROGRAM BASE original|demand plain|trace [ff|ft|tf|tt]");
         const std::string_view arm = argv[2];
         const std::string_view mode = argv[3];
         require((arm == "original" || arm == "demand") && (mode == "plain" || mode == "trace"),
@@ -92,8 +136,19 @@ int main(int argc, char** argv) {
         require(memory == requested && memory != nullptr, "cannot allocate offline fixture page");
         auto* const page = new (memory) FixturePage;
         require(page->data() == memory, "fixture bytes are not at the SI base address");
-        for (const auto& tick : {Case{0, 9, 255, 255, 0, 255}, Case{1, 3, 127, 127, 3, 127}}) {
-            check_tick(*page, arm == "demand", mode == "trace", tick);
+        if (argc == 5) {
+            const std::string_view polarity = argv[4];
+            require(polarity.size() == 2 && polarity.find_first_not_of("ft") == std::string_view::npos,
+                    "invalid polarity");
+            for (bool first_needs : {false, true}) {
+                for (bool second_needs : {false, true}) {
+                    check_shared_tick(*page, arm == "demand", mode == "trace", polarity, first_needs, second_needs);
+                }
+            }
+        } else {
+            for (const auto& tick : {Case{0, 9, 255, 255, 0, 255}, Case{1, 3, 127, 127, 3, 127}}) {
+                check_tick(*page, arm == "demand", mode == "trace", tick);
+            }
         }
         status = 0;
     } catch (const std::exception& error) {

@@ -15,14 +15,14 @@ struct SelectArmRead {
     bool when_true;
 };
 
-std::map<ValueId, std::optional<SelectArmRead>> collect_single_arm_readers(const SemanticGraph& graph) {
-    std::map<ValueId, std::optional<SelectArmRead>> readers;
-    const auto read = [&](ValueId id, std::optional<SelectArmRead> arm) {
-        const auto [it, inserted] = readers.try_emplace(id, arm);
-        // Repeated references are distinct reads, even when both arms of one selector name the same value.
-        if (!inserted) it->second.reset();
-    };
-    const auto strict = [&](ValueId id) { read(id, std::nullopt); };
+struct ProducerReads {
+    std::vector<SelectArmRead> arms;
+    bool strict = false;
+};
+
+std::map<ValueId, ProducerReads> collect_reads(const SemanticGraph& graph) {
+    std::map<ValueId, ProducerReads> readers;
+    const auto strict = [&](ValueId id) { readers[id].strict = true; };
     for (const Definition& definition : graph.definitions) {
         std::visit(Visit{
             [](const Constant&) {},
@@ -37,8 +37,8 @@ std::map<ValueId, std::optional<SelectArmRead>> collect_single_arm_readers(const
             [](const StateRead&) {},
             [&](const Select& op) {
                 strict(op.condition);
-                read(op.when_true, SelectArmRead{definition.id, op, true});
-                read(op.when_false, SelectArmRead{definition.id, op, false});
+                readers[op.when_true].arms.push_back({definition.id, op, true});
+                readers[op.when_false].arms.push_back({definition.id, op, false});
             }
         }, definition.op);
     }
@@ -72,11 +72,37 @@ ExecutionPlan move_to_arm(const SemanticGraph& graph, ValueId producer, const Se
     return plan;
 }
 
+ExecutionPlan move_to_shared_region(const SemanticGraph& graph, ValueId producer,
+                                    const std::vector<SelectArmRead>& readers) {
+    constexpr BlockId entry{0}, on_true{1}, on_false{2}, join{3};
+    const SelectArmRead* first = &readers[0];
+    const SelectArmRead* second = &readers[1];
+    auto split = std::ranges::find(graph.original_order, Step{first->result});
+    auto last = std::ranges::find(graph.original_order, Step{second->result});
+    if (last < split) {
+        std::swap(first, second);
+        std::swap(split, last);
+    }
+    const SharedDemandGuard guard{{DemandTerm{first->select.condition, first->when_true},
+                                   DemandTerm{second->select.condition, second->when_true}}};
+    const auto merge = [](const SelectArmRead& arm) -> Merge {
+        return {arm.result, arm.select, arm.when_true ? arm.select.when_false : arm.select.when_true};
+    };
+    ExecutionPlan plan{graph.request.identity, entry, {
+        {entry, {}, {graph.original_order.begin(), split}, Branch{guard, on_true, on_false, join}},
+        {on_true, {}, {producer}, {}},
+        {on_false, {}, {}, {}},
+        {join, {merge(*first), merge(*second)}, {last + 1, graph.original_order.end()}, {}}
+    }};
+    std::erase(plan.blocks.front().steps, Step{producer});
+    return plan;
+}
+
 }  // namespace
 
 ExecutionPlan plan_single_demand(const SemanticGraph& graph) {
     auto original = original_plan(graph);
-    auto readers = collect_single_arm_readers(graph);
+    auto readers = collect_reads(graph);
     for (const Definition& definition : graph.definitions) {
         if (!definition.boundary.complete || !definition.boundary.readers.empty() ||
             std::holds_alternative<StateRead>(definition.op) ||
@@ -89,8 +115,11 @@ ExecutionPlan plan_single_demand(const SemanticGraph& graph) {
         const auto* producer = std::get_if<ValueId>(&step);
         if (!producer) continue;
         const auto it = readers.find(*producer);
-        if (it == readers.end() || !it->second) continue;
-        auto candidate = move_to_arm(graph, *producer, *it->second);
+        if (it == readers.end() || it->second.strict) continue;
+        const auto& arms = it->second.arms;
+        if (arms.empty() || arms.size() > 2) continue;
+        auto candidate = arms.size() == 1 ? move_to_arm(graph, *producer, arms.front())
+                                         : move_to_shared_region(graph, *producer, arms);
         try {
             validate_plan(graph, candidate);
         } catch (const RunPlanError&) {

@@ -83,7 +83,11 @@ def emit_projection(name, packet, archive, driver, work):
             f'{name}: prepared request identity mismatch')
     require(sha(data) == packet_sha, f'{name}: unreviewed prepared request {packet}')
     snapshot = work / f'{name}.prepared'
-    snapshot.write_bytes(data)
+    # All four digest-pinned requests predate these two empty sections.
+    marker = b'\nsaved_constants '
+    require(data.count(marker) == 1, f'{name}: missing legacy packet boundary')
+    snapshot.write_bytes(data.replace(
+        marker, b'\nconfigured_static_indexers 0\nstatic_evals 0' + marker, 1))
     origins = work / f'{name}.origins'
     result = subprocess.run([driver, snapshot, '--origins', origins], capture_output=True,
                             timeout=20)

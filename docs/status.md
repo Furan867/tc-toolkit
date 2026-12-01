@@ -1,32 +1,26 @@
 <!-- 整体重写，禁止追加。UTF-8 字符数不超过 3000。 -->
 # 状态
 
-从[战略](strategy.md)、[技术设计](notes/2026-11-29-tc-execution-plan-design.md)、[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)和[共用接口](superpowers/plans/2026-12-01-shared-run-interface.md)恢复。用户给定两小时目标为 15:17 至 17:17 UTC。按公共机制、全族规则与共用驱动并行开发，顶层验收与下一批路由连续进行。
+恢复先读[战略](strategy.md)、[技术设计](notes/2026-11-29-tc-execution-plan-design.md)、[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)和[共用接口](superpowers/plans/2026-12-01-shared-run-interface.md)。本次两小时交付窗为 15:17–17:17 UTC。
 
-## 整板与主线
+## 交付停点
 
-16:14 UTC。`#99` 两族和按需除法试点已验。主线 `a5576a7` 含严格模式切片 132/132、缓冲 89/89、#208 总线中间值及父件稍后的结算，86 个原生父件/probe/空动作分类及四个父尾，直接单驱动原生端口绑定，默认关闭的 `--division-demand`。归档旧档完整原生序列缺失。`TCORDER1` 捕获器和严格读取器已具备。旧档的原生端口投影在给定观察顺序时可完整绑定 68/221 条。[试点判据](../tmp/shared-run/lead-family-review/full221.log) · [父件](notes/2026-12-01-parent-shared-actions.md) · [原生顺序](notes/2026-12-01-emission-order/README.md)
+本地 `main` 已接入 `96ea587`：切片、缓冲、常量、比较与 MUX、打包与拆分、加乘与译码、探针与父件收尾、开关、状态对、RAM、键盘和停机效果共用版本化值图。多端口入口同时保留原始配置针和实际发布值。两批收尾交付和回执齐备。[集成验收](../tmp/shared-run/release-final-integration/handoff.md)
 
-**主程整板复跑**将四组纯族产物的 464/692 条去重记录放回原动作位置，其余 228 条维持原版。通过独立五拍、真实 RAM 262144 拍及诊断 ROM 18 拍；两长窗核寄存器、七区摘要和 PC/取指/下一 PC。破坏 #210 输出在首拍失败。代码基于主线已验两族和以下三个待集成的插件产物。后续整板复跑改用图中显式的定义归属。[组合与原始记录](notes/2026-12-01-rv32im-family-board.md)
+双族组合 221/221、纯族 148/148、算术与译码 10/10、配置 16/16。独立打包 51/52，余下的 #45 与键盘 #43 同图执行过。四组强制停机在逻辑拍 2 停机并完成该拍的缓存、后置状态写和回调。Counter 原序及按需两臂各通过 383 拍，整请求回退、编译失败和下一请求恢复均有离线回归。覆盖按同请求记录去重。[族与效果回归](../tmp/shared-run/release-final-integration/)
 
-二批 `8087a9cb-7249-4f1e-8650-27c8b32371b9` 六项已交。常量 67/67 (`fc3d547`)、纯逻辑 145/148 (`6b4e953`)、打包拆分 45/52 (`18ec71c`) 及多端口驱动 `23c2440/b9427a1` 由 `b33450ea-3761-4372-b2f2-23a09fde89cf` 在 **`../.wt/tc-toolkit/lead-family-review` 独占集成**。验收输出主树 `tmp/shared-run/integration-wave2/`，16:33 UTC 收尾。主程不在此树并发写入。#214/#217 的延迟旧值、#219 的依赖归状态任务核对。候选四组覆盖存在14条重复，记录级覆盖需去重。
+## 从源码重建与整板回放
 
-## 实机与关键缺口
+干净树重建 `simplexc_cli`、运行时对象和 native 驱动后发现四份冻结夹具缺后增的两段空配置。修复位于 `simplexc/tools/splice_rv32im_families.py`，在校验冻结夹具身份和摘要后为驱动补两段零计数，仍逐族核发射摘要和真实 `--origins`。顶层已在 `96ea587` 的算术、外设与 RAM 组合代码上重新构建驱动并重新生成四族整板候选。
 
-用户授权自行正式测量。原 A/A 首批 12 次尝试，11 轮全长，0/4 有效配对，末十点扩幅 4.92%–13.99%。旧临时工作树自动清理导致原始逐秒样本和预注册原件缺失，11 轮的源/图/JIT身份可由保留的私有实例复核。当前唯一控制者 `2c25ecaf-9996-4e89-a269-047cb86798e6` 使用持久树 `../.wt/tc-toolkit/bench-owner-v2`，证据双写主树，16:35 UTC 检查点。先诊断同核类别和调度，再按冻结环境做四对 A/A，达标后接已核除法候选做 AB/BA。原档与候选实机运行均重新编译当次进程的 SI。[测量收据目录](../tmp/shared-run/formal-bench-persist/) · [A/B 输入清单](../tmp/shared-run/lead-family-review/div-ab/handoff.md)
+候选 SI SHA-256 `e9e86c515d1fe049e0f58a49fed7c752d87c0cb592c9cc41ea945f2f43f8dcdb`。共替换 464/692 条，核对 14 条重叠和网 2189 的七个读者。启动五拍、真实 RAM 262144 拍、诊断 ROM 18 拍均通过。两个长窗的提交点、PC/取指/下一 PC、32 个寄存器和七个映射区一致。#210 故障候选在第 0 拍检出下一 PC 0 与预期 `0x80000004` 的差异。[命令](../simplexc/tools/splice_rv32im_families.md) · [最终复跑](../tmp/shared-run/final-delivery/repro-URQ0a8/)
 
-除法候选离线独立复核，262144→0、诊断 18→11、无条件读者 18→18。对照无条件读者的产物逐字节一致。正式默认吞吐与 100 MHz 阶段目标待验。非 CPU 回归、完整原生顺序 53/692、整请求回退与原发射零调用仍属整体验收。
+早先扩大到 RAM/状态/总线的整板组合实测替换 545/692 条，余下 147 条沿用原版。此前两组长窗相同，属单独的按记录投影证据。[扩大组合](../tmp/shared-run/lead-family-review/ram-prefix-recheck/464/)
 
-## 活动批次
+## 实机与后续工作
 
-工作流 `9ad5a6f4-e3e1-43a7-bf3a-1e669591dc9f` 16:38 UTC 截止，从 `6988394` 复用新机制，开关组另接 `6aa72eb` 的父尾与原生端口。各树第5分钟写各自 `tmp/shared-run/<主题>/checkpoint.md`，20分钟提交增量；工作流状态与正式交付按原 ID 找回。
+正式吞吐测量已有用户授权。私有副本的最新正式基线为 0/4 有效 A/A 配对。五轮因尾部波幅失效，另一轮 stop 和六轮 run 因前台校验失效。实机控制任务已结束，最后检查时私有游戏和控制锁均已退出。首批旧工作树清理过，部分逐秒原始样本缺失，后续测量改用持久目录。[基线结果](../tmp/shared-run/formal-bench-persist/aa-default/aa-result.json) · [持久证据](../tmp/shared-run/formal-bench-persist/)
 
-| 子运行 | 独占范围 |
-|---|---|
-| `2075daba-41b5-4a65-af95-dfd475a9a3ca` | 状态槽、早读晚写、纯族 930/918 边界 |
-| `31df8777-5485-474e-9da1-88838c35b14d` | load/store/RAM、地址和回放 |
-| `6676c0ca-a188-4964-a669-1c1e28e4fd54` | 全宽开关和异类驱动贡献 |
-| `fc3edb2b-688b-458b-9958-67511c79885c` | 整请求事务提交及失败后下一请求 |
-| `9891a390-bfdb-4231-b225-edcf5a4a3474` | 加乘与译码、断进位和按引脚语义宽 |
+`simplexc_cli --division-demand` 默认关闭。固定 O2 的实际目标除法在上述原始 RAM 窗口由 262144 次降到 0，诊断 ROM 18 次降到 11，有无条件读者时维持 18 次且产物逐字节一致。[干净构建和机器计数](../tmp/shared-run/release-clean/result.md)
 
-工作流 `e059b97b-4929-4ecb-b3bb-434c6acde36d` 的三项分别负责外设及停机、剩余配置切片/探针、从原生数据扩展读写者规则，16:45 UTC 截止。恢复时沿原 ID 查子运行、收据、工作树和提交。离线数值组、全板混合长窗、生产原序和真实采纳分别保留证据。[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)
+优先缺口是完整同请求原生下标正文、剩余整板发射行为及正式采纳。固定构建 `25294874` 的 RV32IM、Counter 旧档分别缺 692/53 个下标，离线使用显式 `observed_region`。原生绑定已核 656/692 个动作的本地端口角色。后续需以真实原生下标复核顺序、原 run 调用归零、事务回退后的下一请求，再按已冻结身份、相同稳态窗和噪声带评估实际净收益与 100 MHz 检查点。[原生证据](../tmp/shared-run/release-native/handoff.md) · [正式验收](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)

@@ -137,6 +137,7 @@ struct Definition {
 };
 
 struct CacheWrite { SlotVersion result; ValueId value; };
+// A guarded write's successor is the reaching value after the action, including the hold path.
 struct StateWrite { SlotVersion result; ValueId value; };
 struct Output { std::uint32_t index; ValueId value; };
 struct ReplayWrite { std::uint32_t index; ValueId value; };

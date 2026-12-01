@@ -15,7 +15,7 @@ struct LevelOutputBinding {
     std::uint32_t record_index;
 };
 
-struct DelayBinding {
+struct StatePairBinding {
     std::uint32_t early_record;
     std::uint32_t late_record;
     StateSlotId state;
@@ -72,7 +72,7 @@ struct RunTemplateBindings {
     RequestIdentity request;
     std::vector<LevelInputBinding> level_inputs;
     std::optional<LevelOutputBinding> level_output;
-    std::vector<DelayBinding> delays;
+    std::vector<StatePairBinding> state_pairs;
     std::vector<OutputBoundaryBinding> output_boundaries;
     // Boundary nets for a slice region. The retained SI supplies runin<net>.
     std::vector<std::uint32_t> static_indexer_external_nets = {};
@@ -84,6 +84,7 @@ struct RunTemplateBindings {
     std::vector<SharedBusBinding> shared_buses = {};
     // The offline RAM boundary supplies an already evaluated load result via #RUN_INPUT.
     std::vector<ProjectedGuardedDriveBinding> projected_guarded_drives = {};
+    bool enable_extended_state_pairs = false;
 };
 
 // An omitted output binding leaves its external readers unknown. For a shared net,

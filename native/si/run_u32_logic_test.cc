@@ -152,7 +152,7 @@ void emit_fixture(std::istream& packet, std::ostream& program) {
         request.state_slots.push_back({cache, Width::u32, 5 + 8 * i});
         request.actions.push_back({reader, early});
         request.ports.push_back({reader, out, 0, seeds[i], 32});
-        bindings.delays.push_back({reader, writer, state, cache});
+        bindings.state_pairs.push_back({reader, writer, state, cache});
     }
     std::vector<ComponentRecord> gates(gate_count);
     std::vector<std::uint32_t> comparisons;

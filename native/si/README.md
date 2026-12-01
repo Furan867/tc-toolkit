@@ -108,6 +108,20 @@ PYTHONPATH="$main/tmp/pydeps" python -X utf8 -B native/si/check_run_transaction.
 
 `--toolkit` 提供固定的两份归档、原厂 DLL 只读副本和 simplexc 构建依赖。`--work` 必须是新目录。每次调用的回退、源码、产物和入口都可从该目录复核。[生产缺口及判据](../../docs/notes/2026-12-01-run-request-transaction.md)
 
+## RV32IM request 2 状态对离线复跑
+
+`RunTemplateBindings.enable_extended_state_pairs` 默认关闭，开启后可绑定 `delay_line_bit`（U1）和受使能 `register_word`（U32）。`delay_line_word`（U8/U32）沿用原入口。状态对使用 `StateRead`、`CacheWrite` 和 `StateWrite`。输出网发布早段读取的版本，寄存器的晚动作从 in0 读取使能、从 in1 读取写入值。`PortBindings.net` 返回同请求的早态发布、缓存写入、refresh 读缓存和网读者证据。
+
+```sh
+tc_main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+python -X utf8 -B native/si/check_state_pairs.py \
+    --archive "$tc_main/tmp/si-feedback/rv32im-v6-02/request" \
+    --cli "$tc_main/simplexc/build/simplexc_cli.exe" \
+    --work tmp/shared-run/states/check
+```
+
+`pairs.tsv` 枚举四对。候选由原始记录、端口、状态偏移和已核顺序构图，独立参考执行对应的归档 run 和 refresh 正文。两臂使用相同的参数化外围输入，并保留 #214、#217、#219 的图内连接。整页对照核验关闭使能、refresh 回放、`#217` 在晚动作之后读取早态，以及停机拍在 `Halt` 后继续提交。`COST` 报告夹具的 O2 `.text` 和反汇编指令条数。[状态对覆盖](run_templates_coverage.md#rv32im-状态对)
+
 ## RV32IM request 2 两族离线复跑
 
 `check_run_families.py` 从固定请求选择 `legacy50`、`101`、`80` 或 `both`。配置从计划摘要绑定的暂存电路中恢复，端口和段外读者取自 `PortBindings`。观察顺序记为 `observed_region`。两族复用 `prepared_run` 请求头和 `run_family_test.cc`，通过 `build_run_graph`、`original_plan` 和 `emit_run` 发射。原版正文逐记录独立核对。发射成功的投影与原版各用固定 simplexc/O2 执行，按独立数值期望核对整页。

@@ -29,7 +29,7 @@ inline CounterInput read_counter_request(std::istream& in) {
     expect(in, "level_output");
     read(in, bindings.level_output.emplace().record_index);
     expect(in, "delay");
-    auto& delay = bindings.delays.emplace_back();
+    auto& delay = bindings.state_pairs.emplace_back();
     read(in, delay.early_record, delay.late_record, delay.state.index, delay.cache.index);
     expect(in, "demand_pack");
     bool pack_readers_known;

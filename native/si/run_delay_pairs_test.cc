@@ -53,18 +53,18 @@ void expect_rejected(const PreparedRequest& request, const RunTemplateBindings& 
 
 void check_delay_rejections(const PreparedRequest& request, const RunTemplateBindings& bindings) {
     auto bad = bindings;
-    std::swap(bad.delays[0].late_record, bad.delays[1].late_record);
-    expect_rejected(request, bad, "unpaired delay records");
+    std::swap(bad.state_pairs[0].late_record, bad.state_pairs[1].late_record);
+    expect_rejected(request, bad, "unpaired state records");
     bad = bindings;
-    bad.delays[1].cache = state_a;
-    expect_rejected(request, bad, "unknown or reused delay slot");
+    bad.state_pairs[1].cache = state_a;
+    expect_rejected(request, bad, "unknown or reused state pair slot");
     bad = bindings;
-    bad.delays[1].cache = state_b;
-    expect_rejected(request, bad, "unknown or reused delay slot");
+    bad.state_pairs[1].cache = state_b;
+    expect_rejected(request, bad, "unknown or reused state pair slot");
 
     auto invalid = request;
     invalid.actions = {early_b, next_a, late_a, early_a, next_b, late_b};
-    expect_rejected(invalid, bindings, "delay late action precedes its early action");
+    expect_rejected(invalid, bindings, "late action precedes its early action");
     invalid = request;
     invalid.actions.back().phase = Phase::early;
     expect_rejected(invalid, bindings, "unsupported action phase");
@@ -82,11 +82,11 @@ void check_delay_rejections(const PreparedRequest& request, const RunTemplateBin
     expect_rejected(invalid, bindings, "unknown template record 690");
     invalid = request;
     invalid.records[3].kind = 29;
-    expect_rejected(invalid, bindings, "unpaired delay records");
+    expect_rejected(invalid, bindings, "unpaired state records");
 
     invalid = request;
     invalid.state_slots.pop_back();
-    expect_rejected(invalid, bindings, "unknown or reused delay slot");
+    expect_rejected(invalid, bindings, "unknown or reused state pair slot");
     invalid = request;
     invalid.state_slots.back().id = cache_a;
     expect_rejected(invalid, bindings, "duplicate state slot id");
@@ -94,15 +94,15 @@ void check_delay_rejections(const PreparedRequest& request, const RunTemplateBin
     invalid.state_slots.push_back({{4}, Width::u32, 3280});
     expect_rejected(invalid, bindings, "unbound state slots");
     bad = bindings;
-    bad.delays.push_back({64, 689, {4}, {5}});
+    bad.state_pairs.push_back({64, 689, {4}, {5}});
     invalid.state_slots.push_back({{5}, Width::u32, 3284});
-    expect_rejected(invalid, bad, "reused delay record");
+    expect_rejected(invalid, bad, "reused state pair record");
 
     invalid = request;
     invalid.state_slots.back().width = Width::u8;
-    expect_rejected(invalid, bindings, "unsupported or mismatched delay slot widths");
+    expect_rejected(invalid, bindings, "unsupported or mismatched state pair slot widths");
     invalid.state_slots[2].width = invalid.state_slots.back().width = Width::u1;
-    expect_rejected(invalid, bindings, "unsupported or mismatched delay slot widths");
+    expect_rejected(invalid, bindings, "unsupported or mismatched state pair slot widths");
     invalid = request;
     invalid.state_slots.back().byte_offset = 3274;
     expect_rejected(invalid, bindings, "aliasing state slot ranges");
@@ -127,10 +127,10 @@ void check_delay_pairs(const char* program_path) {
     require(origins == std::vector{early_b, early_b, early_a, early_a, next_a, late_a, next_b, late_b},
             "delay reads, caches and commits are not in observed order");
     const auto region = emit_run(graph, original_plan(graph));
-    std::ranges::reverse(bindings.delays);
+    std::ranges::reverse(bindings.state_pairs);
     const auto reversed = build_run_graph(request, bindings);
     require(emit_run(reversed, original_plan(reversed)) == region, "binding order changed emission");
-    std::ranges::reverse(bindings.delays);
+    std::ranges::reverse(bindings.state_pairs);
     check_delay_rejections(request, bindings);
 
     std::ofstream program;

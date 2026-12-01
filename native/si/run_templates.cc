@@ -14,11 +14,11 @@ constexpr std::string_view reviewed_build =
 
 enum class Kind : std::uint32_t {
     none = 0, off = 1, on = 2, not_bit = 3, and_bit = 4, or_bit = 7, or_3_bit = 8,
-    nor_bit = 9, xor_bit = 10, switch_bit = 12,
+    nor_bit = 9, xor_bit = 10, switch_bit = 12, delay_line_bit = 13,
     maker_bit_8 = 16, splitter_bit_8 = 17, not_word = 18, or_word = 19, and_word = 20, xor_word = 23,
     switch_word = 25, equal_word = 26, less_unsigned_word = 27, less_signed_word = 28,
     neg_word = 29, div_word = 32, lsl_word = 33, lsr_word = 34, asr_word = 37,
-    mux = 42, load_port = 54, delay_line_word = 55,
+    register_word = 39, mux = 42, load_port = 54, delay_line_word = 55,
     level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, custom = 78,
     cc_input_buffer = 80, probe_wire_bit = 84,
     static_indexer = 101, mod_word = 108, static_indexer_config = 117,
@@ -61,8 +61,8 @@ struct Pins {
     std::map<std::uint32_t, const Port*> out;
 };
 
-struct BoundDelay {
-    const DelayBinding& binding;
+struct BoundStatePair {
+    const StatePairBinding& binding;
     Width width;
 };
 
@@ -77,7 +77,7 @@ public:
             require(records_.emplace(record.index, record).second, "duplicate record");
             pins_.try_emplace(record.index);
         }
-        bind_state_slots();
+        bind_state_pairs();
         for (const auto& binding : bindings_.parent_actions) {
             require(kind(binding.record_index) == Kind::custom &&
                     record(binding.record_index).permanent_id == binding.permanent_id,
@@ -179,6 +179,8 @@ public:
                     external_output = bound != output_boundaries_.end();
                 } else if (kind(driver) == Kind::static_indexer_config) {
                     external_output = bound != output_boundaries_.end() && !bound->second.closed();
+                } else if (state_pairs_.contains(driver)) {
+                    external_output = bound != output_boundaries_.end() && bound->second.complete;
                 }
             }
             if (net.shared_bus) continue;
@@ -199,11 +201,11 @@ public:
         std::set<std::uint32_t> observed;
         for (const Action& action : graph_.request.actions) {
             require(observed.insert(action.record_index).second, "unexpected repeated action");
-            const auto delay = delays_.find(action.record_index);
-            const bool late = delay != delays_.end() && action.record_index == delay->second.binding.late_record;
+            const auto pair = state_pairs_.find(action.record_index);
+            const bool late = pair != state_pairs_.end() && action.record_index == pair->second.binding.late_record;
             require(action.phase == (late ? Phase::late : Phase::early), "unsupported action phase");
             if (late) {
-                require(observed.contains(delay->second.binding.early_record), "delay late action precedes its early action");
+                require(observed.contains(pair->second.binding.early_record), "late action precedes its early action");
             }
             action_ = action;
             emit_action();
@@ -232,26 +234,30 @@ private:
         return kind == Kind::switch_bit || kind == Kind::switch_word;
     }
 
-    void bind_state_slots() {
+    void bind_state_pairs() {
         std::map<StateSlotId, Width> unbound_slots;
         for (const auto& slot : graph_.request.state_slots) {
             require(unbound_slots.emplace(slot.id, slot.width).second, "duplicate state slot id");
         }
-        for (const auto& delay : bindings_.delays) {
-            const auto early_id = record(delay.early_record).permanent_id;
-            require(kind(delay.early_record) == Kind::delay_line_word &&
-                    kind(delay.late_record) == Kind::delay_line_word &&
-                    early_id > 0 && record(delay.late_record).permanent_id == -early_id,
-                    "unpaired delay records");
-            const auto state = unbound_slots.extract(delay.state);
-            const auto cache = unbound_slots.extract(delay.cache);
-            require(state && cache, "unknown or reused delay slot");
+        for (const auto& pair : bindings_.state_pairs) {
+            const auto early_id = record(pair.early_record).permanent_id;
+            const auto type = kind(pair.early_record);
+            require((type == Kind::delay_line_bit || type == Kind::delay_line_word ||
+                     type == Kind::register_word) && kind(pair.late_record) == type &&
+                    early_id > 0 && record(pair.late_record).permanent_id == -early_id,
+                    "unpaired state records");
+            require(type == Kind::delay_line_word || bindings_.enable_extended_state_pairs,
+                    "extended state pairs are disabled");
+            const auto state = unbound_slots.extract(pair.state);
+            const auto cache = unbound_slots.extract(pair.cache);
+            require(state && cache, "unknown or reused state pair slot");
             const Width width = state.mapped();
-            require((width == Width::u8 || width == Width::u32) && cache.mapped() == width,
-                    "unsupported or mismatched delay slot widths");
-            require(delays_.emplace(delay.early_record, BoundDelay{delay, width}).second &&
-                    delays_.emplace(delay.late_record, BoundDelay{delay, width}).second,
-                    "reused delay record");
+            const bool supported = type == Kind::delay_line_bit ? width == Width::u1 :
+                                   width == Width::u32 || (type == Kind::delay_line_word && width == Width::u8);
+            require(supported && cache.mapped() == width, "unsupported or mismatched state pair slot widths");
+            require(state_pairs_.emplace(pair.early_record, BoundStatePair{pair, width}).second &&
+                    state_pairs_.emplace(pair.late_record, BoundStatePair{pair, width}).second,
+                    "reused state pair record");
         }
         for (const auto& drive : bindings_.projected_guarded_drives) {
             const auto& component = record(drive.record_index);
@@ -689,18 +695,24 @@ private:
             publish(0, define(width, Select{read_pin(0, Width::u1), read_pin(2, width), read_pin(1, width)}));
             return;
         }
-        case Kind::delay_line_word: {
-            const auto bound = delays_.find(record);
-            require(bound != delays_.end(), "unbound delay record");
-            const auto& [delay, width] = bound->second;
+        case Kind::delay_line_bit:
+        case Kind::delay_line_word:
+        case Kind::register_word: {
+            const auto bound = state_pairs_.find(record);
+            require(bound != state_pairs_.end(), "unbound state record");
+            const auto& [pair, width] = bound->second;
             if (action_.phase == Phase::early) {
                 arity(0, 1);
-                const auto old = define(width, StateRead{{delay.state, {0}}});
-                effect(CacheWrite{{delay.cache, {1}}, old});
+                const auto old = define(width, StateRead{{pair.state, {0}}});
+                effect(CacheWrite{{pair.cache, {1}}, old});
                 publish(0, old);
+            } else if (kind(record) == Kind::register_word) {
+                arity(2, 0);
+                const auto enable = read_pin(0, Width::u1);
+                effect(StateWrite{{pair.state, {1}}, read_pin(1, width)}, enable);
             } else {
                 arity(1, 0);
-                effect(StateWrite{{delay.state, {1}}, read_pin(0, width)});
+                effect(StateWrite{{pair.state, {1}}, read_pin(0, width)});
             }
             return;
         }
@@ -726,7 +738,7 @@ private:
     }
 
     const RunTemplateBindings& bindings_;
-    std::map<std::uint32_t, BoundDelay> delays_;
+    std::map<std::uint32_t, BoundStatePair> state_pairs_;
     std::map<std::uint32_t, LevelInputBinding> level_inputs_;
     std::map<std::uint32_t, std::int64_t> saved_static_indexers_;
     std::map<std::uint32_t, const ParentActionBinding*> parents_;

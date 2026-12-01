@@ -243,6 +243,41 @@ class PortBindingsTest(unittest.TestCase):
         with self.assertRaisesRegex(PortBindingRejected, 'unsupported value read before settlement'):
             self.replace_source_evidence(source).record(208, identity=self.identity)
 
+    def test_state_cache_publication_reaches_later_readers(self):
+        for net_number, early, cache, reader_index in ((918, 216, 3280, 217),
+                                                      (930, 211, 3275, 214)):
+            with self.subTest(net=net_number):
+                net = self.net(net_number)
+                driver, = net.drivers
+                reader, = net.boundary.readers
+                read, = reader.run_value_reads
+                self.assertIsInstance(driver, ValueDriver)
+                self.assertEqual((driver.port.record_index, driver.cache.slot), (early, cache))
+                self.assertEqual(driver.cache.refresh_load.record_index, early)
+                self.assertLess(driver.cache.run_write.line, driver.run_definition.line)
+                self.assertEqual(read.record_index, reader_index)
+                self.assertLess(driver.run_definition.line, read.line)
+                if net_number == 918:
+                    commit_line = 7340
+                    self.assertLess(driver.run_definition.line, commit_line)
+                    self.assertLess(commit_line, read.line)
+        derived = self.net(920)
+        driver, = derived.drivers
+        reader, = derived.boundary.readers
+        self.assertEqual(driver.port.record_index, 217)
+        self.assertEqual(reader.run_value_reads[0].record_index, 219)
+
+    def test_state_cache_rejects_read_before_publish_and_refresh_from_live_state(self):
+        source = self.archive.source.split(b'\n')
+        source[7332 - 1:7347 - 1] = (source[7344 - 1:7347 - 1]
+                                     + source[7332 - 1:7344 - 1])
+        with self.assertRaisesRegex(PortBindingRejected, 'unbound or unpublished run read'):
+            self.replace_source_evidence(source).net(918, identity=self.identity)
+        source = self.archive.source.split(b'\n')
+        source[1414 - 1] = source[1414 - 1].replace(b'3280', b'3279')
+        with self.assertRaisesRegex(PortBindingRejected, 'no unique refresh replay'):
+            self.replace_source_evidence(source).net(918, identity=self.identity)
+
     def test_2154_mixed_drivers_cache_and_settled_reader(self):
         net = self.net(2154)
         self.assertEqual([p.port.record_index for p in net.drivers], [54, 56, 55, 28, 3])

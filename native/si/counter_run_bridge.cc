@@ -14,6 +14,7 @@ namespace {
 
 using namespace test_input;
 
+
 std::uint32_t counter_output_net(const PreparedRequest& request, Action origin) {
     const auto port = std::ranges::find_if(request.ports, [&](const Port& port) {
         return port.record_index == origin.record_index && port.direction == PortDirection::output && port.pin == 0;

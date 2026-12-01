@@ -16,7 +16,9 @@ enum class Kind : std::uint32_t {
     none = 0, off = 1, on = 2, not_bit = 3, and_bit = 4, or_bit = 7, or_3_bit = 8,
     nor_bit = 9, xor_bit = 10, switch_bit = 12,
     maker_bit_8 = 16, splitter_bit_8 = 17, not_word = 18, or_word = 19, and_word = 20, xor_word = 23,
-    neg_word = 29, div_word = 32, mux = 42, delay_line_word = 55,
+    equal_word = 26, less_unsigned_word = 27, less_signed_word = 28,
+    neg_word = 29, div_word = 32, lsl_word = 33, lsr_word = 34, asr_word = 37,
+    mux = 42, delay_line_word = 55,
     level_input_1_pin = 60, level_input_word = 61, level_output_word = 69,
     static_indexer = 101, mod_word = 108, static_indexer_config = 117,
 };
@@ -428,6 +430,31 @@ private:
             const auto op = gate == Kind::or_word ? BitOp::bit_or :
                             gate == Kind::and_word ? BitOp::bit_and : BitOp::bit_xor;
             publish(0, define(Width::u32, Binary{op, read_pin(0, Width::u32), read_pin(1, Width::u32)}));
+            return;
+        }
+        case Kind::equal_word:
+        case Kind::less_unsigned_word:
+        case Kind::less_signed_word: {
+            arity(2, 1);
+            const auto lhs = read_pin(0, Width::u32);
+            const auto rhs = read_pin(1, Width::u32);
+            const auto gate = kind(record);
+            if (gate == Kind::less_signed_word) {
+                publish(0, define(Width::u1, SignedLess32{lhs, rhs}));
+            } else {
+                const auto relation = gate == Kind::equal_word ? UnsignedRelation::equal : UnsignedRelation::less;
+                publish(0, define(Width::u1, UnsignedCompare{relation, lhs, rhs}));
+            }
+            return;
+        }
+        case Kind::lsl_word:
+        case Kind::lsr_word:
+        case Kind::asr_word: {
+            arity(2, 1);
+            const auto gate = kind(record);
+            const auto op = gate == Kind::lsl_word ? ShiftOp::logical_left :
+                            gate == Kind::lsr_word ? ShiftOp::logical_right : ShiftOp::arithmetic_right;
+            publish(0, define(Width::u32, WordShift{op, read_pin(0, Width::u32), read_pin(1, Width::u32)}));
             return;
         }
         case Kind::neg_word:

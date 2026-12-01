@@ -79,6 +79,8 @@ const char* si_relation(UnsignedRelation relation) {
     switch (relation) {
     case UnsignedRelation::greater: return ">";
     case UnsignedRelation::greater_equal: return ">=";
+    case UnsignedRelation::equal: return "==";
+    case UnsignedRelation::less: return "<";
     }
     throw RunPlanError("unsupported unsigned relation");
 }
@@ -213,6 +215,22 @@ struct CheckedGraph {
                             (void)si_relation(compare.relation);
                             read(compare.lhs);
                             read(compare.rhs, values.at(compare.lhs)->width);
+                        },
+                        [&](const SignedLess32& compare) {
+                            check(width == Width::u1, "comparison result must be U1");
+                            read(compare.lhs, Width::u32);
+                            read(compare.rhs, Width::u32);
+                        },
+                        [&](const WordShift& shift) {
+                            check(width == Width::u32, "word shift result must be U32");
+                            switch (shift.op) {
+                            case ShiftOp::logical_left:
+                            case ShiftOp::logical_right:
+                            case ShiftOp::arithmetic_right: break;
+                            default: throw RunPlanError("unsupported word shift operation");
+                            }
+                            read(shift.word, Width::u32);
+                            read(shift.count, Width::u32);
                         },
                         [&](const PackByte& pack) {
                             check(width == Width::u8, "byte pack result must be U8");
@@ -522,6 +540,21 @@ private:
             [&](const BitNot& op) { return typed(def.width, "~" + local(op.operand)); },
             [&](const UnsignedCompare& op) {
                 return typed(def.width, local(op.lhs) + ' ' + si_relation(op.relation) + ' ' + local(op.rhs));
+            },
+            [&](const SignedLess32& op) {
+                return typed(def.width, "S32 (" + local(op.lhs) + ") < S32 (" + local(op.rhs) + ')');
+            },
+            [&](const WordShift& op) {
+                const auto word = local(op.word);
+                const auto count = local(op.count);
+                switch (op.op) {
+                case ShiftOp::logical_left: return typed(def.width, word + " << " + count);
+                case ShiftOp::logical_right: return typed(def.width, word + " >> " + count);
+                case ShiftOp::arithmetic_right:
+                    // asr clamps a full-width count. Truncate before converting it to S32.
+                    return typed(def.width, "asr(S32 (" + word + "), S32 (U5 (" + count + ")))");
+                }
+                throw RunPlanError("unsupported word shift operation");
             },
             [&](const PackByte& op) {
                 std::string terms;

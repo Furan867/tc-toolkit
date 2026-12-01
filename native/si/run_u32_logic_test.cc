@@ -40,11 +40,15 @@ void check_dependency(const SemanticGraph& graph, const Port& port, ValueId oper
 
 void check_operations(const SemanticGraph& graph, const std::vector<ComponentRecord>& gates) {
     const std::map<std::uint32_t, BitOp> binary_ops{{19, BitOp::bit_or}, {20, BitOp::bit_and}, {23, BitOp::bit_xor}};
+    const std::map<std::uint32_t, ShiftOp> shift_ops{{33, ShiftOp::logical_left}, {34, ShiftOp::logical_right},
+                                                    {37, ShiftOp::arithmetic_right}};
     for (const auto& gate : gates) {
         const auto def = std::ranges::find_if(graph.definitions, [&](const Definition& value) {
             return value.origin == Action{gate.index, early};
         });
-        require(def != graph.definitions.end() && def->width == Width::u32, "missing U32 gate definition");
+        const bool compare = gate.kind == 26 || gate.kind == 27 || gate.kind == 28;
+        const auto width = compare ? Width::u1 : Width::u32;
+        require(def != graph.definitions.end() && def->width == width, "missing or mistyped U32 gate definition");
         const auto pin = [&](std::uint32_t number) -> const Port& {
             const auto p = std::ranges::find_if(graph.request.ports, [&](const Port& port) {
                 return port.record_index == gate.index && port.direction == in && port.pin == number;
@@ -54,6 +58,21 @@ void check_operations(const SemanticGraph& graph, const std::vector<ComponentRec
         };
         if (gate.kind == 18) {
             check_dependency(graph, pin(0), std::get<BitNot>(def->op).operand);
+        } else if (gate.kind == 28) {
+            const auto& op = std::get<SignedLess32>(def->op);
+            check_dependency(graph, pin(0), op.lhs);
+            check_dependency(graph, pin(1), op.rhs);
+        } else if (compare) {
+            const auto& op = std::get<UnsignedCompare>(def->op);
+            require(op.relation == (gate.kind == 26 ? UnsignedRelation::equal : UnsignedRelation::less),
+                    "wrong U32 comparison");
+            check_dependency(graph, pin(0), op.lhs);
+            check_dependency(graph, pin(1), op.rhs);
+        } else if (shift_ops.contains(gate.kind)) {
+            const auto& op = std::get<WordShift>(def->op);
+            require(op.op == shift_ops.at(gate.kind), "wrong U32 shift");
+            check_dependency(graph, pin(0), op.word);
+            check_dependency(graph, pin(1), op.count);
         } else {
             const auto& binary = std::get<Binary>(def->op);
             require(binary.op == binary_ops.at(gate.kind), "wrong U32 binary operation");
@@ -117,7 +136,7 @@ void emit_fixture(std::istream& packet, std::ostream& program) {
     RunTemplateBindings bindings{id, {}, {}, {}, {}};
     std::uint32_t gate_count = 0, seed_count = 0;
     packet >> gate_count >> seed_count;
-    require(gate_count > 0 && seed_count >= gate_count, "fixture needs one commit slot per gate");
+    require(gate_count > 0 && seed_count > 0, "empty U32 fixture");
     std::vector<std::uint32_t> seeds(seed_count);
     for (auto& seed : seeds) packet >> seed;
 
@@ -136,8 +155,9 @@ void emit_fixture(std::istream& packet, std::ostream& program) {
         bindings.delays.push_back({reader, writer, state, cache});
     }
     std::vector<ComponentRecord> gates(gate_count);
-    for (std::uint32_t i = 0; i < gate_count; ++i) {
-        auto& gate = gates[i];
+    std::vector<std::uint32_t> comparisons;
+    std::uint32_t word_results = 0;
+    for (auto& gate : gates) {
         std::uint32_t port_count = 0;
         packet >> gate.index >> gate.kind >> gate.permanent_id >> port_count;
         request.records.push_back(gate);
@@ -149,16 +169,32 @@ void emit_fixture(std::istream& packet, std::ostream& program) {
             require(direction == "in" || direction == "out", "invalid fixture port direction");
             if (direction == "out") {
                 port.direction = out;
-                request.ports.push_back({1001 + 2 * i, in, 0, port.net, 32});
+                if (port.bits == 1) {
+                    comparisons.push_back(port.net);
+                } else {
+                    require(port.bits == 32 && word_results < seed_count, "fixture needs one commit slot per word");
+                    request.ports.push_back({1001 + 2 * word_results++, in, 0, port.net, 32});
+                }
             }
             request.ports.push_back(port);
         }
     }
     require(static_cast<bool>(packet), "invalid U32 logic packet");
+    // The byte sink gives each comparison a reader and preserves every result in its own bit.
+    constexpr std::uint32_t pack = 800, sink = 801, packed_net = 3000;
+    require(!comparisons.empty() && comparisons.size() <= 8, "fixture comparison byte is out of range");
+    comparisons.resize(8, comparisons.back());
+    request.records.insert(request.records.end(), {{pack, 16, pack}, {sink, 69, sink}});
+    request.actions.insert(request.actions.end(), {{pack, early}, {sink, early}});
+    for (std::uint32_t pin = 0; pin < comparisons.size(); ++pin) {
+        request.ports.push_back({pack, in, pin, comparisons[pin], 1});
+    }
+    request.ports.insert(request.ports.end(), {{pack, out, 0, packed_net, 8}, {sink, in, 0, packed_net, 8}});
+    bindings.level_output = LevelOutputBinding{sink};
     for (std::uint32_t i = 0; i < seed_count; ++i) {
         const auto writer = 1001 + 2 * i;
         request.actions.push_back({writer, late});
-        if (i >= gate_count) request.ports.push_back({writer, in, 0, seeds[i], 32});
+        if (i >= word_results) request.ports.push_back({writer, in, 0, seeds[i], 32});
     }
     const auto graph = build_run_graph(request, bindings);
     check_operations(graph, gates);
@@ -167,10 +203,19 @@ void emit_fixture(std::istream& packet, std::ostream& program) {
     });
     require(shared_input_gate != gates.end(), "missing shared-input gate 341");
     check_rejections(request, bindings, *shared_input_gate);
+    auto reversed = request;
+    const auto producer = std::ranges::find(reversed.actions, Action{399, early});
+    const auto consumer = std::ranges::find(reversed.actions, Action{400, early});
+    require(producer != reversed.actions.end() && consumer != reversed.actions.end(), "missing internal edge");
+    std::iter_swap(producer, consumer);
+    reject(reversed, bindings, "net read before final driver");
     program << "const #RUN_INPUT = Ptr 0x18000000000\n"
                "const #SIMULATION_STATE = #RUN_INPUT + 16\n"
+               "type Output Struct {\n    output: U8,\n    output_is_z: Bool,\n}\n"
+               "var level_output = Output {}\n"
                "run_sim: while true {\n"
-            << emit_run(graph, original_plan(graph)) << "break\n}\n";
+            << emit_run(graph, original_plan(graph))
+            << "store(#RUN_INPUT + 1, level_output.output)\nbreak\n}\n";
     std::cout << "PASS " << gates.size() << " U32 logic definitions and pin dependencies\n";
 }
 }  // namespace

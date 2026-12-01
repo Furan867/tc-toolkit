@@ -92,8 +92,11 @@ struct Convert { ValueId operand; };
 struct ExtractBit { ValueId operand; std::uint8_t bit; };
 struct ExtractByte { ValueId operand; std::uint8_t lsb; };
 struct BitNot { ValueId operand; };
-enum class UnsignedRelation { greater, greater_equal };
+enum class UnsignedRelation { greater, greater_equal, equal, less };
 struct UnsignedCompare { UnsignedRelation relation; ValueId lhs; ValueId rhs; };
+struct SignedLess32 { ValueId lhs; ValueId rhs; };
+enum class ShiftOp { logical_left, logical_right, arithmetic_right };
+struct WordShift { ShiftOp op; ValueId word; ValueId count; };
 struct PackByte { std::array<ValueId, 8> bits; };
 enum class BitOp { add, bit_and, bit_or, bit_xor };
 struct Binary { BitOp op; ValueId lhs; ValueId rhs; };
@@ -108,8 +111,8 @@ struct Select {
     bool operator==(const Select&) const = default;
 };
 using ValueOp = std::variant<Constant, Input, ExternalInput, LevelInput, Convert, ExtractBit, ExtractByte,
-                             BitNot, UnsignedCompare, PackByte, Binary, UnsignedDivMod, UnsignedNegate,
-                             StateRead, Select>;
+                             BitNot, UnsignedCompare, SignedLess32, WordShift, PackByte, Binary,
+                             UnsignedDivMod, UnsignedNegate, StateRead, Select>;
 
 struct BoundaryReaders {
     bool complete = false;

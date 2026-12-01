@@ -1,5 +1,5 @@
 #!python3
-"""Check the first 50 saved kind 101 slices from the fixed RV32IM request."""
+"""Check the first 50 archived kind 101 slices and synthetic width/offset boundaries."""
 
 import argparse
 from collections import defaultdict
@@ -119,11 +119,10 @@ def check_rejections(generator, work, rows):
         (byte_row, 6, 90, 'binding identity mismatch'),
         (byte_row, 7, 0, 'binding identity mismatch'),
         (byte_row, 4, 0, 'unsupported saved static indexer record fields'),
-        (byte_row, 11, 64, 'unsupported saved static indexer shape'),
+        (byte_row, 11, 0, 'unsupported net width'),
+        (byte_row, 11, 65, 'unsupported net width'),
         (byte_row, 3, 16, 'unsupported saved static indexer shape'),
-        (byte_row, 8, -2, 'unsupported saved static indexer offset'),
-        (byte_row, 8, 25, 'unsupported saved static indexer offset'),
-        (bit_row, 8, 32, 'unsupported saved static indexer offset'),
+        (bit_row, 14, 65, 'unsupported net width'),
     )
     path = work / 'rejected.txt'
     for row_index, field, replacement, diagnostic in tests:
@@ -161,7 +160,7 @@ def build_arm(work, cli, arm, program):
     return dll
 
 
-def execute(library, vectors, seeds, order, mutant):
+def execute(library, vectors, seeds, order, mutant=False, word='I', output_base=OUTPUT_BASE):
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.VirtualAlloc.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong, ctypes.c_ulong)
     kernel.VirtualAlloc.restype = ctypes.c_void_p
@@ -176,11 +175,11 @@ def execute(library, vectors, seeds, order, mutant):
         mismatches = []
         for name, inputs, expected in vectors:
             page = bytearray([0xa5] * PAGE_SIZE)
-            struct.pack_into(f'<{len(seeds)}I', page, 0, *inputs)
+            struct.pack_into(f'<{len(seeds)}{word}', page, 0, *inputs)
             ctypes.memmove(address, bytes(page), PAGE_SIZE)
             tick()
             actual_page = ctypes.string_at(address, PAGE_SIZE)
-            actual = struct.unpack_from(f'<{len(order)}I', actual_page, OUTPUT_BASE)
+            actual = struct.unpack_from(f'<{len(order)}{word}', actual_page, output_base)
             target = list(expected)
             if mutant:
                 left, right = order.index(90), order.index(91)
@@ -189,7 +188,7 @@ def execute(library, vectors, seeds, order, mutant):
                 require(got == want, f'{library.stem} {name} #{record}: {got:#x} != {want:#x}')
                 if got != original:
                     mismatches.append((name, record, original, got))
-            struct.pack_into(f'<{len(order)}I', page, OUTPUT_BASE, *target)
+            struct.pack_into(f'<{len(order)}{word}', page, output_base, *target)
             require(actual_page == page, f'{library.stem} {name}: changed surrounding bytes')
         require({record for _, record, _, _ in mismatches} == ({90, 91} if mutant else set()),
                 'swap did not isolate the expected records')
@@ -199,6 +198,67 @@ def execute(library, vectors, seeds, order, mutant):
     finally:
         if address:
             require(kernel.VirtualFree(address, 0, 0x8000), 'cannot free fixture page')
+
+
+def check_width_and_offset_boundaries(work, cli, generator, rows):
+    # #11 and #49 exercise the archive's arithmetic through isolated boundary nets.
+    cases = (
+        (11, 5, 8, -2, 0xff, 0x7c),
+        (49, 64, 32, 32, 0xfedcba9876543210, 0xfedcba98),
+        (700, 7, 1, 0, 0x42, 0),
+        (701, 32, 8, 31, 0x80000000, 1),
+        (702, 5, 8, 5, 0x1f, 0),
+        (703, 5, 8, 8, 0x1f, 0x1f),
+        (704, 8, 5, -5, 0xff, 0),
+        (705, 8, 5, -8, 0xff, 0x1f),
+        (706, 1, 64, -63, 1, 1 << 63),
+        (707, 64, 1, 63, 1 << 63, 1),
+        (708, 64, 64, -64, 0x8000000000000001, 0x8000000000000001),
+        (709, 64, 64, 64, 0x8000000000000001, 0x8000000000000001),
+        (710, 64, 64, -(1 << 63), 0x123456789abcdef0, 0x123456789abcdef0),
+        (711, 64, 64, (1 << 63) - 1, 0x123456789abcdef0, 0x123456789abcdef0),
+        (712, 32, 64, 32, 0x87654321, 0x87654321),
+        (713, 32, 64, -32, 0x87654321, 0x8765432100000000),
+    )
+    output_base = 512
+    original_count = rows[1][0]
+    order = [case[0] for case in cases]
+    scratch_nets = [(10000 + i, 20000 + i) for i in range(len(cases))]
+    good_rows = [*rows[:2]]
+    for case, (data_net, out_net) in zip(cases, scratch_nets, strict=True):
+        index, in_width, out_width, offset, _, _ = case
+        good_rows.append((index, 101, index, out_width, 1, 0, index, index, offset,
+                          0, data_net, in_width, 0, out_net, out_width))
+    good_rows.extend(rows[2 + len(cases):])
+    seeds = {row[10]: row[11] for row in good_rows[2:]}
+    require(8 * len(seeds) <= output_base, 'boundary fixture overlaps output page')
+    provided = {nets[0]: case[4] for case, nets in zip(cases, scratch_nets, strict=True)}
+    inputs = [provided.get(net, 0) for net in seeds]
+    expected = [case[5] for case in cases]
+    wrong_rows = good_rows.copy()
+    wrong_row = list(wrong_rows[2])
+    wrong_row[8] = -wrong_row[8]
+    wrong_rows[2] = tuple(wrong_row)
+    wrong_expected = [0x7, *expected[1:]]
+    for arm, packet_rows, values in (('boundaries', good_rows, expected),
+                                     ('wrong-direction', wrong_rows, wrong_expected)):
+        path = work / f'{arm}.prepared'
+        write_packet(path, packet_rows)
+        emitted = subprocess.run([generator, path], check=True, capture_output=True, text=True,
+                                 timeout=20).stdout.splitlines()
+        mappings = dict(tuple(map(int, line.split())) for line in emitted[:original_count])
+        program = [f'const #TEST_BASE = Ptr {BASE:#x}', 'run_sim: while true {']
+        for i, (net, width) in enumerate(seeds.items()):
+            program.append(f'let runin{net} = U{width} (load(<U64>, #TEST_BASE + {8 * i}))')
+        program.extend(emitted[original_count:])
+        for i, record in enumerate(order):
+            program.append(f'store(#TEST_BASE + {output_base + 8 * i}, U64 runv{mappings[record]})')
+        program.extend(('break', '}'))
+        library = build_arm(work, cli, arm, '\n'.join(program) + '\n')
+        execute(library, [(arm, inputs, values)], seeds, order, word='Q', output_base=output_base)
+        for index, value, baseline in zip(order, values, expected, strict=True):
+            if arm == 'boundaries' or value != baseline:
+                print(f'{arm} #{index}: {value:#x}')
 
 
 def check(main_tree, work, cli):
@@ -271,6 +331,7 @@ def check(main_tree, work, cli):
     for arm in ('reference', 'candidate', 'swapped'):
         library = build_arm(work, cli, arm, programs[arm])
         execute(library, vectors, seeds, order, arm == 'swapped')
+    check_width_and_offset_boundaries(work, cli, generator, rows)
 
 
 def main():

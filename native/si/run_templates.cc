@@ -124,8 +124,7 @@ public:
                         "invalid input buffer disconnected port at record " + std::to_string(port.record_index));
                 continue;
             }
-            require(port.bits == 1 || port.bits == 3 || port.bits == 8 || port.bits == 32 || port.bits == 64 ||
-                    static_indexer_truncation_width(port.bits), "unsupported net width");
+            require(is_unsigned_value_width(port.bits), "unsupported net width");
             auto& net = nets_[port.net];
             if (net.bits == 0) net.bits = port.bits;
             require(net.bits == port.bits, "inconsistent net width");
@@ -340,20 +339,22 @@ private:
         const auto& data = input_port(0);
         const auto out_net = output_net(0);
         require(data.net > unconnected_net && out_net > unconnected_net && data.net != out_net &&
-                nets_.at(data.net).drivers.size() <= 1 && data.bits == 32 &&
-                (fields->output_bits == 1 || fields->output_bits == 8) &&
+                nets_.at(data.net).drivers.size() <= 1 &&
                 nets_.at(out_net).bits == fields->output_bits, "unsupported saved static indexer shape");
-        require(offset->second >= 0 && offset->second <= 32 - fields->output_bits,
-                "unsupported saved static indexer offset");
-        const auto input = read_pin(0, Width::u32);
-        const auto lsb = static_cast<std::uint8_t>(offset->second);
-        if (fields->output_bits == 1) {
-            publish(0, define(Width::u1, ExtractBit{input, lsb}));
-        } else if (lsb == 0) {
-            publish(0, define(Width::u8, Convert{input}));
-        } else {
-            publish(0, define(Width::u8, ExtractByte{input, lsb}));
+        const auto input_width = static_cast<Width>(data.bits);
+        const auto output_width = static_cast<Width>(nets_.at(out_net).bits);
+        // The reviewed generator clamps the signed saved offset before selecting the shift direction.
+        constexpr std::int64_t limit = 64;
+        const auto lsb = std::clamp(offset->second, -limit, limit);
+        auto value = read_pin(0, input_width);
+        if (lsb > 0) {
+            value = define(input_width, ConstantShift{ShiftDirection::right, value, static_cast<std::uint8_t>(lsb)});
         }
+        value = define(output_width, Convert{value});
+        if (lsb < 0) {
+            value = define(output_width, ConstantShift{ShiftDirection::left, value, static_cast<std::uint8_t>(-lsb)});
+        }
+        publish(0, value);
     }
 
     void emit_config_pin_static_indexer(const ComponentRecord& component) {

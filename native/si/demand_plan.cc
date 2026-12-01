@@ -34,7 +34,7 @@ std::map<ValueId, ProducerReads> collect_reads(const SemanticGraph& graph) {
             [](const LevelInput&) {},
             [&](const Convert& op) { strict(op.operand); },
             [&](const ExtractBit& op) { strict(op.operand); },
-            [&](const ExtractByte& op) { strict(op.operand); },
+            [&](const ConstantShift& op) { strict(op.operand); },
             [&](const BitNot& op) { strict(op.operand); },
             [&](const UnsignedCompare& op) { strict(op.lhs); strict(op.rhs); },
             [&](const SignedLess32& op) { strict(op.lhs); strict(op.rhs); },

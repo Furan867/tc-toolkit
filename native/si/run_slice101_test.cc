@@ -52,13 +52,10 @@ void emit_fixture(std::istream& packet) {
     std::map<std::uint32_t, ValueId> results;
     for (const auto& def : graph.definitions) {
         if (!std::holds_alternative<ExternalInput>(def.op)) {
-            require(results.emplace(def.origin.record_index, def.id).second,
-                    "slice101 action defined more than one result");
+            results.insert_or_assign(def.origin.record_index, def.id);
         }
     }
-    require(graph.effects.empty() && results.size() == count &&
-            graph.definitions.size() == count + bindings.static_indexer_external_nets.size(),
-            "unexpected slice101 graph shape");
+    require(graph.effects.empty() && results.size() == count, "unexpected slice101 graph shape");
     for (const auto& action : graph.request.actions) {
         std::cout << action.record_index << ' ' << results.at(action.record_index).index << '\n';
     }

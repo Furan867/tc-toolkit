@@ -18,20 +18,8 @@ void check(bool condition, const char* diagnostic) {
     if (!condition) throw RunPlanError(diagnostic);
 }
 
-const char* si_type(Width width) {
-    switch (width) {
-    case Width::u1: return "U1";
-    case Width::u3: return "U3";
-    case Width::u8: return "U8";
-    case Width::u12: return "U12";
-    case Width::u16: return "U16";
-    case Width::u20: return "U20";
-    case Width::u24: return "U24";
-    case Width::u27: return "U27";
-    case Width::u32: return "U32";
-    case Width::u64: return "U64";
-    }
-    throw RunPlanError("unsupported value width");
+std::string si_type(Width width) {
+    return "U" + std::to_string(static_cast<std::uint32_t>(width));
 }
 
 std::uint32_t storage_bytes(Width width) {
@@ -64,6 +52,14 @@ const char* si_divmod(DivModOp op) {
     case DivModOp::remainder: return "%";
     }
     throw RunPlanError("unsupported unsigned div/mod operation");
+}
+
+const char* si_shift(ShiftDirection direction) {
+    switch (direction) {
+    case ShiftDirection::left: return "<<";
+    case ShiftDirection::right: return ">>";
+    }
+    throw RunPlanError("unsupported shift direction");
 }
 
 const char* si_binary(BitOp op) {
@@ -154,7 +150,7 @@ struct CheckedGraph {
             versions.emplace(slot.id, StateVersion{0});
         }
         for (const auto& def : graph.definitions) {
-            (void)si_type(def.width);
+            check(is_unsigned_value_width(static_cast<std::uint32_t>(def.width)), "unsupported value width");
             check(values.emplace(def.id, &def).second, "duplicate value id");
             for (const Action& reader : def.boundary.readers) {
                 check(records.contains(reader.record_index) && valid_phase(reader.phase),
@@ -204,9 +200,11 @@ struct CheckedGraph {
                             check(width == Width::u1 && (input_width == Width::u8 || input_width == Width::u32) &&
                                   extract.bit < static_cast<std::uint32_t>(input_width), "invalid bit extraction");
                         },
-                        [&](const ExtractByte& extract) {
-                            read(extract.operand, Width::u32);
-                            check(width == Width::u8 && extract.lsb <= 24, "invalid byte extraction");
+                        [&](const ConstantShift& shift) {
+                            read(shift.operand, width);
+                            (void)si_shift(shift.direction);
+                            check(shift.amount <= static_cast<std::uint32_t>(Width::u64),
+                                  "unsupported constant shift amount");
                         },
                         [&](const BitNot& invert) { read(invert.operand, width); },
                         [&](const UnsignedCompare& compare) {
@@ -458,11 +456,11 @@ std::string address(const char* base, std::uint64_t offset) {
 }
 
 std::string typed(Width width, const std::string& expression) {
-    return std::string(si_type(width)) + " (" + expression + ')';
+    return si_type(width) + " (" + expression + ')';
 }
 
 std::string load(Width width, const std::string& location) {
-    return "load(<" + std::string(si_type(width)) + ">, " + location + ')';
+    return "load(<" + si_type(width) + ">, " + location + ')';
 }
 
 std::string truth(ValueId id, bool when_true = true) {
@@ -533,8 +531,9 @@ private:
             [&](const ExtractBit& op) {
                 return typed(def.width, "(" + local(op.operand) + " >> " + std::to_string(op.bit) + ") & 1");
             },
-            [&](const ExtractByte& op) {
-                return typed(def.width, local(op.operand) + " >> " + std::to_string(op.lsb));
+            [&](const ConstantShift& op) {
+                return typed(def.width, local(op.operand) + ' ' + si_shift(op.direction) + ' ' +
+                             std::to_string(op.amount));
             },
             [&](const BitNot& op) { return typed(def.width, "~" + local(op.operand)); },
             [&](const UnsignedCompare& op) {

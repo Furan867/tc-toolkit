@@ -21,6 +21,11 @@ struct StateVersion { std::uint32_t index; auto operator<=>(const StateVersion&)
 enum class Width : std::uint32_t {
     u1 = 1, u3 = 3, u8 = 8, u12 = 12, u16 = 16, u20 = 20, u24 = 24, u27 = 27, u32 = 32, u64 = 64,
 };
+
+constexpr bool is_unsigned_value_width(std::uint32_t bits) {
+    return bits >= static_cast<std::uint32_t>(Width::u1) && bits <= static_cast<std::uint32_t>(Width::u64);
+}
+
 enum class Phase { early, late };
 enum class PortDirection { input, output };
 enum class ActionOrderEvidence { observed_region, captured_index_array };
@@ -90,7 +95,8 @@ enum class LevelInputField { set, value };
 struct LevelInput { LevelInputField field; };
 struct Convert { ValueId operand; };
 struct ExtractBit { ValueId operand; std::uint8_t bit; };
-struct ExtractByte { ValueId operand; std::uint8_t lsb; };
+enum class ShiftDirection { left, right };
+struct ConstantShift { ShiftDirection direction; ValueId operand; std::uint8_t amount; };
 struct BitNot { ValueId operand; };
 enum class UnsignedRelation { greater, greater_equal, equal, less };
 struct UnsignedCompare { UnsignedRelation relation; ValueId lhs; ValueId rhs; };
@@ -110,7 +116,7 @@ struct Select {
     ValueId when_false;
     bool operator==(const Select&) const = default;
 };
-using ValueOp = std::variant<Constant, Input, ExternalInput, LevelInput, Convert, ExtractBit, ExtractByte,
+using ValueOp = std::variant<Constant, Input, ExternalInput, LevelInput, Convert, ExtractBit, ConstantShift,
                              BitNot, UnsignedCompare, SignedLess32, WordShift, PackByte, Binary,
                              UnsignedDivMod, UnsignedNegate, StateRead, Select>;
 

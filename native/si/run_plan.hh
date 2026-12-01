@@ -195,6 +195,7 @@ public:
 void validate_graph(const SemanticGraph& graph);
 ExecutionPlan original_plan(const SemanticGraph& graph);
 void validate_plan(const SemanticGraph& graph, const ExecutionPlan& plan);
+ExecutionPlan specialize_shared_demand(const SemanticGraph& graph, ExecutionPlan plan);
 std::string emit_run(const SemanticGraph& graph, const ExecutionPlan& plan);
 
 }  // namespace tc::si

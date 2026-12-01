@@ -304,6 +304,10 @@ struct PlanBlocks {
     const Block* join = nullptr;
 };
 
+bool has_shared_demand_fact(const SharedDemandGuard& guard) {
+    return guard.terms[0] == guard.terms[1];
+}
+
 void check_shared_demand(const SemanticGraph& graph, const CheckedGraph& checked,
                          const PlanBlocks& blocks, const SharedDemandGuard& guard) {
     const auto& moved_steps = blocks.when_true->steps;
@@ -340,6 +344,10 @@ void check_shared_demand(const SemanticGraph& graph, const CheckedGraph& checked
           std::get<ValueId>(merges[1].from_false) != merges[0].result,
           "shared demand selectors must be independent");
     check(guard == expected_guard, "shared demand guard must match both original selector arms");
+    if (blocks.join->merges != merges && has_shared_demand_fact(expected_guard)) {
+        // Duplicate OR terms give the demand path one exact selector fact, so both selectors read the producer.
+        for (Merge& merge : merges) merge.from_true = producer;
+    }
     check(blocks.join->merges == merges, "shared demand merges must match the original selectors in order");
 
     std::vector<Step> prefix{graph.original_order.begin(), split};
@@ -581,6 +589,18 @@ ExecutionPlan original_plan(const SemanticGraph& graph) {
 
 void validate_plan(const SemanticGraph& graph, const ExecutionPlan& plan) {
     (void)check_plan(graph, CheckedGraph(graph), plan);
+}
+
+ExecutionPlan specialize_shared_demand(const SemanticGraph& graph, ExecutionPlan plan) {
+    const auto blocks = check_plan(graph, CheckedGraph(graph), plan);
+    if (!blocks.join) return plan;
+    const auto* guard = std::get_if<SharedDemandGuard>(&blocks.entry->branch->condition);
+    if (!guard || !has_shared_demand_fact(*guard)) return plan;
+
+    const ValueId producer = std::get<ValueId>(blocks.when_true->steps.front());
+    const auto join = std::ranges::find(plan.blocks, blocks.join->id, &Block::id);
+    for (Merge& merge : join->merges) merge.from_true = producer;
+    return plan;
 }
 
 std::string emit_run(const SemanticGraph& graph, const ExecutionPlan& plan) {

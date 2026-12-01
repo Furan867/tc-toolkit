@@ -109,3 +109,16 @@ done
 每次使用新工作目录。`records.tsv` 记录逐记录发射结果和原版正文对照。组合选择要求发射并核对全部 221 条，两臂都比对独立数值期望和整页字节。另为 #417 提供非零输入，以区分移位方向。含 #208 的选择也执行独立的网 2880 夹具，两臂保留归档的两次守卫贡献与父件冲突收尾，并按数值、有效性与停机时读到的缓冲值核对整页。
 
 `services/si_saved_indexers.py` 提供归档电路的配置解析。以上命令只需归档计划、暂存电路以及请求目录。旧 `check_slice101.py` 的原始存档字节交换和历史向量复跑仍使用原取证脚本和夹具。
+
+## 开关与合流的归档复跑
+
+```sh
+tc_main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+python -X utf8 -B native/si/check_guarded_drives.py \
+    --counter "$tc_main/tmp/si-feedback/counter-v6-02b/request" \
+    --rv32im "$tc_main/tmp/si-feedback/rv32im-v6-02/request" \
+    --cli "$tc_main/simplexc/build/simplexc_cli.exe" \
+    --work tmp/shared-run/switch-family/check
+```
+
+两份归档的动作顺序标记为 `observed_region`，因为只保存了原生下标数组的长度。候选使用同请求端口描述、记录及类型化绑定。原版 run 正文进入独立对照。夹具提供投影外的上游值，以及 2154 两个 RAM 端口已求得的 U32 数据。`check_run_bus.sh` 用两次冲突验证 `halt` 结束后续拍，该拍仍完成输出和提交。[覆盖清单](run_templates_coverage.md#归档开关与合流)

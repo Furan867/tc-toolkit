@@ -47,11 +47,25 @@ struct ParentActionBinding {
     std::vector<ParentOutputAliasBinding> aliases;
 };
 
+struct BusValueReadBinding {
+    std::uint32_t record_index;
+    std::uint32_t pin;
+};
+
 struct SharedBusBinding {
     std::uint32_t net;
     std::uint32_t tail_record;
     std::uint32_t tail_pin;
     std::vector<std::uint32_t> contributors;
+    // These readers consume the completed value before the tail publishes validity.
+    std::vector<BusValueReadBinding> early_value_readers = {};
+};
+
+struct ProjectedGuardedDriveBinding {
+    std::uint32_t record_index;
+    std::int64_t permanent_id;
+    std::uint32_t data_input_offset;
+    StateSlotId cache;
 };
 
 struct RunTemplateBindings {
@@ -68,6 +82,8 @@ struct RunTemplateBindings {
     std::vector<ParentActionBinding> parent_actions = {};
     // A projected bus includes the complete contributor set in native emission order.
     std::vector<SharedBusBinding> shared_buses = {};
+    // The offline RAM boundary supplies an already evaluated load result via #RUN_INPUT.
+    std::vector<ProjectedGuardedDriveBinding> projected_guarded_drives = {};
 };
 
 // An omitted output binding leaves its external readers unknown. For a shared net,

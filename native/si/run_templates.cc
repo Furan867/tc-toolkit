@@ -18,7 +18,7 @@ enum class Kind : std::uint32_t {
     maker_bit_8 = 16, splitter_bit_8 = 17, not_word = 18, or_word = 19, and_word = 20, xor_word = 23,
     switch_word = 25, equal_word = 26, less_unsigned_word = 27, less_signed_word = 28,
     neg_word = 29, div_word = 32, lsl_word = 33, lsr_word = 34, asr_word = 37,
-    mux = 42, delay_line_word = 55,
+    mux = 42, load_port = 54, delay_line_word = 55,
     level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, custom = 78,
     cc_input_buffer = 80, probe_wire_bit = 84,
     static_indexer = 101, mod_word = 108, static_indexer_config = 117,
@@ -77,7 +77,7 @@ public:
             require(records_.emplace(record.index, record).second, "duplicate record");
             pins_.try_emplace(record.index);
         }
-        bind_delays();
+        bind_state_slots();
         for (const auto& binding : bindings_.parent_actions) {
             require(kind(binding.record_index) == Kind::custom &&
                     record(binding.record_index).permanent_id == binding.permanent_id,
@@ -213,6 +213,7 @@ public:
             require(net.emitted_drivers == net.drivers.size(), "unemitted net driver");
             require(!net.shared_bus || net.settled, "unemitted shared bus tail for net " + std::to_string(id));
         }
+        require(early_bus_reads_.empty(), "unused early bus value read binding");
         require(output_boundaries_.empty(), "boundary binding did not resolve to a settled output");
         validate_graph(graph_);
         return std::move(graph_);
@@ -227,7 +228,11 @@ private:
 
     Kind kind(std::uint32_t index) const { return static_cast<Kind>(record(index).kind); }
 
-    void bind_delays() {
+    static bool is_switch(Kind kind) {
+        return kind == Kind::switch_bit || kind == Kind::switch_word;
+    }
+
+    void bind_state_slots() {
         std::map<StateSlotId, Width> unbound_slots;
         for (const auto& slot : graph_.request.state_slots) {
             require(unbound_slots.emplace(slot.id, slot.width).second, "duplicate state slot id");
@@ -248,6 +253,16 @@ private:
                     delays_.emplace(delay.late_record, BoundDelay{delay, width}).second,
                     "reused delay record");
         }
+        for (const auto& drive : bindings_.projected_guarded_drives) {
+            const auto& component = record(drive.record_index);
+            require(kind(drive.record_index) == Kind::load_port &&
+                    component.permanent_id == drive.permanent_id,
+                    "projected guarded drive record identity mismatch");
+            const auto cache = unbound_slots.extract(drive.cache);
+            require(cache && cache.mapped() == Width::u32, "invalid projected guarded drive cache slot");
+            require(projected_drives_.emplace(drive.record_index, &drive).second,
+                    "duplicate projected guarded drive binding");
+        }
         require(unbound_slots.empty(), "unbound state slots");
     }
 
@@ -265,9 +280,8 @@ private:
             require(contributors == local_drivers && !contributors.empty() &&
                     std::ranges::adjacent_find(contributors) == contributors.end(),
                     "shared bus contributor set mismatch for net " + std::to_string(bus.net));
-            require((net.bits == 1 || net.bits == 32) &&
-                    std::ranges::all_of(contributors, [&](auto driver) {
-                        return kind(driver) == (net.bits == 1 ? Kind::switch_bit : Kind::switch_word);
+            require(std::ranges::all_of(contributors, [&](auto driver) {
+                        return is_switch(kind(driver)) || projected_drives_.contains(driver);
                     }), "unsupported shared bus contributor shape for net " + std::to_string(bus.net));
             const auto& tail_outputs = pins_.at(record(bus.tail_record).index).out;
             require(tail_outputs.contains(bus.tail_pin) && tail_outputs.at(bus.tail_pin)->net == bus.net &&
@@ -276,6 +290,12 @@ private:
             require(kind(bus.tail_record) == Kind::custom ||
                     (bus.tail_record == bus.contributors.back() && bus.tail_pin == 0),
                     "shared bus owner is not its last contributor or parent alias");
+            for (const auto& reader : bus.early_value_readers) {
+                const auto& inputs = pins_.at(record(reader.record_index).index).in;
+                require(inputs.contains(reader.pin) && inputs.at(reader.pin)->net == bus.net &&
+                        early_bus_reads_.emplace(reader.record_index, reader.pin).second,
+                        "invalid early bus value read binding");
+            }
             net.shared_bus = &bus;
         }
     }
@@ -348,7 +368,10 @@ private:
         }
         require(net.value.has_value() && net.emitted_drivers == net.drivers.size(),
                 "net read before final driver");
-        require(!net.shared_bus || net.settled, "net read before shared bus settlement");
+        if (net.shared_bus && !net.settled) {
+            require(early_bus_reads_.erase({action_.record_index, pin}) == 1,
+                    "unbound net value read before shared bus settlement");
+        }
         return *net.value;
     }
 
@@ -384,14 +407,12 @@ private:
         net.settled = true;
     }
 
-    void emit_switch(Width width) {
-        arity(2, 1);
-        const auto enable = read_pin(0, Width::u1);
-        const auto data = read_pin(1, width);
-        auto& net = nets_.at(output_net(0));
-        require(net.bits == static_cast<std::uint32_t>(width) &&
+    void contribute_guarded_drive(std::uint32_t pin, ValueId enable, ValueId data) {
+        auto& net = nets_.at(output_net(pin));
+        const auto width = static_cast<Width>(net.bits);
+        require(graph_.definitions.at(data.index).width == width &&
                 (net.shared_bus || (width == Width::u1 && net.drivers.size() > 1)) &&
-                net.emitted_drivers < net.drivers.size(), "unverified switch topology");
+                net.emitted_drivers < net.drivers.size(), "unverified guarded drive topology or width");
         if (net.shared_bus) {
             require(net.shared_bus->contributors.at(net.emitted_drivers) == action_.record_index,
                     "shared bus contributor order mismatch");
@@ -409,10 +430,42 @@ private:
         const auto update_and = define(width, Binary{BitOp::bit_and, *net.and_value, data});
         net.and_value = define(width, Select{enable, update_and, *net.and_value});
         ++net.emitted_drivers;
-        if (net.shared_bus ? (net.shared_bus->tail_record == action_.record_index)
+    }
+
+    void finish_guarded_drive(std::uint32_t pin) {
+        auto& net = nets_.at(output_net(pin));
+        if (net.shared_bus ? (net.shared_bus->tail_record == action_.record_index &&
+                              net.shared_bus->tail_pin == pin)
                            : (net.emitted_drivers == net.drivers.size())) {
-            settle_bus(0, net);
+            settle_bus(pin, net);
         }
+    }
+
+    void emit_switch(Kind kind) {
+        arity(2, 1);
+        const auto width = static_cast<Width>(nets_.at(output_net(0)).bits);
+        const auto data_width = static_cast<Width>(input_port(1).bits);
+        require(kind == Kind::switch_bit ? width == Width::u1 && data_width == Width::u1
+                                        : width != Width::u1,
+                "switch width disagrees with kind");
+        const auto enable = read_pin(0, Width::u1);
+        auto data = read_pin(1, data_width);
+        if (data_width != width) data = define(width, Convert{data});
+        contribute_guarded_drive(0, enable, data);
+        finish_guarded_drive(0);
+    }
+
+    void emit_projected_guarded_drive() {
+        arity(1, 1);
+        const auto bound = projected_drives_.find(action_.record_index);
+        require(bound != projected_drives_.end() && nets_.at(output_net(0)).shared_bus,
+                "unbound projected guarded drive");
+        const auto enable = read_pin(0, Width::u1);
+        const auto data = define(Width::u32, Input{bound->second->data_input_offset});
+        contribute_guarded_drive(0, enable, data);
+        // Cache the evaluated data even if this contribution is disabled.
+        effect(CacheWrite{{bound->second->cache, {1}}, data});
+        finish_guarded_drive(0);
     }
 
     ValueId define_bit_pair(BitOp op) {
@@ -537,7 +590,10 @@ private:
             return;
         case Kind::switch_bit:
         case Kind::switch_word:
-            emit_switch(kind(record) == Kind::switch_bit ? Width::u1 : Width::u32);
+            emit_switch(kind(record));
+            return;
+        case Kind::load_port:
+            emit_projected_guarded_drive();
             return;
         case Kind::probe_wire_bit: {
             arity(1, 0);
@@ -674,6 +730,8 @@ private:
     std::map<std::uint32_t, LevelInputBinding> level_inputs_;
     std::map<std::uint32_t, std::int64_t> saved_static_indexers_;
     std::map<std::uint32_t, const ParentActionBinding*> parents_;
+    std::map<std::uint32_t, const ProjectedGuardedDriveBinding*> projected_drives_;
+    std::set<std::pair<std::uint32_t, std::uint32_t>> early_bus_reads_;
     std::map<std::pair<std::uint32_t, std::uint32_t>, BoundaryReaders> output_boundaries_;
     SemanticGraph graph_;
     std::map<std::uint32_t, ComponentRecord> records_;

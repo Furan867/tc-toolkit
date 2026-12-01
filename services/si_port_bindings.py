@@ -611,7 +611,101 @@ class SharedActionEvidence:
 
 _CUSTOM = 78
 _BIT_PROBE = 84
+_SWITCH_BIT = 12
+_SWITCH_WORD = 25
+_LOAD_PORT = 54
 _NO_ALLOC = _Descriptor(0, (1, 256, 1))
+
+
+@dataclass(frozen=True)
+class GuardedDriveEvidence:
+    output: RunPort
+    enable: RunPort
+    data: RunPort | None
+    cache_offset: int | None = None
+
+
+@dataclass(frozen=True)
+class GuardedDriveBindings:
+    identity: RequestIdentity
+    drives: tuple[GuardedDriveEvidence, ...]
+    buses: tuple[SharedBusEvidence, ...]
+
+
+def _switch_drive(kind: int, ports: list[RunPort]) -> GuardedDriveEvidence:
+    pins = {(port.direction, port.pin): port for port in ports}
+    _require(pins.keys() == {('in', 0), ('in', 1), ('out', 0)},
+             'unreviewed switch pins')
+    enable, data, output = (pins[key] for key in (('in', 0), ('in', 1), ('out', 0)))
+    _require(all(pin.net > 1 for pin in pins.values()) and enable.bits == 1
+             and (kind == _SWITCH_BIT and data.bits == output.bits == 1
+                  or kind == _SWITCH_WORD and 1 <= data.bits <= 64 and 2 <= output.bits <= 64),
+             'unreviewed switch widths')
+    return GuardedDriveEvidence(output, enable, data)
+
+
+def _load_port_drive(raw: bytes, ports: list[RunPort]) -> GuardedDriveEvidence:
+    pins = {(port.direction, port.pin): port for port in ports}
+    _require(pins.keys() == {('in', 0), ('in', 1), ('in', 2), ('out', 0), ('out', 1)},
+             'unreviewed projected load port pins')
+    enable, address, unused, output, auxiliary = (pins[key] for key in (
+        ('in', 0), ('in', 1), ('in', 2), ('out', 0), ('out', 1)))
+    cache_offset, cache_size = struct.unpack_from('<QQ', raw, 0x70)
+    _require(enable.net > 1 and address.net > 1 and output.net > 1 and auxiliary.net > 1
+             and (enable.bits, address.bits, unused.net, unused.bits, output.bits, auxiliary.bits)
+             == (1, 32, 1, 0, 32, 8) and cache_size == 4 and cache_offset > 0,
+             'unreviewed projected load port shape')
+    return GuardedDriveEvidence(output, enable, None, cache_offset)
+
+
+def bind_guarded_drives(
+    root: Path, archive: RunArchive, order: tuple[int, ...],
+) -> GuardedDriveBindings:
+    """Bind complete switch-driven buses from native output visits and descriptors."""
+    _require((archive.exe_sha256, archive.compiler_sha256)
+             == (si_archive.EXE_SHA, si_archive.COMPILER_SHA), 'unreviewed switch build')
+    _require(len(order) == len(archive.records) and set(order) == set(range(len(order))),
+             'guarded drive binding needs the complete request order')
+    descriptors = _descriptors(root, archive)
+    ancestry = _ancestors(archive.records)
+    ports: dict[int, list[RunPort]] = defaultdict(list)
+    for port in archive.ports:
+        ports[port.record_index].append(port)
+    by_net: dict[int, list[RunPort]] = defaultdict(list)
+    drives = {}
+    for index in order:
+        raw = archive.records[index]
+        kind = raw[0]
+        if kind in (_SWITCH_BIT, _SWITCH_WORD):
+            _require(raw[0x20] == 0, 'unreviewed late switch action')
+            drives[index] = _switch_drive(kind, ports[index])
+        for port in sorted(ports[index], key=lambda port: port.pin):
+            if port.direction == 'out':
+                by_net[port.net].append(port)
+    switch_nets = {drive.output.net for drive in drives.values()}
+    buses = []
+    for net in sorted(switch_nets):
+        visits = by_net[net]
+        descriptor = descriptors[visits[0]]
+        _require(descriptor.tag == 1 and all(port.bits == visits[0].bits
+                 and descriptors[port] == descriptor for port in visits),
+                 f'net {net}: unreviewed switch output descriptor')
+        writers = tuple(port for port in visits if archive.records[port.record_index][0] != _CUSTOM)
+        for port in visits:
+            index = port.record_index
+            raw = archive.records[index]
+            _require(raw[0x20] == 0, f'net {net}: unreviewed late output visit')
+            if raw[0] == _CUSTOM:
+                _require(any(index in ancestry[writer.record_index] for writer in writers),
+                         f'net {net}: unknown parent output visit #{index}')
+                continue
+            if raw[0] == _LOAD_PORT and index not in drives:
+                drives[index] = _load_port_drive(raw, ports[index])
+            _require(index in drives and drives[index].output == port,
+                     f'net {net}: unreviewed output visit #{index}:{port.pin}')
+        buses.append(SharedBusEvidence(visits[-1], writers))
+    return GuardedDriveBindings(RequestIdentity.from_archive(archive),
+                                tuple(drives[i] for i in order if i in drives), tuple(buses))
 
 
 def classify_shared_actions(
@@ -636,14 +730,16 @@ def classify_shared_actions(
     def connected(port: RunPort) -> bool:
         return port.net > 1 and 1 <= port.bits <= 64 and descriptors[port].tag in (0, 1)
 
-    def switch_writer(port: RunPort, width: int) -> bool:
-        pins = by_record[port.record_index]
-        ins = sorted((p.pin, p.bits) for p in pins if p.direction == 'in')
-        outs = [p for p in pins if p.direction == 'out']
-        return (port.record_index not in late and port.pin == 0 and outs == [port]
-                and width in (1, 32) and kinds[port.record_index] == (12 if width == 1 else 25)
-                and ins == [(0, 1), (1, width)]
-                and all(connected(p) for p in pins))
+    def switch_writer(port: RunPort) -> bool:
+        index = port.record_index
+        kind = kinds[index]
+        if index in late or kind not in (_SWITCH_BIT, _SWITCH_WORD):
+            return False
+        try:
+            return (_switch_drive(kind, by_record[index]).output == port
+                    and all(connected(p) for p in by_record[index]))
+        except PortBindingRejected:
+            return False
 
     result = []
     for index in order:
@@ -684,7 +780,7 @@ def classify_shared_actions(
                         # Earlier visits only decrement the count, even if the final
                         # publication state cannot be modeled yet.
                         known_bus = (owner.record_index not in late and
-                                     all(switch_writer(p, port.bits) for p in writers))
+                                     all(map(switch_writer, writers)))
                         if known_bus:
                             buses.append(SharedBusEvidence(owner, writers))
                         else:

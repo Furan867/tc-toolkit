@@ -70,63 +70,46 @@ class CounterArchive:
 
 
 def archive_input(archive: Path) -> CounterArchive:
-    capture = read_json(archive / 'collect.json', si_archive.LOG_LIMIT)
-    _, windows, payloads = si_archive.validate_stream(archive, capture)
-    events = windows[REQUEST]
-    require(tuple(events) == si_archive.PHASES, 'Counter 请求缺阶段')
-    index = {'events': {phase: event.seq for phase, event in events.items()}}
-    body = {phase: payloads[event.seq][si_archive.HEADER.size:]
-            for phase, event in events.items()}
-    source = si_archive.read_file(archive / 'request.si', si_archive.FILE_LIMIT)
-    require(si_archive.sha(source) == SOURCE_SHA
-            and source == body['generate_return'] == body['compile_input'],
-            'Counter 原始 SI 与请求 4 不符')
-    ports = si_archive.require_ports(archive, index)
-    require(ports['partial'] == 0, 'Counter 端口正文不全')
-    snapshot = circuit_graph._snapshot(archive, index)
-    require(snapshot['blob'] == body['generate_enter'], 'M2 快照与核验的事件载荷不符')
-    records = circuit_graph._records(snapshot)
-    count = len(records)
-    pre = body['preorder_return']
-    order_count, order_pointer = struct.unpack_from('<2Q', pre, 24)
-    table_count, table_pointer = struct.unpack_from('<2Q', pre, 24 + 0x80)
-    require(order_count == table_count == count and order_pointer and table_pointer
-            and len(pre) == 216 + count * si_archive.STRIDE,
-            'preorder 下标序列头或元件表不符')
-    blocks = circuit_graph._port_blocks(snapshot)
-    port_items = [port for block in blocks.values() for port in block]
+    exported = si_archive.export_run_archive(archive, board='counter', request_index=REQUEST)
+    records = []
+    for index, record in enumerate(exported.records):
+        kind, permanent_id = si_archive.component(record)
+        records.append({'index': index, 'kind': kind, 'permanent_id': str(permanent_id)})
+    port_items = [
+        {'node': port.record_index, 'direction': port.direction, 'pin': port.pin,
+         'net': port.net, 'bits': port.bits}
+        for port in exported.ports
+    ]
     nets, _ = circuit_graph._nets_and_edges(port_items)
-    generate = snapshot['blob']
-    generate_table, generate_end = si_archive.records_from(generate, 96, count, 'generate')
-    preorder_table, _ = si_archive.records_from(pre, 216, count, 'preorder')
-    require(list(map(si_archive.component, preorder_table))
-            == list(map(si_archive.component, generate_table)),
-            'preorder 元件 kind 或永久 ID 与 generate_enter 不符')
-    known = {si_archive.component(record) for record in generate_table}
-    spans = {}
-    for role in ('refresh', 'run'):
-        before = body[f'emit_{role}_before']
-        table, end = si_archive.records_from(before, 24, count, role)
-        require(b''.join(table) == generate[96:generate_end],
-                f'{role} 元件表与 generate_enter 不符')
-        spans[role] = si_archive.emitter_span(source, role, before,
-                                             body[f'emit_{role}_after'], known)['bytes']
-        require(end + spans[role][0] == len(before), f'{role} 文本起点不符')
-    print('ARCHIVE ' + json.dumps({'path': str(archive), 'session': capture['session_id'],
-                                   'request': REQUEST, 'events': index['events'],
-                                   'sha256': SOURCE_SHA, 'spans': spans, 'ports': ports},
-                                  sort_keys=True), flush=True)
+    capture = {'exe_sha256': exported.exe_sha256, 'compiler_sha256': exported.compiler_sha256,
+               'session_id': exported.session_id, 'pid': exported.pid}
+    # A successful export requires a complete input and output block for every record.
+    blocks = 2 * len(records)
+    ports = {'complete': blocks, 'entries': blocks, 'partial': 0, 'records': len(records)}
+    diagnostic = {
+        'path': str(archive),
+        'session': exported.session_id,
+        'request': exported.request_index,
+        'events': dict(exported.events),
+        'sha256': exported.source_sha256,
+        'ports': ports,
+        'spans': {'refresh': exported.refresh_span, 'run': exported.run_span},
+    }
+    print('ARCHIVE ' + json.dumps(diagnostic, sort_keys=True), flush=True)
     for net in nets:
         if net['id'] in (260, 374, 376, 378, 380):
             print('NET ' + json.dumps(net, sort_keys=True), flush=True)
-    start, stop = spans['run']
-    actions = print_run_order(source, start, stop, records, order_count)
-    return CounterArchive(source, start, stop, capture, events['generate_enter'].sha,
+    actions = print_run_order(exported, records)
+    start, stop = exported.run_span
+    return CounterArchive(exported.source, start, stop, capture, exported.generate_sha256,
                           records, port_items, actions)
 
 
-def print_run_order(source: bytes, start: int, stop: int, records: list[dict],
-                    order_count: int) -> list[tuple[int, bool, list[str]]]:
+def print_run_order(
+    exported: si_archive.RunArchive, records: list[dict],
+) -> list[tuple[int, bool, list[str]]]:
+    source = exported.source
+    start, stop = exported.run_span
     emitted = source[start:stop]
     lines = {}
     for name, statement in RUN_ACTIONS:
@@ -153,11 +136,16 @@ def print_run_order(source: bytes, start: int, stop: int, records: list[dict],
             require(bool(actions), '观察到元件动作之外的发射文本')
             actions[-1][2].append(line.strip())
     comments = [record for record, _, _ in actions]
+    order_count = exported.preorder_index_count
     require(len(comments) == order_count and sorted(comments) == sorted(map(int, by_index)),
             '观察到的动作未覆盖全部记录或含重复')
-    print('ORDER ' + json.dumps({'statement_lines': lines, 'annotated_blocks': comments,
-                                  'preorder_order_count': order_count,
-                                  'preorder_order_indices_saved': False}), flush=True)
+    diagnostic = {
+        'statement_lines': lines,
+        'annotated_blocks': comments,
+        'preorder_order_count': order_count,
+        'preorder_order_indices_saved': exported.preorder_indices_saved,
+    }
+    print('ORDER ' + json.dumps(diagnostic), flush=True)
     return actions
 
 

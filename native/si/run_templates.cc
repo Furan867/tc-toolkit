@@ -15,7 +15,7 @@ constexpr std::string_view reviewed_build =
 enum class Kind : std::uint32_t {
     none = 0, off = 1, on = 2, not_bit = 3, and_bit = 4, or_bit = 7, or_3_bit = 8,
     nor_bit = 9, xor_bit = 10, switch_bit = 12,
-    maker_bit_8 = 16, splitter_bit_8 = 17, div_word = 32, mux = 42, delay_line_word = 55,
+    maker_bit_8 = 16, splitter_bit_8 = 17, neg_word = 29, div_word = 32, mux = 42, delay_line_word = 55,
     level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, mod_word = 108,
 };
 
@@ -271,6 +271,10 @@ private:
             }
             return;
         }
+        case Kind::neg_word:
+            arity(1, 1);
+            publish(0, define(Width::u32, UnsignedNegate{read_pin(0, Width::u32)}));
+            return;
         case Kind::div_word:
         case Kind::mod_word: {
             arity(2, 1);
@@ -278,11 +282,14 @@ private:
             publish(0, define(Width::u32, UnsignedDivMod{op, read_pin(0, Width::u32), read_pin(1, Width::u32)}));
             return;
         }
-        case Kind::mux:
+        case Kind::mux: {
             arity(3, 1);
-            publish(0, define(Width::u8, Select{read_pin(0, Width::u1), read_pin(2, Width::u8),
-                                               read_pin(1, Width::u8)}));
+            const auto bits = nets_.at(output_net(0)).bits;
+            require(bits == 8 || bits == 32, "unsupported mux output width");
+            const auto width = static_cast<Width>(bits);
+            publish(0, define(width, Select{read_pin(0, Width::u1), read_pin(2, width), read_pin(1, width)}));
             return;
+        }
         case Kind::delay_line_word: {
             require(bindings_.delay.has_value(), "unbound delay record");
             const auto& delay = *bindings_.delay;

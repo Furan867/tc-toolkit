@@ -18,7 +18,7 @@ g++ "${flags[@]}" -g -c native/si/run_u32_divmod_host.cc -o "$work/run_u32_divmo
 
 compile() {
     local program=$1
-    "$cli" --src "$program.si" --obj-out "$program.obj"
+    "$cli" --src "$program.si" --obj-out "$program.obj" --timing
     g++ "$work/run_u32_divmod_host.o" "$program.obj" -o "$program.exe"
 }
 
@@ -61,6 +61,8 @@ count_div() {
 
 compile "$work/cascade"
 "$work/cascade.exe" cascade
+compile "$work/word-cascade"
+"$work/word-cascade.exe" word-cascade
 for op in quotient remainder; do
     for arm in original demand strict; do
         program="$work/$op-$arm"

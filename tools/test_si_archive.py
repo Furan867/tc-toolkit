@@ -47,10 +47,11 @@ class RunArchiveTest(unittest.TestCase):
 
     def test_export_run_archive_binds_both_requests(self):
         cases = (
-            (COUNTER, 'counter', 4, 37, 53, 147, (52542, 63724)),
-            (RV32IM, 'rv32im', 2, 15, 692, 1913, (247881, 356002)),
+            (COUNTER, 'counter', 4, 37, 53, 147, (9230, 50731), (52542, 63724)),
+            (RV32IM, 'rv32im', 2, 15, 692, 1913, (10637, 246188), (247881, 356002)),
         )
-        for root, board, request, generate_seq, records, pins, span in cases:
+        for case in cases:
+            root, board, request, generate_seq, records, pins, refresh_span, run_span = case
             with self.subTest(board=board):
                 exported = export_run_archive(
                     root, board=board, request_index=request,
@@ -73,12 +74,22 @@ class RunArchiveTest(unittest.TestCase):
                 self.assertEqual(len(exported.records), records)
                 self.assertEqual(b''.join(exported.records), table)
                 self.assertEqual(len(exported.ports), pins)
-                self.assertEqual(exported.run_span, span)
-                run_after = (root / f'e-{generate_seq + 4}.bin').read_bytes()
-                run_before = (root / f'e-{generate_seq + 3}.bin').read_bytes()
-                self.assertEqual(source[:span[1]], run_after[HEADER.size:])
+                self.assertEqual(exported.refresh_span, refresh_span)
+                self.assertEqual(exported.run_span, run_span)
+                expected_events = []
+                for line in (root / 'events.log').read_text(encoding='ascii').splitlines():
+                    seq, phase, *fields = line.split()
+                    if f'request={request}' in fields:
+                        expected_events.append((phase.removeprefix('phase='),
+                                                int(seq.removeprefix('seq='))))
+                self.assertEqual(exported.events, tuple(expected_events))
+                events = dict(exported.events)
                 before_prefix_at = HEADER.size + 24 + len(table)
-                self.assertEqual(source[:span[0]], run_before[before_prefix_at:])
+                for role, (start, stop) in (('refresh', refresh_span), ('run', run_span)):
+                    after = (root / f'e-{events[f"emit_{role}_after"]}.bin').read_bytes()
+                    before = (root / f'e-{events[f"emit_{role}_before"]}.bin').read_bytes()
+                    self.assertEqual(source[:stop], after[HEADER.size:])
+                    self.assertEqual(source[:start], before[before_prefix_at:])
                 self.assertEqual(exported.preorder_index_count, records)
                 self.assertFalse(exported.preorder_indices_saved)
 

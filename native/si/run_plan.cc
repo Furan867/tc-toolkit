@@ -210,6 +210,10 @@ struct CheckedGraph {
                             read(divmod.dividend, Width::u32);
                             read(divmod.divisor, Width::u32);
                         },
+                        [&](const UnsignedNegate& negate) {
+                            check(width == Width::u32, "unsigned negate result must be U32");
+                            read(negate.operand, Width::u32);
+                        },
                         [&](const StateRead& load) {
                             const auto slot = slots.find(load.source.slot);
                             check(slot != slots.end() && slot->second->width == width,
@@ -499,6 +503,7 @@ private:
             [&](const UnsignedDivMod& op) {
                 return typed(def.width, local(op.dividend) + ' ' + si_divmod(op.op) + ' ' + local(op.divisor));
             },
+            [&](const UnsignedNegate& op) { return typed(def.width, "- " + local(op.operand)); },
             [&](const StateRead& op) { return load(def.width, state_address(op.source.slot)); },
             [&](const Select& op) { return select_expression(def.width, op); }
         }, def.op);

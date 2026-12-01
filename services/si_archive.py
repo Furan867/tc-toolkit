@@ -109,8 +109,10 @@ class RunPort:
 class RunArchive:
     """同请求离线证据。
 
-    run_span 是 source 中发射增量的半开字节区间。records 按生成表下标排列，
-    每项为原始记录。preorder_index_count 仅来自序列头，数组元素未保存。
+    run_span 是 source 中 run 发射增量的半开字节区间，refresh_span 同理。
+    events 是请求内按阶段顺序排列的 (阶段, 事件序号)。
+    records 按生成表下标排列，每项为原始记录。
+    preorder_index_count 仅来自序列头，数组元素未保存。
     """
 
     board: str
@@ -122,6 +124,8 @@ class RunArchive:
     source_sha256: str
     generate_sha256: str
     source: bytes
+    events: tuple[tuple[str, int], ...]
+    refresh_span: tuple[int, int]
     run_span: tuple[int, int]
     records: tuple[bytes, ...]
     ports: tuple[RunPort, ...]
@@ -488,6 +492,7 @@ def export_run_archive(root: Path, *, board: str, request_index: int) -> RunArch
     window_sha = sha(''.join(f'{window[phase].sha}\n' for phase in PHASES).encode('ascii'))
     if window_sha != approved_sha:
         raise Rejected(f'{board} request={request_index} 与已核归档的事件摘要不符')
+    refresh_start, refresh_stop = index['emits']['refresh']['bytes']
     start, stop = index['emits']['run']['bytes']
     return RunArchive(
         board=board,
@@ -499,6 +504,8 @@ def export_run_archive(root: Path, *, board: str, request_index: int) -> RunArch
         source_sha256=index['source_sha256'],
         generate_sha256=window['generate_enter'].sha,
         source=source,
+        events=tuple(index['events'].items()),
+        refresh_span=(refresh_start, refresh_stop),
         run_span=(start, stop),
         records=tuple(records),
         ports=ports,

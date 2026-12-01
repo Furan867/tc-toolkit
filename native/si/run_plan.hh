@@ -87,6 +87,7 @@ enum class BitOp { add, bit_and, bit_or, bit_xor };
 struct Binary { BitOp op; ValueId lhs; ValueId rhs; };
 enum class DivModOp { quotient, remainder };
 struct UnsignedDivMod { DivModOp op; ValueId dividend; ValueId divisor; };
+struct UnsignedNegate { ValueId operand; };
 struct StateRead { SlotVersion source; };
 struct Select {
     ValueId condition;
@@ -95,7 +96,8 @@ struct Select {
     bool operator==(const Select&) const = default;
 };
 using ValueOp = std::variant<Constant, Input, LevelInput, Convert, ExtractBit, BitNot,
-                             UnsignedCompare, PackByte, Binary, UnsignedDivMod, StateRead, Select>;
+                             UnsignedCompare, PackByte, Binary, UnsignedDivMod, UnsignedNegate,
+                             StateRead, Select>;
 
 struct BoundaryReaders {
     bool complete = false;

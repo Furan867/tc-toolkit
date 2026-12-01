@@ -88,6 +88,38 @@ void check_cascade(Page& page) {
         require(page == expected, "wrong cascade state, cache or surrounding bytes");
     }
 }
+void check_word_cascade(Page& page) {
+    constexpr TruthRow rows[] = {
+        {0, 0, 0, 0},
+        {0x80000000, 0x80000000, 1, 0},
+        {0xffffffff, 1, 0xffffffff, 0},
+        {0x80000001, 0x7fffffff, 1, 2},
+        {97, 0xffffff9f, 0, 97},
+    };
+    for (const auto& row : rows) {
+        for (bool select : {false, true}) {
+            page.fill(0xca);
+            page[0] = select;
+            store(page, state_offset, row.dividend);
+            auto expected = page;
+            const auto q = select ? 0u - row.quotient : row.quotient;
+            const auto r = select ? 0u - row.remainder : row.remainder;
+            store(expected, cache_offset, row.dividend);
+            store(expected, state_offset, select ? r : q);
+            store(expected, first_offset, row.divisor);
+            store(expected, second_offset, q);
+            store(expected, strict_offset, r);
+            store(expected, 64, select);
+            store(expected, 68, 0);
+            tc_main();
+            std::cout << "WORD x=0x" << std::hex << row.dividend << " select=" << select
+                      << " neg=0x" << load(page, first_offset) << " quotient=0x" << load(page, second_offset)
+                      << " remainder=0x" << load(page, strict_offset) << " state=0x" << load(page, state_offset)
+                      << std::dec << '\n';
+            require(page == expected, "wrong word cascade state, outputs, replay or surrounding bytes");
+        }
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -100,6 +132,8 @@ int main(int argc, char** argv) {
         const std::string_view operation = argc > 1 ? argv[1] : "";
         if (argc == 2 && operation == "cascade") {
             check_cascade(page);
+        } else if (argc == 2 && operation == "word-cascade") {
+            check_word_cascade(page);
         } else {
             require(argc == 3 && (operation == "quotient" || operation == "remainder"), "unknown fixture");
             const std::string_view arm = argv[2];

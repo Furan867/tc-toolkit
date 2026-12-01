@@ -35,6 +35,7 @@ std::map<ValueId, ProducerReads> collect_reads(const SemanticGraph& graph) {
             [&](const PackByte& op) { for (ValueId bit : op.bits) strict(bit); },
             [&](const Binary& op) { strict(op.lhs); strict(op.rhs); },
             [&](const UnsignedDivMod& op) { strict(op.dividend); strict(op.divisor); },
+            [&](const UnsignedNegate& op) { strict(op.operand); },
             [](const StateRead&) {},
             [&](const Select& op) {
                 strict(op.condition);

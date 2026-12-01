@@ -341,8 +341,7 @@ class PortBindings:
                ) -> ConnectedInput | DisconnectedInput:
         kind = self._kinds[port.record_index]
         if port.net == 1:
-            _require(kind == 80 and port.bits == 0
-                     and self._descriptors[port] == _Descriptor(0, (1, 256, 1)),
+            _require(port.bits == 0 and self._descriptors[port] == _Descriptor(0, (1, 256, 1)),
                      'unsupported disconnected input')
             return DisconnectedInput(port)
         net = self.net(port.net, identity=self.identity)
@@ -370,6 +369,7 @@ class PortBindings:
         _require([(port.direction, port.pin) for port in ports] == [('in', 0), ('out', 0)],
                  'unsupported input/output shape')
         input_port, output_port = ports
+        _require(input_port.net != 1 or kind == 80, 'unsupported disconnected input')
         bound_input = self._input(input_port, output_port)
         output = self.net(output_port.net, identity=self.identity)
         _require(any(driver.port == output_port for driver in output.drivers),

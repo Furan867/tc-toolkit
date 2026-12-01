@@ -113,3 +113,15 @@ done
 其他纯组合族在自己的 Python 模块导出 `FAMILIES = {kind: FamilySpec(...)}`。`FamilySpec.label` 核对原版动作名，`check_reference(record, body)` 独立核对存档正文，`evaluate(record, inputs)` 接受输入 pin 到整数的映射，返回已发布输出 pin 到整数的映射。每条记录可以有零到多个输入和输出。`FamilyRecord.inputs` 与 `.outputs` 保留原始端口。如果端口中含配置针，`observed_outputs(record)` 返回有证发布的原始端口子集。共用驱动将该子集与图中实际发布逐 pin 比对。数值判据直接使用外部向量与原始网连接逐记录计算。需要存档常量时，`prepare(archive, run_dir, records)` 返回记录下标到 `SavedConstant(word_size, config_length, setting)` 的映射。驱动将配置填入 `FamilyRecord.saved_constant`，并附上记录下标和永久 ID。
 
 将注册模块所在目录加入 `PYTHONPATH`。使用同一入口的 `--registry MODULE --selection KIND[,KIND...] --expected-count N`，已知拒因可用 `--expect-rejection RECORD=REASON` 固定。每个已观测输出要求同请求的发布与读者证据。段外 run 读者以及 refresh 读者保留在边界中。C++ 驱动拒绝有副作用的图。两路 O2 执行分别核对数值和整页字节。
+
+## RV32IM 打包族复跑
+
+```sh
+tc_main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+python -X utf8 -B native/si/check_packing_families.py \
+    --run "$tc_main/tmp/si-feedback/rv32im-v6-02" \
+    --cli "$tc_main/simplexc/build/simplexc_cli.exe" \
+    --work tmp/shared-run/wave2/packing-check
+```
+
+使用新工作目录。`records.tsv` 给出每条记录的构图结果、拒因、实际执行的原版 O2 向量和错误规则的结果。`--require-complete` 将记录级拒绝变成非零退出。

@@ -3,6 +3,7 @@
 
 import argparse
 from collections import defaultdict
+from contextlib import contextmanager
 import ctypes
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -17,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from services.circuit_graph import COMPONENT
 from services.si_archive import Rejected, RunArchive, RunPort, component, export_run_archive, sha
 from services.si_port_bindings import (
-    ConnectedInput, PortBindingRejected, PortBindings, RequestIdentity,
+    BusDriver, ConnectedInput, PortBindingRejected, PortBindings, RequestIdentity,
 )
 from services.si_saved_indexers import read_archived_saved_boards, saved_static_indexers
 
@@ -31,9 +32,6 @@ FLAGS = ['-std=c++20', '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-O2']
 SI_LABELS = {80: 'com_cc_input_buffer', 101: 'com_static_indexer'}
 SELECTIONS = {'legacy50': {101}, '80': {80}, '101': {101}, 'both': {80, 101}}
 EXPECTED_COUNTS = {'legacy50': 50, '80': 89, '101': 132, 'both': 221}
-EXPECTED_REJECTIONS = {
-    208: 'record #208: net 2880 read at line 10307 before settlement at line 10329',
-}
 
 
 @dataclass(frozen=True)
@@ -345,25 +343,39 @@ def input_vectors(external):
         yield f'pattern_{index}', [generator.getrandbits(width) for width in external.values()]
 
 
-def build_and_run(work, cli, selection, name, source):
+def compile_fixture(work, cli, name, source):
     si, obj, dll = (work / f'{name}.{ext}' for ext in ('si', 'obj', 'dll'))
     si.write_text(source, encoding='ascii', newline='\n')
     subprocess.run([cli, '--src', si, '--obj-out', obj, '--timing'], check=True, timeout=30)
     subprocess.run(['g++', *FLAGS, '-shared', '-Wl,--export-all-symbols',
                     'native/si/run_u32_divmod_host.cc', obj, '-o', dll], check=True, timeout=30)
+    tick = ctypes.CDLL(str(dll)).tc_main
+    tick.argtypes = ()
+    tick.restype = None
+    return tick
+
+
+@contextmanager
+def fixture_page():
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.VirtualAlloc.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong, ctypes.c_ulong)
     kernel.VirtualAlloc.restype = ctypes.c_void_p
     kernel.VirtualFree.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong)
     kernel.VirtualFree.restype = ctypes.c_int
-    tick = ctypes.CDLL(str(dll)).tc_main
-    tick.argtypes = ()
-    tick.restype = None
-    require(8 * (len(selection.external) + len(selection.records)) <= PAGE_SIZE,
-            'family fixture exceeds allocated page')
     address = kernel.VirtualAlloc(BASE, PAGE_SIZE, 0x3000, 0x04)
     try:
         require(address == BASE, f'cannot allocate fixture page: Win32 {ctypes.get_last_error()}')
+        yield address
+    finally:
+        if address:
+            require(kernel.VirtualFree(address, 0, 0x8000), 'cannot release offline fixture page')
+
+
+def build_and_run(work, cli, selection, name, source):
+    tick = compile_fixture(work, cli, name, source)
+    require(8 * (len(selection.external) + len(selection.records)) <= PAGE_SIZE,
+            'family fixture exceeds allocated page')
+    with fixture_page() as address:
         vectors = 0
         for vector, values in input_vectors(selection.external):
             page = bytearray([0xa5] * PAGE_SIZE)
@@ -382,9 +394,6 @@ def build_and_run(work, cli, selection, name, source):
             vectors += 1
         print(f'PASS {name} {len(selection.records)} x {vectors} numerical outputs and whole pages',
               flush=True)
-    finally:
-        if address:
-            require(kernel.VirtualFree(address, 0, 0x8000), 'cannot release offline fixture page')
 
 
 def execute(args):
@@ -415,9 +424,9 @@ def execute(args):
     write_report(work / 'records.tsv', selection.records, archive, indices, denied, reference)
     for index, reason in sorted(denied.items()):
         print(f'REJECT #{index}: {reason}')
-    expected_rejections = {index: reason for index, reason in EXPECTED_REJECTIONS.items()
-                           if index in indices}
-    require(denied == expected_rejections and reference_counts == len(indices),
+    if args.require_complete and denied:
+        raise Rejected(f'{len(denied)} selected records cannot be emitted; see records.tsv')
+    require(not denied and len(selection.records) == reference_counts == len(indices),
             'unexpected record coverage or rejection reason; see records.tsv')
     check_negatives(archive, driver, work, selection, raw_reference)
     body = [line for row in selection.records for line in raw_reference[row.index]]
@@ -425,6 +434,8 @@ def execute(args):
             ('candidate', candidate, [f'runv{value}' for value in values], 'runin'),
             ('reference', body, [f'vid{row.output.net}' for row in selection.records], 'vid')):
         build_and_run(work, cli, selection, name, program(selection, region, outputs, prefix))
+    if 208 in indices:
+        check_bus_read_prefix(archive, driver, work, cli, selection, bindings, raw_reference)
     if args.selection == 'both':
         check_isolated_shift(candidate_archive, driver, work, cli, selection, bindings, raw_reference)
     internal_reads = sum(row.source.net > 1 and row.source.net not in selection.external
@@ -432,8 +443,69 @@ def execute(args):
     print(f'PASS {args.selection}: requested={len(indices)} executed={len(selection.records)} '
           f'rejected={len(denied)} external_nets={len(selection.external)} '
           f'internal_reads={internal_reads} elapsed={perf_counter() - start:.3f}s')
-    if args.require_complete and denied:
-        raise Rejected(f'{len(denied)} selected records cannot be emitted')
+
+
+def check_bus_read_prefix(archive, driver, work, cli, selection, bindings, reference):
+    row, = (row for row in selection.records if row.index == 208)
+    bound = bindings[row.index].input
+    require(isinstance(bound, ConnectedInput), '#208: expected connected bus input')
+    net = bound.net
+    tail = net.settlement
+    require(net.net == 2880 and tail is not None and tail.owner.record_index == 16
+            and tuple(d.port.record_index for d in net.drivers) == (197, 168),
+            '#208: expected archived bus producers and parent tail')
+    first, second = net.drivers
+    read, = bound.observed_reader.run_value_reads
+    require(isinstance(first, BusDriver) and isinstance(second, BusDriver)
+            and bound.value_version == second.contribution_end
+            and bound.value_version.line < read.line < tail.conflict.line,
+            '#208: read does not use the value after both contributions and before the tail')
+
+    # Retain the archived producer and tail statements. The only changed action is the buffer.
+    lines = archive.source.decode('utf-8').splitlines()
+    prefix = lines[tail.or_init.line - 1:tail.and_init.line]
+    for producer in (first, second):
+        prefix.extend(lines[producer.guard.line - 1:producer.contribution_end.line])
+    suffix = lines[tail.conflict.line - 1:tail.validity.line]
+    isolated = project((row,), {row.index}, bindings, {})
+    result = invoke(driver, work / 'bus-208.prepared', prepared_text(archive, isolated))
+    require(result.returncode == 0, f'#208: isolated graph rejected: {result.stderr.strip()}')
+    region, (value,) = emitted_region(result.stdout, isolated)
+    # The halt witness records the already captured buffer value on a conflicting tick.
+    header = [f'const #TEST_BASE = Ptr {BASE:#x}', 'def halt() None {',
+              '    store(#TEST_BASE + 48, load(<U64>, #TEST_BASE + 32))', '}',
+              'run_sim: while true {',
+              'let vid1723 = load(<U1>, #TEST_BASE)',
+              'let vid2323 = load(<U32>, #TEST_BASE + 8)',
+              'let vid2860 = load(<U1>, #TEST_BASE + 16)',
+              'let vid1851 = load(<U32>, #TEST_BASE + 24)']
+    for name, body, output in (
+            ('candidate', [f'let runin{net.net} = vid{net.net}', *region], f'runv{value}'),
+            ('reference', reference[row.index], f'vid{row.output.net}')):
+        source = '\n'.join([*header, *prefix, *body,
+                            f'store(#TEST_BASE + 32, U64 ({output}))', *suffix,
+                            f'store(#TEST_BASE + 40, U64 zid{net.net})', 'break', '}', ''])
+        tick = compile_fixture(work, cli, f'bus-208-{name}', source)
+        with fixture_page() as address:
+            vectors = 0
+            for a, b in ((0, 0), (0, 1), (0x80000001, 0x80000001),
+                         (0x80000000, 0x7fffffff), (0xffffffff, 0)):
+                for enable_a, enable_b in ((0, 0), (1, 0), (0, 1), (1, 1)):
+                    page = bytearray([0xa5] * PAGE_SIZE)
+                    struct.pack_into('<4Q', page, 0, enable_a, a, enable_b, b)
+                    ctypes.memmove(address, bytes(page), PAGE_SIZE)
+                    tick()
+                    live = {word for enable, word in ((enable_a, a), (enable_b, b)) if enable}
+                    buffer = (a if enable_a else 0) | (b if enable_b else 0)
+                    struct.pack_into('<2Q', page, 32, buffer, bool(live))
+                    if len(live) > 1:
+                        struct.pack_into('<Q', page, 48, buffer)
+                    require(ctypes.string_at(address, PAGE_SIZE) == page,
+                            f'{name} #208: wrong value, validity or halt witness for '
+                            f'({enable_a}, {a:#x}, {enable_b}, {b:#x})')
+                    vectors += 1
+        print(f'PASS bus-208-{name} {vectors} whole pages with value, validity and halt order',
+              flush=True)
 
 
 def check_isolated_shift(archive, driver, work, cli, selection, bindings, reference):

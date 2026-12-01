@@ -82,14 +82,17 @@ class PortBindingsTest(unittest.TestCase):
     def record(self, index):
         return self.bindings.record(index, identity=self.identity)
 
-    def mutate_statement_evidence(self, *lines):
-        source = self.archive.source.split(b'\n')
-        for line in lines:
-            source[line - 1] = b' ' * len(source[line - 1])
+    def replace_source_evidence(self, source):
         archive = replace(self.archive, source=b'\n'.join(source))
         # Bypass archive authentication only to test its downstream evidence checks.
         with patch.object(si_archive, 'export_run_archive', return_value=archive):
             return PortBindings(RV32IM, board=BOARD, request_index=REQUEST)
+
+    def mutate_statement_evidence(self, *lines):
+        source = self.archive.source.split(b'\n')
+        for line in lines:
+            source[line - 1] = b' ' * len(source[line - 1])
+        return self.replace_source_evidence(source)
 
     def test_request_identity_and_unknown_net_are_rejected(self):
         self.assertEqual(self.bindings.identity, self.identity)
@@ -156,11 +159,9 @@ class PortBindingsTest(unittest.TestCase):
                         buffer_inputs['same width'] += 1
                     else:
                         buffer_inputs['width conversion'] += 1
-        self.assertEqual(accepted, {80: 88, 101: 132})
-        self.assertEqual(buffer_inputs, {'disconnected': 10, 'same width': 75, 'width conversion': 3})
-        self.assertEqual(rejected, {
-            208: 'record #208: net 2880 read at line 10307 before settlement at line 10329',
-        })
+        self.assertEqual(accepted, {80: 89, 101: 132})
+        self.assertEqual(buffer_inputs, {'disconnected': 10, 'same width': 76, 'width conversion': 3})
+        self.assertEqual(rejected, {})
 
     def test_known_empty_readers_and_unknown_reader_are_distinct(self):
         output = self.record(224).output
@@ -182,23 +183,33 @@ class PortBindingsTest(unittest.TestCase):
         self.assertEqual((alias.port.record_index, alias.port.pin), (16, 0))
         self.assertEqual(alias.descendant_drivers, (driver.port,))
         self.assertIsNone(net.settlement)
+        self.assertEqual(self.record(212).input.value_version, driver.run_definition)
         self.assertEqual(local_value(net, {198: 1}, omit_tail=(16,)), (1, False, None))
         self.assertEqual(local_value(net, {198: 1}, omit_drivers=(198,)), (None, False, None))
         with self.assertRaisesRegex(PortBindingRejected, 'missing or multiple value definitions'):
             self.mutate_statement_evidence(10285).net(2875, identity=self.identity)
+        source = self.archive.source.split(b'\n')
+        source[10290 - 1] = source[10290 - 1].replace(b'vid2875', b'zid2875')
+        with self.assertRaisesRegex(PortBindingRejected, 'validity read before settlement'):
+            self.replace_source_evidence(source).record(212, identity=self.identity)
 
     def test_2880_value_contributions_and_parent_tail_are_independent(self):
         net = self.net(2880)
         settlement = net.settlement
         self.assertIsNotNone(settlement)
-        self.assertEqual([d.port.record_index for d in net.drivers], [197, 168])
+        self.assertEqual((settlement.or_init.line, settlement.and_init.line), (9779, 9780))
+        self.assertEqual([(d.port.record_index, d.guard.line, d.or_update.line,
+                           d.and_update.line, d.contribution_end.line) for d in net.drivers],
+                         [(197, 9781, 9782, 9783, 9784), (168, 10299, 10300, 10301, 10302)])
         self.assertEqual([(p.record_index, p.pin) for p in settlement.tail_visits],
                          [(197, 0), (168, 0), (16, 1)])
         self.assertEqual(net.aliases[0].port, settlement.owner)
-        self.assertEqual(net.boundary.readers[0].run_value_reads[0].line, 10307)
-        self.assertEqual(settlement.validity.line, 10329)
-        with self.assertRaisesRegex(PortBindingRejected, 'before settlement'):
-            self.record(208)
+        read = self.record(208).input
+        self.assertEqual(read.value_version, net.drivers[-1].contribution_end)
+        self.assertEqual(read.observed_reader.run_value_reads[0].line, 10307)
+        self.assertEqual(read.observed_reader.run_validity_reads, ())
+        self.assertEqual((settlement.conflict.line, settlement.halt.line, settlement.validity.line),
+                         (10326, 10327, 10329))
         self.assertEqual(local_value(net, {}), (0, False, False))
         self.assertEqual(local_value(net, {168: 1}), (1, False, True))
         self.assertEqual(local_value(net, {168: 1}, omit_drivers=(168,)), (0, False, False))
@@ -211,6 +222,26 @@ class PortBindingsTest(unittest.TestCase):
             self.mutate_statement_evidence(10326, 10327, 10328, 10329).net(
                 2880, identity=self.identity,
             )
+        for line in (9779, 9780, 9781, 9782, 9783, 9784, 10302, 10327, 10329):
+            with self.subTest(line=line), self.assertRaises(PortBindingRejected):
+                self.mutate_statement_evidence(line).record(208, identity=self.identity)
+
+    def test_2880_rejects_unfinished_value_and_unavailable_validity(self):
+        source = self.archive.source.split(b'\n')
+        source[10298 - 1:10310 - 1] = (source[10306 - 1:10310 - 1]
+                                      + source[10298 - 1:10306 - 1])
+        with self.assertRaisesRegex(PortBindingRejected, 'before all contributions complete'):
+            self.replace_source_evidence(source).record(208, identity=self.identity)
+        source = self.archive.source.split(b'\n')
+        source[10307 - 1] = source[10307 - 1].replace(b'vid2880', b'zid2880')
+        with self.assertRaisesRegex(PortBindingRejected, 'validity read before settlement'):
+            self.replace_source_evidence(source).record(208, identity=self.identity)
+
+    def test_2880_rejects_early_buffer_with_an_extra_effect(self):
+        source = self.archive.source.split(b'\n')
+        source[10308 - 1] = b'      halt()'
+        with self.assertRaisesRegex(PortBindingRejected, 'unsupported value read before settlement'):
+            self.replace_source_evidence(source).record(208, identity=self.identity)
 
     def test_2154_mixed_drivers_cache_and_settled_reader(self):
         net = self.net(2154)
@@ -220,13 +251,21 @@ class PortBindingsTest(unittest.TestCase):
                    driver.cache.refresh_load.line)
                   for driver in net.drivers if isinstance(driver, BusDriver) and driver.cache]
         self.assertEqual(caches, [(28, 3178, 9627, 5215), (3, 2922, 9638, 5243)])
-        self.assertEqual(self.record(290).input.observed_reader.run_value_reads[0].line, 9647)
+        read = self.record(290).input
+        self.assertEqual(read.value_version, net.drivers[-1].contribution_end)
+        self.assertLess(read.value_version.line, net.settlement.validity.line)
+        self.assertEqual(read.observed_reader.run_value_reads[0].line, 9647)
         self.assertEqual(local_value(net, {28: 1}), (1, False, True))
         self.assertEqual(local_value(net, {28: 1}, omit_drivers=(28,)), (0, False, False))
         with self.assertRaisesRegex(PortBindingRejected, 'output #28:0 has no proven'):
             self.mutate_statement_evidence(9624, 9625).net(2154, identity=self.identity)
         with self.assertRaisesRegex(PortBindingRejected, 'missing or ambiguous cache at load #28'):
             self.mutate_statement_evidence(9627).net(2154, identity=self.identity)
+        source = self.archive.source.split(b'\n')
+        source[9631 - 1:9651 - 1] = (source[9646 - 1:9651 - 1]
+                                    + source[9631 - 1:9646 - 1])
+        with self.assertRaisesRegex(PortBindingRejected, 'before all contributions complete'):
+            self.replace_source_evidence(source).record(290, identity=self.identity)
 
 
 if __name__ == '__main__':

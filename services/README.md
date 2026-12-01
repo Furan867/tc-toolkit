@@ -23,6 +23,5 @@
 
 `PortBindings(root, board=..., request_index=...)` 读取并校验原始档案。适配器用
 `RequestIdentity.from_archive(archive)` 从自己的已验输入形成身份，再调用 `record(index, identity=...)`。
-返回值包含输入端、输出网、物理端口和按 SI 行号绑定的读写动作。`net(id, identity=...)`
-可单独查询因输入尚未结算而无法采用的记录所连的网。`ReaderBoundary.complete` 可随空读者集合返回。
+返回值包含输入端、输出网、物理端口和按 SI 行号绑定的读写动作。`ConnectedInput.value_version` 指向直接定义或最后一次守卫贡献的块末尾。`NetBinding.settlement` 另记冲突检查、停机和有效性定义。`net(id, identity=...)` 可单独查询各网的贡献、收尾和边界。`ReaderBoundary.complete` 可随空读者集合返回。
 证据不足时查询抛出 `PortBindingRejected`。观察次序取自档案 SI，适配结果仅适用于该请求。

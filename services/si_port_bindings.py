@@ -62,6 +62,7 @@ class BusDriver:
     guard: SourceAction
     or_update: SourceAction
     and_update: SourceAction
+    contribution_end: SourceAction
     refresh_stores: tuple[SourceAction, ...]
     cache: OutputCache | None
 
@@ -122,6 +123,8 @@ class ConnectedInput:
     port: RunPort
     net: NetBinding
     observed_reader: Reader
+    # A guarded contribution publishes a version after its block, even when disabled.
+    value_version: SourceAction
 
 
 @dataclass(frozen=True)
@@ -155,6 +158,7 @@ class _Statement:
 class _Phase:
     comments: dict[int, SourceAction]
     names: dict[int, str]
+    indents: dict[int, int]
     late: frozenset[int]
     statements: tuple[_Statement, ...]
     outside: str
@@ -209,6 +213,7 @@ def _phase(archive: RunArchive, mode: Literal['run', 'refresh']) -> _Phase:
     first = archive.source.count(b'\n', 0, start) + 1
     comments = {}
     names = {}
+    indents = {}
     late = set()
     statements = []
     record = None
@@ -222,6 +227,7 @@ def _phase(archive: RunArchive, mode: Literal['run', 'refresh']) -> _Phase:
                      f'{mode}:{line} has wrong permanent ID for #{record}')
             comments[record] = SourceAction(record, line)
             names[record] = match[2]
+            indents[record] = len(raw) - len(raw.lstrip())
             if raw.split()[4] == 'LATE':
                 late.add(record)
         elif (text := raw.strip()) and not text.startswith('//'):
@@ -231,7 +237,7 @@ def _phase(archive: RunArchive, mode: Literal['run', 'refresh']) -> _Phase:
                                          len(raw) - len(raw.lstrip()), text))
     _require(comments.keys() == set(range(len(archive.records))),
              f'{mode} lacks a complete observed record order')
-    return _Phase(comments, names, frozenset(late), tuple(statements), outside)
+    return _Phase(comments, names, indents, frozenset(late), tuple(statements), outside)
 
 
 def _ancestors(archive: RunArchive) -> tuple[frozenset[int], ...]:
@@ -340,17 +346,36 @@ class PortBindings:
             _require(len(readers) == 1 and bool(readers[0].run_value_reads),
                      f'net {net.net} has no observed input read')
             reader = readers[0]
-            if net.settlement is not None:
-                first_read = min(action.line for action in reader.run_value_reads
-                                 + reader.run_validity_reads)
-                _require(net.settlement.validity.line < first_read,
-                         f'net {net.net} read at line {first_read} before settlement '
-                         f'at line {net.settlement.validity.line}')
-            bound_input = ConnectedInput(input_port, net, reader)
+            value_version = self._input_value_version(kind, net, reader, output_port)
+            bound_input = ConnectedInput(input_port, net, reader, value_version)
         output = self.net(output_port.net, identity=self.identity)
         _require(any(driver.port == output_port for driver in output.drivers),
                  f'net {output.net} has no observed value publication by this record')
         return RecordPortBinding(self.identity, record_index, kind, bound_input, output)
+
+    def _input_value_version(self, kind: int, net: NetBinding, reader: Reader,
+                             output: RunPort) -> SourceAction:
+        producer = net.drivers[-1]
+        if isinstance(producer, ValueDriver):
+            return producer.run_definition
+        settlement = net.settlement
+        assert settlement is not None
+        version = producer.contribution_end
+        first_read = min(action.line for action in reader.run_value_reads)
+        _require(version.line < first_read,
+                 f'net {net.net} value read at line {first_read} before all contributions '
+                 f'complete at line {version.line}')
+        if first_read < settlement.validity.line:
+            read = self._run_lines[first_read]
+            owned = [statement.action for statement in self._run.statements
+                     if statement.action.record_index == output.record_index]
+            _require(kind == 80 and output.bits == net.bits
+                     and owned == [read.action] and not reader.run_validity_reads
+                     and read.indent == self._run.indents[output.record_index]
+                     and first_read < settlement.conflict.line
+                     and read.text == f'var vid{output.net} = U{net.bits} (U{net.bits} vid{net.net})',
+                     f'net {net.net} has unsupported value read before settlement at line {first_read}')
+        return version
 
     def _net(self, net: int) -> NetBinding:
         ports = self._by_net.get(net, [])
@@ -452,12 +477,16 @@ class PortBindings:
              updates: list[_Statement],
              ) -> tuple[tuple[BusDriver, ...], BusSettlement, set[SourceAction]]:
         vid, accum, zid = f'vid{net}', f'and_field_id{net}', f'zid{net}'
-        _require(definition.text == f'var {vid} = U{bits} 0' and bool(updates),
+        _require(definition.text == f'var {vid} = U{bits} 0' and bool(updates)
+                 and definition.indent == self._run.indents[definition.action.record_index],
                  'missing bus initialization or contribution')
         and_init = self._neighbor(definition, 1, rf'var {accum} = ~{vid}')
         conflicts = [s for s in self._run_mentions[net] if s.text == f'if {vid} > {accum} {{']
         _require(len(conflicts) == 1, 'missing or multiple bus settlement actions')
         conflict, = conflicts
+        _require(conflict.indent == definition.indent
+                 == self._run.indents[conflict.action.record_index],
+                 'bus settlement is not at the run record level')
         halt = self._neighbor(conflict, 1, r'halt\(\)', 4)
         self._neighbor(conflict, 2, r'\}')
         validity = self._neighbor(conflict, 3, rf'let {zid} = {vid} >= {accum}')
@@ -467,20 +496,24 @@ class PortBindings:
                  'first bus driver does not initialize accumulator')
         drivers = []
         internal = {definition.action, and_init.action, conflict.action, validity.action}
+        previous_end = and_init.action.line
         for update in updates:
             port = self._writer_port(outputs, update)
-            _require(and_init.action.line < update.action.line < conflict.action.line,
-                     f'contribution outside accumulation at line {update.action.line}')
             guard = self._neighbor(update, -1, r'if \(U1 .+\) != 0 \{', -4)
             rhs = update.text.split('|=', 1)[1].strip()
             _require(rhs.startswith(f'U{bits} '), 'bus contribution width mismatch')
             and_update = self._neighbor(update, 1, rf'{accum} &=\s+{re.escape(rhs)}')
-            self._neighbor(update, 2, r'\}', -4)
+            end = self._neighbor(update, 2, r'\}', -4)
+            _require(guard.indent == definition.indent
+                     == self._run.indents[port.record_index]
+                     and previous_end < guard.action.line < end.action.line < conflict.action.line,
+                     f'contribution outside accumulation at line {update.action.line}')
+            previous_end = end.action.line
             stores = self._driver_stores(net, port)
             cache = self._cache(port, update, conflict)
             drivers.append(BusDriver(port, guard.action, update.action, and_update.action,
-                                     stores, cache))
-            _require(not re.search(rf'\b(?:{vid}|{zid}|{accum})\b', rhs),
+                                     end.action, stores, cache))
+            _require(not re.search(rf'\b(?:{vid}|{zid}|{accum})\b', rhs + ' ' + guard.text),
                      'bus contribution reads its own net')
             internal.update((update.action, and_update.action))
         _require(len({driver.port for driver in drivers}) == len(drivers),

@@ -97,14 +97,15 @@ PYTHONPATH="$main/tmp/pydeps" PYTHONUTF8=1 python -B native/si/check_counter_run
 
 ```sh
 tc_main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+TC_TOOLKIT_ROOT="$tc_main" python -X utf8 -B -m unittest tools.test_si_port_bindings
 for selection in legacy50 101 80 both; do
     PYTHONPATH="$tc_main/tmp/pydeps" python -X utf8 -B native/si/check_run_families.py \
         --run "$tc_main/tmp/si-feedback/rv32im-v6-02" \
         --cli "$tc_main/simplexc/build/simplexc_cli.exe" \
-        --selection "$selection" --work "tmp/shared-run/families/$selection" || exit
+        --selection "$selection" --require-complete --work "tmp/shared-run/families/$selection" || exit
 done
 ```
 
-每次使用新工作目录。`records.tsv` 记录每个请求记录的发射结果、拒因和原版正文索引对照结果。组合选择核对 221 条原版正文，并单独为 #417 提供非零输入，避免组合中的上游零值掩盖移位方向差异。生产图拒绝 #208，因为记录在网 2880 完成收尾前读取。用 `--require-complete` 对同一选择运行会将该拒绝作为非零退出。
+每次使用新工作目录。`records.tsv` 记录逐记录发射结果和原版正文对照。组合选择要求发射并核对全部 221 条，两臂都比对独立数值期望和整页字节。另为 #417 提供非零输入，以区分移位方向。含 #208 的选择也执行独立的网 2880 夹具，两臂保留归档的两次守卫贡献与父件冲突收尾，并按数值、有效性与停机时读到的缓冲值核对整页。
 
 `services/si_saved_indexers.py` 提供归档电路的配置解析。以上命令只需归档计划、暂存电路以及请求目录。旧 `check_slice101.py` 的原始存档字节交换和历史向量复跑仍使用原取证脚本和夹具。

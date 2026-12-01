@@ -3,13 +3,13 @@
 
 顶层恢复顺序为[项目战略](strategy.md)、[技术设计](notes/2026-11-29-tc-execution-plan-design.md)、[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)。执行边界见[协同规约 §8](../.pi/prompts/dev-mode-v2.1.md#8-状态与恢复)。
 
-恢复检查按[本次题面](notes/2026-12-01-recovery-questions.md)先交答案，再由用户或复核者核对判据。
+恢复判别由顶层先盲答、再对独立判据自验。无法自行解决的疑问或决策冲突才上提。
 
-## 当前停点：批量核对 RV32IM 发射规则
+## 当前停点：实现静态切片与核对收尾
 
 - 多组延迟和 RV32IM 五拍验收已合入 `main@24a13b6`。Counter 各过 383 拍，RV32IM 缺 RAM 在首条 run 前拒绝。[复跑](../tmp/shared-run/rv32-batch-ppuyPh/)
-- 工作流 `403d7cf8-b830-44a3-9113-910c281af46a` 基于 `24a13b6`，2026-12-01 14:02:44–14:15:44 UTC（精确截止 14:15:44.593）。压缩前均在运行、尚无正式回执。切片参数 `d68a3564-0b6d-4282-8c65-73a613167cb8`、批量对照 `056176e5-20af-48b7-aab2-34a832d5aced`、父子别名 `07adefe5-19de-41fe-9f18-16de93aec7f9`。均 `openai-api/gpt-6.2-sol:high`，隔离树 `tmp/shared-run/{slice-binding,slice-oracle,parent-alias}/checkpoint.md` 为第 5 分钟检查点。恢复先核原运行与回执，再验批量对照、配置来源和别名反例。
-- RV32IM 实见 61 个 kind、692 条记录。当前批次用 145 条取位记录核实原始参数，首批对照为 50 条切片与 2 条拼接。原始顺序数组仍缺证。[覆盖盘点](../tmp/shared-run/rv32-batch-ppuyPh/coverage/result.md)
+- 工作流 `0e397b92-2330-4c3c-aa3f-62624c69efc6` 基于 `00bd7de`，原截止 2026-12-01 14:30:53.247 UTC。`907bde35-1d32-42e8-8bbd-679bca4b3f7c` 实现 117，`5d3435c8-4457-4814-811b-ee9de1deed31` 核对 101 离线配置，`4bfc44af-63ca-4b76-9654-b11f0398b2df` 核对父端收尾计数。均为 `openai-api/gpt-6.2-sol:high`，第 5 分钟在各树 `tmp/shared-run/{slice117,slice101-offline,bus-tail-binding}/checkpoint.md` 落检查点。待办 `#96`。
+- 批量证据已顶层复跑。`117` 的 13 条同请求取参匹配，`101` 的 132 条缺配置正文。52 条参考样本过 1,820 项对照，改位号失败 3 项。父端 38 个值别名和 4 个收尾动作已分开核对。原始顺序数组仍缺证。[复跑](../tmp/shared-run/slice-review-4z1GfZ/) · [覆盖](../native/si/run_templates_coverage.md)
 - 目标是完整替换 `mode_run` 电路发射。优化与原序覆盖并进，跨 tick 独立取证。[技术设计](notes/2026-11-29-tc-execution-plan-design.md)
 - Counter request 4 的原序与自动按需版各过 383 拍 simplexc/O2 对照，run 外字节不变。自动规划入口合入 `f0664fa`。[复跑](../tmp/shared-run/auto-review-u7gwpz/check.log)
 - 32 位除法与取余的未插桩 O2 指令命中从 `1/1/1/1` 降至 `0/1/1/1`。添加无条件读者后回到原序。[复跑](../tmp/shared-run/u32-review-7NrJsr/) · [覆盖清单](../native/si/run_templates_coverage.md)

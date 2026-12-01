@@ -3,6 +3,8 @@
 Turing Complete 的逆向工程工具集：把游戏编译出的电路机器码拿下来做性能分析（主频测量、组件级热点归因），并维护一条用自研编译器替代 `compile.dll` 的路线。
 开发模式与 `AGENT` 规约见 `.pi\prompts\dev-mode-v2.1.md`
 
+本项目已获用户授权，主会话和顶层派出的子代理默认使用 `openai-api/gpt-6.2-sol:xhigh`。派单时核对实际 provider、模型和推理档位。
+
 ## 目录
 
 | 目录 | 依赖谁 | 放什么 |

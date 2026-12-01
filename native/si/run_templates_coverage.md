@@ -106,7 +106,14 @@ PYTHONPATH="$tc_main/tmp/pydeps" python -B -X utf8 native/si/check_run_families.
     --cli "$tc_main/simplexc/build/simplexc_cli.exe" \
     --registry check_constant_families --selection 1,2,46,90 --expected-count 67 \
     --require-complete --work tmp/shared-run/constant-families
+PYTHONPATH="$tc_main/tmp/pydeps" python -B -X utf8 native/si/test_constant_family_mutations.py \
+    --run "$tc_main/tmp/si-feedback/rv32im-v6-02" \
+    --cli "$tc_main/simplexc/build/simplexc_cli.exe" \
+    --driver tmp/shared-run/constant-families/run_family_test.exe \
+    --work tmp/shared-run/constant-mutations
 ```
+
+`records.tsv` 列出 67 条记录的图发射状态、拒因和原正文对照，当前归档 67 条均发射成功。候选和原版各执行 20 次并逐字节比较整页。交换 #230 和 #231 的配置后，只有这两条的值变化。改动 #248 的父实例配置值但保持形状针宽度时，构图拒绝。`run_constant_families_test.cc` 另验 1、4、7、32、63 和 64 位截断以及 `INT64_MIN` 和错永久 ID。
 
 ## 未覆盖
 

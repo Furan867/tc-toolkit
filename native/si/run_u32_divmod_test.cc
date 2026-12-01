@@ -152,7 +152,9 @@ SemanticGraph word_cascade_fixture() {
     change_input(536, 0, 1, 2395, 32, "missing template input pin");
     change_input(536, 0, 0, 1899, 1, "template input width mismatch");
     change_input(537, 1, 3, 2395, 32, "missing template input pin");
-    change_input(537, 1, 1, 1, 0, "unsupported net width");
+    change_input(537, 0, 0, 1, 0, "unsupported disconnected pure input");
+    change_input(537, 2, 2, 1, 0, "unsupported disconnected pure input");
+    change_input(537, 1, 1, 1, 32, "invalid disconnected pure operation port");
     change_input(537, 0, 0, 2395, 32, "template input width mismatch");
     change_input(537, 1, 1, 1899, 1, "template input width mismatch");
     auto bad = request;

@@ -1,6 +1,8 @@
 #include "run_templates.hh"
 
 #include <algorithm>
+#include <array>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string_view>
@@ -26,6 +28,49 @@ enum class Kind : std::uint32_t {
     maker_bit_2 = 111, concatenator_2 = 114, concatenator_4 = 115, concatenator_8 = 116,
     static_indexer_config = 117,
 };
+
+enum class PureOp {
+    zero, one, invert, bit_and, bit_or, bit_nor, bit_xor, equal, less_unsigned, less_signed, mux,
+};
+
+struct PureRule {
+    Kind kind;
+    PureOp op;
+    std::uint32_t arity;
+    std::array<std::uint32_t, 3> data_widths;
+};
+
+constexpr PureRule pure_rules[] = {
+    {Kind::off, PureOp::zero, 0, {1}},
+    {Kind::on, PureOp::one, 0, {1}},
+    {Kind::not_bit, PureOp::invert, 1, {1}},
+    {Kind::and_bit, PureOp::bit_and, 2, {1}},
+    {Kind::or_bit, PureOp::bit_or, 2, {1}},
+    {Kind::or_3_bit, PureOp::bit_or, 3, {1}},
+    {Kind::nor_bit, PureOp::bit_nor, 2, {1}},
+    {Kind::xor_bit, PureOp::bit_xor, 2, {1}},
+    {Kind::not_word, PureOp::invert, 1, {32}},
+    {Kind::or_word, PureOp::bit_or, 2, {32}},
+    {Kind::and_word, PureOp::bit_and, 2, {7, 32}},
+    {Kind::xor_word, PureOp::bit_xor, 2, {32}},
+    {Kind::equal_word, PureOp::equal, 2, {4, 7, 32}},
+    {Kind::less_unsigned_word, PureOp::less_unsigned, 2, {32}},
+    {Kind::less_signed_word, PureOp::less_signed, 2, {32}},
+    {Kind::mux, PureOp::mux, 3, {8, 32}},
+};
+
+const PureRule* pure_rule(Kind kind) {
+    const auto found = std::ranges::find(pure_rules, kind, &PureRule::kind);
+    return found == std::end(pure_rules) ? nullptr : found;
+}
+
+bool comparison(PureOp op) {
+    return op == PureOp::equal || op == PureOp::less_unsigned || op == PureOp::less_signed;
+}
+
+bool zero_default_pin(PureOp op, std::uint32_t pin) {
+    return op == PureOp::equal || (op == PureOp::mux && pin == 1);
+}
 
 void require(bool condition, std::string_view message) {
     if (!condition) throw RunPlanError(std::string(message));
@@ -185,6 +230,11 @@ public:
                 require(!output && has_disconnected_packing_input(port_kind) &&
                         port.net == unconnected_net && port.bits == 0,
                         "invalid disconnected packing input at record " + std::to_string(port.record_index));
+                continue;
+            }
+            if (const auto* rule = pure_rule(port_kind); rule && port.net == unconnected_net) {
+                require(!output && port.bits == 0, "invalid disconnected pure operation port");
+                require(zero_default_pin(rule->op, port.pin), "unsupported disconnected pure input");
                 continue;
             }
             require(is_unsigned_value_width(port.bits), "unsupported net width");
@@ -485,8 +535,67 @@ private:
         }
     }
 
-    ValueId define_bit_pair(BitOp op) {
-        return define(Width::u1, Binary{op, read_pin(0, Width::u1), read_pin(1, Width::u1)});
+    ValueId read_pure_pin(PureOp op, std::uint32_t pin, Width width) {
+        const auto& input = input_port(pin);
+        if (input.net == unconnected_net) {
+            require(width == Width::u32, "unsupported disconnected pure input width");
+            return define(width, Constant{0});
+        }
+        if (op == PureOp::mux && width == Width::u32 &&
+            ((pin == 1 && input.bits == 64) || (pin == 2 && input.bits == 5))) {
+            return define(width, Convert{read_pin(pin, static_cast<Width>(input.bits))});
+        }
+        return read_pin(pin, width);
+    }
+
+    void emit_pure(const PureRule& rule) {
+        arity(rule.arity, 1);
+        const auto op = rule.op;
+        const auto output_bits = nets_.at(output_net(0)).bits;
+        auto data_bits = output_bits;
+        if (comparison(op)) {
+            require(output_bits == 1, "template output width mismatch");
+            data_bits = std::max(input_port(0).bits, input_port(1).bits);
+        }
+        require(data_bits > 0 && std::ranges::find(rule.data_widths, data_bits) != rule.data_widths.end(),
+                op == PureOp::mux ? "unsupported mux output width" :
+                comparison(op) ? "template input width mismatch" : "template output width mismatch");
+        const auto width = static_cast<Width>(data_bits);
+        const auto read = [&](std::uint32_t pin) { return read_pure_pin(op, pin, width); };
+        ValueId result{};
+        switch (op) {
+        case PureOp::zero:
+        case PureOp::one:
+            require(output_net(0) > unconnected_net, "unconnected bit constant output");
+            result = define(width, Constant{static_cast<std::uint8_t>(op == PureOp::one)});
+            break;
+        case PureOp::invert:
+            result = define(width, BitNot{read(0)});
+            break;
+        case PureOp::bit_and:
+        case PureOp::bit_or:
+        case PureOp::bit_nor:
+        case PureOp::bit_xor: {
+            const auto bit_op = op == PureOp::bit_and ? BitOp::bit_and :
+                                op == PureOp::bit_xor ? BitOp::bit_xor : BitOp::bit_or;
+            result = define(width, Binary{bit_op, read(0), read(1)});
+            if (rule.arity == 3) result = define(width, Binary{bit_op, result, read(2)});
+            if (op == PureOp::bit_nor) result = define(width, BitNot{result});
+            break;
+        }
+        case PureOp::equal:
+        case PureOp::less_unsigned:
+            result = define(Width::u1, UnsignedCompare{
+                op == PureOp::equal ? UnsignedRelation::equal : UnsignedRelation::less, read(0), read(1)});
+            break;
+        case PureOp::less_signed:
+            result = define(Width::u1, SignedLess32{read(0), read(1)});
+            break;
+        case PureOp::mux:
+            result = define(width, Select{read_pin(0, Width::u1), read(2), read(1)});
+            break;
+        }
+        publish(0, result);
     }
 
     void emit_cc_input_buffer() {
@@ -641,56 +750,25 @@ private:
 
     void emit_action() {
         const auto record = action_.record_index;
-        const auto action_kind = kind(record);
-        if (const auto shape = packing_shape(action_kind)) {
-            emit_packing(action_kind, *shape);
+        const auto component_kind = kind(record);
+        if (const auto shape = packing_shape(component_kind)) {
+            emit_packing(component_kind, *shape);
             return;
         }
-        switch (action_kind) {
+        if (const auto* rule = pure_rule(component_kind)) {
+            emit_pure(*rule);
+            return;
+        }
+        switch (component_kind) {
         case Kind::none:
             arity(0, 0);
             require(this->record(record).permanent_id == 0, "unsupported empty record");
-            return;
-        case Kind::off:
-        case Kind::on:
-            arity(0, 1);
-            require(output_net(0) > unconnected_net, "unconnected bit constant output");
-            publish(0, define(Width::u1, Constant{kind(record) == Kind::on ? 1u : 0u}));
             return;
         case Kind::constant:
             emit_constant(this->record(record));
             return;
         case Kind::static_value:
             emit_static_value(this->record(record));
-            return;
-        case Kind::not_bit:
-            arity(1, 1);
-            publish(0, define(Width::u1, BitNot{read_pin(0, Width::u1)}));
-            return;
-        case Kind::and_bit:
-            arity(2, 1);
-            publish(0, define_bit_pair(BitOp::bit_and));
-            return;
-        case Kind::or_bit:
-            arity(2, 1);
-            publish(0, define_bit_pair(BitOp::bit_or));
-            return;
-        case Kind::or_3_bit: {
-            arity(3, 1);
-            const auto first_pair = define_bit_pair(BitOp::bit_or);
-            publish(0, define(Width::u1, Binary{BitOp::bit_or, first_pair, read_pin(2, Width::u1)}));
-            return;
-        }
-        case Kind::nor_bit: {
-            arity(2, 1);
-            const auto either = define_bit_pair(BitOp::bit_or);
-            publish(0, define(Width::u1, BitNot{either}));
-            return;
-        }
-        case Kind::xor_bit:
-            arity(2, 1);
-            publish(0, define(Width::u1, Binary{
-                BitOp::bit_xor, read_pin(0, Width::u1), read_pin(1, Width::u1)}));
             return;
         case Kind::switch_bit:
         case Kind::switch_word:
@@ -715,35 +793,6 @@ private:
         case Kind::static_indexer_config:
             emit_config_pin_static_indexer(this->record(record));
             return;
-        case Kind::not_word:
-            arity(1, 1);
-            publish(0, define(Width::u32, BitNot{read_pin(0, Width::u32)}));
-            return;
-        case Kind::or_word:
-        case Kind::and_word:
-        case Kind::xor_word: {
-            arity(2, 1);
-            const auto gate = kind(record);
-            const auto op = gate == Kind::or_word ? BitOp::bit_or :
-                            gate == Kind::and_word ? BitOp::bit_and : BitOp::bit_xor;
-            publish(0, define(Width::u32, Binary{op, read_pin(0, Width::u32), read_pin(1, Width::u32)}));
-            return;
-        }
-        case Kind::equal_word:
-        case Kind::less_unsigned_word:
-        case Kind::less_signed_word: {
-            arity(2, 1);
-            const auto lhs = read_pin(0, Width::u32);
-            const auto rhs = read_pin(1, Width::u32);
-            const auto gate = kind(record);
-            if (gate == Kind::less_signed_word) {
-                publish(0, define(Width::u1, SignedLess32{lhs, rhs}));
-            } else {
-                const auto relation = gate == Kind::equal_word ? UnsignedRelation::equal : UnsignedRelation::less;
-                publish(0, define(Width::u1, UnsignedCompare{relation, lhs, rhs}));
-            }
-            return;
-        }
         case Kind::lsl_word:
         case Kind::lsr_word:
         case Kind::asr_word: {
@@ -763,14 +812,6 @@ private:
             arity(2, 1);
             const auto op = kind(record) == Kind::div_word ? DivModOp::quotient : DivModOp::remainder;
             publish(0, define(Width::u32, UnsignedDivMod{op, read_pin(0, Width::u32), read_pin(1, Width::u32)}));
-            return;
-        }
-        case Kind::mux: {
-            arity(3, 1);
-            const auto bits = nets_.at(output_net(0)).bits;
-            require(bits == 8 || bits == 32, "unsupported mux output width");
-            const auto width = static_cast<Width>(bits);
-            publish(0, define(width, Select{read_pin(0, Width::u1), read_pin(2, width), read_pin(1, width)}));
             return;
         }
         case Kind::delay_line_word: {

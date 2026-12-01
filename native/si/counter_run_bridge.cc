@@ -1,6 +1,5 @@
+#include "counter_run_test_input.hh"
 #include "demand_plan.hh"
-#include "prepared_run_test_input.hh"
-#include "run_templates.hh"
 
 #include <algorithm>
 #include <filesystem>
@@ -13,40 +12,7 @@
 namespace tc::si {
 namespace {
 
-struct CounterInput {
-    PreparedRequest request;
-    RunTemplateBindings bindings;
-    std::uint32_t pack_record;
-};
-
 using namespace test_input;
-
-CounterInput read_request(std::istream& in) {
-    CounterInput input{};
-    input.request = read_prepared_request(in);
-    auto& bindings = input.bindings;
-    bindings.request = input.request.identity;
-    expect(in, "level_set");
-    LevelInputBinding set{};
-    set.field = LevelInputField::set;
-    read(in, set.record_index, set.replay_index);
-    expect(in, "level_value");
-    LevelInputBinding value{};
-    value.field = LevelInputField::value;
-    read(in, value.record_index, value.replay_index);
-    bindings.level_inputs = {set, value};
-    expect(in, "level_output");
-    read(in, bindings.level_output.emplace().record_index);
-    expect(in, "delay");
-    auto& delay = bindings.delays.emplace_back();
-    read(in, delay.early_record, delay.late_record, delay.state.index, delay.cache.index);
-    expect(in, "demand_pack");
-    bool pack_readers_known;
-    read(in, input.pack_record, pack_readers_known);
-    bindings.output_boundaries.push_back({input.pack_record, 0, {pack_readers_known, {}}});
-    finish(in);
-    return input;
-}
 
 std::uint32_t counter_output_net(const PreparedRequest& request, Action origin) {
     const auto port = std::ranges::find_if(request.ports, [&](const Port& port) {
@@ -159,7 +125,7 @@ int main(int argc, char** argv) {
     try {
         require(argc == 4, "usage: counter_run_bridge PREPARED ORIGINAL_REGION DEMAND_REGION");
         std::ifstream input(argv[1]);
-        auto prepared = read_request(input);
+        auto prepared = read_counter_request(input);
         const auto graph = build_run_graph(std::move(prepared.request), prepared.bindings);
         const auto pack = audit_counter_graph(graph, prepared.pack_record);
         const auto original = original_plan(graph);

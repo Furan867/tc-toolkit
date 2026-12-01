@@ -27,6 +27,7 @@ std::map<ValueId, ProducerReads> collect_reads(const SemanticGraph& graph) {
         std::visit(Visit{
             [](const Constant&) {},
             [](const Input&) {},
+            [](const ExternalInput&) {},
             [](const LevelInput&) {},
             [&](const Convert& op) { strict(op.operand); },
             [&](const ExtractBit& op) { strict(op.operand); },

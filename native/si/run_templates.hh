@@ -34,6 +34,8 @@ struct RunTemplateBindings {
     std::optional<LevelOutputBinding> level_output;
     std::vector<DelayBinding> delays;
     std::vector<OutputBoundaryBinding> output_boundaries;
+    // Boundary nets for a slice region. The retained SI supplies runin<net>.
+    std::vector<std::uint32_t> static_indexer_external_nets = {};
 };
 
 // An omitted output binding leaves its external readers unknown. For a shared net,

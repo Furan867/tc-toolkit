@@ -18,7 +18,9 @@ struct BlockId { std::uint32_t index; auto operator<=>(const BlockId&) const = d
 struct StateSlotId { std::uint32_t index; auto operator<=>(const StateSlotId&) const = default; };
 struct StateVersion { std::uint32_t index; auto operator<=>(const StateVersion&) const = default; };
 
-enum class Width : std::uint32_t { u1 = 1, u8 = 8, u32 = 32 };
+enum class Width : std::uint32_t {
+    u1 = 1, u8 = 8, u12 = 12, u16 = 16, u20 = 20, u24 = 24, u27 = 27, u32 = 32, u64 = 64,
+};
 enum class Phase { early, late };
 enum class PortDirection { input, output };
 enum class ActionOrderEvidence { observed_region, captured_index_array };
@@ -39,10 +41,17 @@ struct Action {
     auto operator<=>(const Action&) const = default;
 };
 
+struct StaticIndexerFields {
+    std::int64_t output_bits;       // Record +0xe0.
+    std::uint64_t config_length;    // Record +0xa8.
+    std::uint64_t config_payload;   // Record +0xb0.
+};
+
 struct ComponentRecord {
     std::uint32_t index;
     std::uint32_t kind;
     std::int64_t permanent_id;
+    std::optional<StaticIndexerFields> static_indexer = std::nullopt;
 };
 
 struct Port {
@@ -75,6 +84,8 @@ struct SlotVersion {
 
 struct Constant { std::uint8_t value; };
 struct Input { std::uint32_t index; };
+// The preserved SI declares a fixed-width runin<net> before the emitted region.
+struct ExternalInput { std::uint32_t net; };
 enum class LevelInputField { set, value };
 struct LevelInput { LevelInputField field; };
 struct Convert { ValueId operand; };
@@ -95,7 +106,7 @@ struct Select {
     ValueId when_false;
     bool operator==(const Select&) const = default;
 };
-using ValueOp = std::variant<Constant, Input, LevelInput, Convert, ExtractBit, BitNot,
+using ValueOp = std::variant<Constant, Input, ExternalInput, LevelInput, Convert, ExtractBit, BitNot,
                              UnsignedCompare, PackByte, Binary, UnsignedDivMod, UnsignedNegate,
                              StateRead, Select>;
 

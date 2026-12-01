@@ -17,6 +17,7 @@ enum class Kind : std::uint32_t {
     nor_bit = 9, xor_bit = 10, switch_bit = 12,
     maker_bit_8 = 16, splitter_bit_8 = 17, neg_word = 29, div_word = 32, mux = 42, delay_line_word = 55,
     level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, mod_word = 108,
+    static_indexer_config = 117,
 };
 
 void require(bool condition, std::string_view message) {
@@ -32,9 +33,22 @@ struct Net {
     std::optional<ValueId> and_value;
 };
 
+constexpr std::uint32_t unconnected_net = 1;
+
+std::optional<Width> static_indexer_truncation_width(std::int64_t bits) {
+    switch (bits) {
+    case 12: return Width::u12;
+    case 16: return Width::u16;
+    case 20: return Width::u20;
+    case 24: return Width::u24;
+    case 27: return Width::u27;
+    default: return std::nullopt;
+    }
+}
+
 struct Pins {
-    std::map<std::uint32_t, std::uint32_t> in;
-    std::map<std::uint32_t, std::uint32_t> out;
+    std::map<std::uint32_t, const Port*> in;
+    std::map<std::uint32_t, const Port*> out;
 };
 
 struct BoundDelay {
@@ -72,28 +86,52 @@ public:
             require(output_boundaries_.emplace(std::pair{binding.record_index, binding.pin}, binding.readers).second,
                     "duplicate boundary binding");
         }
+        for (const auto net : bindings_.static_indexer_external_nets) {
+            require(external_inputs_.insert(net).second, "duplicate static indexer external net");
+        }
         for (const auto& port : graph_.request.ports) {
             require(pins_.contains(port.record_index), "port references unknown record");
             require(port.direction == PortDirection::input || port.direction == PortDirection::output,
                     "unsupported port direction");
             auto& pins = pins_.at(port.record_index);
+            const bool output = port.direction == PortDirection::output;
+            auto& pin_map = output ? pins.out : pins.in;
+            require(pin_map.emplace(port.pin, &port).second, "duplicate port binding");
+            // Kind 117's in1/in2 describe a shape even when wired to another record.
+            if (!output && (port.pin == 1 || port.pin == 2) &&
+                kind(port.record_index) == Kind::static_indexer_config) continue;
+            require(port.bits == 1 || port.bits == 8 || port.bits == 32 || port.bits == 64 ||
+                    static_indexer_truncation_width(port.bits), "unsupported net width");
             auto& net = nets_[port.net];
-            require(port.bits == 1 || port.bits == 8 || port.bits == 32, "unsupported net width");
             if (net.bits == 0) net.bits = port.bits;
             require(net.bits == port.bits, "inconsistent net width");
-            const bool output = port.direction == PortDirection::output;
             auto& endpoints = output ? net.drivers : net.readers;
-            auto& pin_map = output ? pins.out : pins.in;
-            require(pin_map.emplace(port.pin, port.net).second, "duplicate port binding");
             endpoints.push_back(port.record_index);
         }
         for (const auto& [id, net] : nets_) {
-            require(!net.drivers.empty() && !net.readers.empty(), "net missing driver or reader");
+            if (external_inputs_.contains(id)) {
+                require(net.drivers.empty() && !net.readers.empty() &&
+                        std::ranges::all_of(net.readers, [&](auto reader) {
+                            return kind(reader) == Kind::static_indexer_config;
+                        }), "invalid static indexer external net");
+                continue;
+            }
+            bool external_output = false;
+            if (net.drivers.size() == 1 && kind(net.drivers.front()) == Kind::static_indexer_config) {
+                const auto bound = output_boundaries_.find({net.drivers.front(), 0});
+                external_output = bound != output_boundaries_.end() &&
+                    (!bound->second.complete || !bound->second.readers.empty());
+            }
+            require(!net.drivers.empty() && (!net.readers.empty() || external_output),
+                    "net missing driver or reader");
             if (net.drivers.size() > 1) {
                 require(net.bits == 1 && std::ranges::all_of(net.drivers, [&](auto record) {
                     return kind(record) == Kind::switch_bit;
                 }), "unverified shared net drivers");
             }
+        }
+        for (auto net : external_inputs_) {
+            require(nets_.contains(net), "unknown static indexer external net");
         }
     }
 
@@ -171,10 +209,14 @@ private:
         graph_.original_order.push_back(id);
     }
 
-    ValueId read_pin(std::uint32_t pin, Width width) const {
+    const Port& input_port(std::uint32_t pin) const {
         const auto& inputs = pins_.at(action_.record_index).in;
         require(inputs.contains(pin), "missing template input pin");
-        const auto& net = nets_.at(inputs.at(pin));
+        return *inputs.at(pin);
+    }
+
+    ValueId read_pin(std::uint32_t pin, Width width) const {
+        const auto& net = nets_.at(input_port(pin).net);
         require(net.value.has_value() && net.emitted_drivers == net.drivers.size(),
                 "net read before final driver");
         require(net.bits == static_cast<std::uint32_t>(width), "template input width mismatch");
@@ -184,7 +226,7 @@ private:
     std::uint32_t output_net(std::uint32_t pin) const {
         const auto& outputs = pins_.at(action_.record_index).out;
         require(outputs.contains(pin), "missing template output pin");
-        return outputs.at(pin);
+        return outputs.at(pin)->net;
     }
 
     void bind_output_boundary(std::uint32_t pin, ValueId value) {
@@ -228,6 +270,38 @@ private:
 
     ValueId define_bit_pair(BitOp op) {
         return define(Width::u1, Binary{op, read_pin(0, Width::u1), read_pin(1, Width::u1)});
+    }
+
+    void emit_static_indexer(const ComponentRecord& component) {
+        arity(3, 1);
+        const auto& fields = component.static_indexer;
+        require(fields && fields->config_length == 0 && fields->config_payload == 0,
+                "unsupported static indexer record fields");
+        const auto& data = input_port(0);
+        const auto& width_pin = input_port(1);
+        const auto& offset = input_port(2);
+        const auto out_net = output_net(0);
+        require(data.net > unconnected_net && out_net > unconnected_net && width_pin.net > unconnected_net &&
+                data.net != out_net && data.net != width_pin.net && out_net != width_pin.net &&
+                nets_.at(out_net).bits == fields->output_bits && width_pin.bits == fields->output_bits,
+                "unsupported static indexer port roles or output width");
+        const auto truncation = static_indexer_truncation_width(fields->output_bits);
+        const bool extract = data.bits == 32 && fields->output_bits == 1 &&
+                             offset.net > unconnected_net && offset.net != data.net && offset.net != out_net &&
+                             offset.net != width_pin.net && offset.bits >= 2 && offset.bits <= 4;
+        require(extract || (data.bits == 64 && truncation && offset.net == unconnected_net && offset.bits == 0),
+                "unsupported static indexer shape");
+        const auto input_width = extract ? Width::u32 : Width::u64;
+        auto& net = nets_.at(data.net);
+        if (external_inputs_.contains(data.net) && !net.value) {
+            net.value = define(input_width, ExternalInput{data.net});
+        }
+        const auto input = read_pin(0, input_width);
+        if (extract) {
+            publish(0, define(Width::u1, ExtractBit{input, static_cast<std::uint8_t>(offset.bits)}));
+        } else {
+            publish(0, define(*truncation, Convert{input}));
+        }
     }
 
     void emit_action() {
@@ -294,6 +368,9 @@ private:
             }
             return;
         }
+        case Kind::static_indexer_config:
+            emit_static_indexer(this->record(record));
+            return;
         case Kind::neg_word:
             arity(1, 1);
             publish(0, define(Width::u32, UnsignedNegate{read_pin(0, Width::u32)}));
@@ -357,6 +434,7 @@ private:
     std::map<std::uint32_t, ComponentRecord> records_;
     std::map<std::uint32_t, Pins> pins_;
     std::map<std::uint32_t, Net> nets_;
+    std::set<std::uint32_t> external_inputs_;
     Action action_{};
 };
 

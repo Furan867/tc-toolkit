@@ -22,13 +22,24 @@ const char* si_type(Width width) {
     switch (width) {
     case Width::u1: return "U1";
     case Width::u8: return "U8";
+    case Width::u12: return "U12";
+    case Width::u16: return "U16";
+    case Width::u20: return "U20";
+    case Width::u24: return "U24";
+    case Width::u27: return "U27";
     case Width::u32: return "U32";
+    case Width::u64: return "U64";
     }
     throw RunPlanError("unsupported value width");
 }
 
 std::uint32_t storage_bytes(Width width) {
-    return (static_cast<std::uint32_t>(width) + 7) / 8;
+    switch (width) {
+    case Width::u1:
+    case Width::u8: return 1;
+    case Width::u32: return 4;
+    default: throw RunPlanError("unsupported run storage width");
+    }
 }
 
 struct CheckedIoRanges {
@@ -130,7 +141,6 @@ struct CheckedGraph {
         std::set<std::uint64_t> offsets;
         std::map<StateSlotId, StateVersion> versions;
         for (const auto& slot : request.state_slots) {
-            (void)si_type(slot.width);
             check(slots.emplace(slot.id, &slot).second, "duplicate state slot id");
             const auto size = storage_bytes(slot.width);
             check(slot.byte_offset <= std::numeric_limits<std::uint64_t>::max() - (size - 1),
@@ -180,13 +190,18 @@ struct CheckedGraph {
                             check(width != Width::u1 || constant.value <= 1, "U1 constant out of range");
                         },
                         [&](const Input& input) { inputs.add(input.index, width); },
+                        [&](const ExternalInput&) {
+                            check(width == Width::u32 || width == Width::u64, "unsupported external input width");
+                        },
                         [&](const LevelInput& input) {
                             check(width == level_input_binding(input.field).width, "level input width mismatch");
                         },
                         [&](const Convert& convert) { read(convert.operand); },
                         [&](const ExtractBit& extract) {
-                            check(width == Width::u1 && extract.bit < 8, "invalid bit extraction");
-                            read(extract.operand, Width::u8);
+                            read(extract.operand);
+                            const auto input_width = values.at(extract.operand)->width;
+                            check(width == Width::u1 && (input_width == Width::u8 || input_width == Width::u32) &&
+                                  extract.bit < static_cast<std::uint32_t>(input_width), "invalid bit extraction");
                         },
                         [&](const BitNot& invert) { read(invert.operand, width); },
                         [&](const UnsignedCompare& compare) {
@@ -249,7 +264,10 @@ struct CheckedGraph {
                             read(output.value);
                             outputs.add(output.index, values.at(output.value)->width);
                         },
-                        [&](const ReplayWrite& replay) { read(replay.value); },
+                        [&](const ReplayWrite& replay) {
+                            read(replay.value);
+                            (void)storage_bytes(values.at(replay.value)->width);
+                        },
                         [&](const LevelOutput& output) {
                             read(output.value, Width::u8);
                             read(output.high_z, Width::u1);
@@ -480,6 +498,7 @@ private:
         return std::visit(Visit{
             [&](const Constant& op) { return typed(def.width, std::to_string(op.value)); },
             [&](const Input& op) { return load(def.width, address("#RUN_INPUT", op.index)); },
+            [&](const ExternalInput& op) { return typed(def.width, "runin" + std::to_string(op.net)); },
             [&](const LevelInput& op) { return typed(def.width, level_input_binding(op.field).field); },
             [&](const Convert& op) { return typed(def.width, local(op.operand)); },
             [&](const ExtractBit& op) {

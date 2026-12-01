@@ -1,6 +1,7 @@
 #include "division_demand.hh"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <iterator>
 #include <map>
@@ -50,6 +51,8 @@ bool builtin(const HNode& node, HBuiltin id) {
 
 struct Bindings {
     Names names;
+    // HIR locals have names rather than slot IDs. Exclude names without a unique,
+    // non-escaping declaration and a single version within this function.
     Names unstable;
     bool asm_present = false;
 };
@@ -78,6 +81,7 @@ using Definitions = std::map<std::string, std::size_t>;
 
 const HNode& strip_identity(const HNode& expression) {
     const HNode* node = &expression;
+    // A same-width integer cast only masks an already normalized U32 value.
     while (node->kind == K::Cast &&
            (node->cast_kind == HCastKind::Raw || node->cast_kind == HCastKind::Trunc) &&
            u32(*node) && u32(node->kids[0])) node = &node->kids[0];
@@ -252,9 +256,12 @@ void rewrite_pair(HNode& block, const Division& first, const Division& second, H
     body.kind = K::Block;
     body.span = branch.span;
     std::vector<HNode> prefix;
-    for (const Division* division : {&first, &second}) {
-        HNode op = *division->operation;
-        op.kids = {*division->lhs, *division->rhs};
+    std::array<HNode, 2> replacements;
+    const std::array divisions{&first, &second};
+    for (std::size_t i = 0; i < divisions.size(); ++i) {
+        const Division& division = *divisions[i];
+        HNode op = *division.operation;
+        op.kids = {*division.lhs, *division.rhs};
         HNode temp;
         temp.kind = K::VarDecl;
         temp.span = op.span;
@@ -276,8 +283,10 @@ void rewrite_pair(HNode& block, const Division& first, const Division& second, H
         assign.kids = {local, std::move(op)};
         prefix.push_back(std::move(temp));
         body.kids.push_back(std::move(assign));
-        // The division may be nested in a same-type cast.
-        block.kids[division->at].kids[0] = std::move(local);
+        replacements[i] = std::move(local);
+    }
+    for (std::size_t i = 0; i < divisions.size(); ++i) {
+        block.kids[divisions[i]->at].kids[0] = std::move(replacements[i]);
     }
     branch.kids = {std::move(guard), std::move(body)};
     prefix.push_back(std::move(branch));
@@ -334,15 +343,11 @@ void visit_blocks(HNode& node, Bindings& bindings, std::vector<std::string>& rep
     std::vector<Division> divisions;
     for (std::size_t i = 0; i < node.kids.size(); ++i) {
         const HNode& st = node.kids[i];
-        if (st.kind != K::VarDecl || bindings.unstable.contains(st.name) || !u32(st)) {
-            if (st.kind == K::VarDecl && !bindings.unstable.contains(st.name)) {
-                definitions.emplace(st.name, i);
-            }
-            continue;
-        }
-        if (!st.kids.empty()) {
+        if (st.kind != K::VarDecl || bindings.unstable.contains(st.name)) continue;
+        if (u32(st) && !st.kids.empty()) {
             const HNode& expr = strip_identity(st.kids[0]);
-            if (expr.kind == K::Binary && (expr.bin_op == B::Div || expr.bin_op == B::Rem) && u32(expr)) {
+            const bool division = expr.kind == K::Binary && (expr.bin_op == B::Div || expr.bin_op == B::Rem);
+            if (division && u32(expr)) {
                 const HNode* lhs = operand_root(expr.kids[0], node, definitions);
                 const HNode* rhs = operand_root(expr.kids[1], node, definitions);
                 if (lhs && rhs) divisions.push_back({i, &expr, lhs, rhs});

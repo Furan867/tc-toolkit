@@ -45,6 +45,13 @@ class ObservedAction:
 
 
 @dataclass(frozen=True)
+class SavedConstant:
+    word_size: int
+    config_length: int
+    setting: int
+
+
+@dataclass(frozen=True)
 class FamilyRecord:
     index: int
     kind: int
@@ -54,6 +61,7 @@ class FamilyRecord:
     outputs: tuple[RunPort, ...]
     fields: tuple[int, int, int] | None = None
     lsb_offset: int | None = None
+    saved_constant: SavedConstant | None = None
 
 
 @dataclass(frozen=True)
@@ -62,6 +70,7 @@ class FamilySpec:
     evaluate: Callable[[FamilyRecord, Mapping[int, int]], Mapping[int, int]]
     check_reference: Callable[[FamilyRecord, list[str]], None]
     observed_outputs: Callable[[FamilyRecord], tuple[RunPort, ...]] | None = None
+    prepare: Callable[[RunArchive, Path, tuple[FamilyRecord, ...]], Mapping[int, SavedConstant]] | None = None
 
 
 @dataclass(frozen=True)
@@ -154,6 +163,22 @@ def read_selection(archive, order, run_dir, kinds, expected_count, *, legacy50=F
         records.append(FamilyRecord(index, kind, permanent_id, action.phase, inputs, outputs,
                                     fields, offset))
     return indices, tuple(records)
+
+
+def prepare_families(archive, run_dir, records, families):
+    groups = defaultdict(list)
+    for row in records:
+        prepare = families[row.kind].prepare
+        if prepare is not None:
+            groups[prepare].append(row)
+    saved = {}
+    for prepare, rows in groups.items():
+        configs = prepare(archive, run_dir, tuple(rows))
+        require(configs.keys() <= {row.index for row in rows},
+                'saved constant binding references a record outside its family selection')
+        saved.update(configs)
+    return tuple(replace(row, saved_constant=saved[row.index]) if row.index in saved else row
+                 for row in records)
 
 
 def legacy_shape(index, by_record, by_net, offset):
@@ -254,6 +279,12 @@ def prepared_text(archive, selection):
     saved = [row for row in records if row.fields is not None]
     rows.append(('saved_static_indexers', len(saved)))
     rows.extend((*row.fields, row.index, row.permanent_id, row.lsb_offset) for row in saved)
+    constants = [row for row in records if row.saved_constant is not None]
+    rows.append(('saved_constants', len(constants)))
+    for row in constants:
+        config = row.saved_constant
+        rows.append((row.index, row.permanent_id, config.word_size, config.config_length,
+                     config.setting))
     rows.append(('external_input_nets', len(selection.external)))
     rows.extend((net,) for net in selection.external)
     rows.append(('output_boundaries', len(selection.outside_readers)))
@@ -482,6 +513,7 @@ def execute(args):
     candidate_archive = replace(archive, source=b'')
     indices, records = read_selection(candidate_archive, order, run_dir, kinds, expected_count,
                                       legacy50=args.registry is None and args.selection == 'legacy50')
+    records = prepare_families(candidate_archive, run_dir, records, families)
     denied = {}
     bindings = bind_ports(candidate_archive, run_dir, records, denied, families)
     driver = work / 'run_family_test.exe'
@@ -505,6 +537,7 @@ def execute(args):
             'unexpected record coverage or rejection reason; see records.tsv')
     check_negatives(archive, driver, work, selection, raw_reference, families)
     check_effect_rejection(candidate_archive, driver, work)
+    check_omitted_publication(candidate_archive, driver, work)
     body = [line for row in selection.records for line in raw_reference[row.index]]
     for name, region, outputs, prefix in (
             ('candidate', candidate, [f'runv{value}' for value in values], 'runin'),
@@ -620,6 +653,14 @@ def check_negatives(archive, driver, work, selection, reference, families):
         line = ' '.join(map(str, (*row.fields, row.index, row.permanent_id, row.lsb_offset)))
         wrong = line.rsplit(' ', 2)[0] + f' 0 {row.lsb_offset}'
         tests.append(('wrong-save', packet.replace(line, wrong, 1), 'binding identity mismatch'))
+    checks = [row for row in selection.records if row.saved_constant is not None]
+    if checks:
+        row = checks[0]
+        config = row.saved_constant
+        line = f'\n{row.index} {row.permanent_id} {config.word_size} {config.config_length} {config.setting}\n'
+        wrong = f'\n{row.index} 0 {config.word_size} {config.config_length} {config.setting}\n'
+        tests.append(('wrong-constant-id', packet.replace(line, wrong, 1),
+                      'saved constant binding identity mismatch'))
     if selection.output_ports:
         port = selection.output_ports[0]
         flag = int(selection.outside_readers[port.record_index, port.pin])
@@ -629,6 +670,16 @@ def check_negatives(archive, driver, work, selection, reference, families):
             line, f'\n{port.record_index} {port.pin} 0 {flag}\n', 1), 'boundary'))
         tests.append(('wrong-output-pin', packet.replace(
             line, f'\n{port.record_index} 4294967295 1 {flag}\n', 1), 'FAIL family fixture:'))
+    config_ports = [port for row in selection.records for port in row.outputs
+                    if (port.record_index, port.pin) not in selection.outside_readers]
+    if config_ports:
+        port = config_ports[0]
+        boundary_count = len(selection.outside_readers)
+        mislabeled = packet.replace(f'\noutput_boundaries {boundary_count}\n',
+                                    f'\noutput_boundaries {boundary_count + 1}\n', 1)
+        mislabeled = mislabeled.removesuffix('end\n') + f'{port.record_index} {port.pin} 1 0\nend\n'
+        tests.append(('config-as-output', mislabeled,
+                      'boundary binding did not resolve to a settled output'))
     for name, text, diagnostic in tests:
         require(text != packet, f'{name}: negative packet mutation did not apply')
         result = invoke(driver, work / f'{name}.prepared', text)
@@ -665,6 +716,21 @@ def check_effect_rejection(archive, driver, work):
             and 'family fixture cannot observe graph effects' in result.stderr,
             f'guarded halt was not rejected as an effect: {result.stderr.strip()}')
     print(f'PASS rejected guarded halt: {result.stderr.strip()}')
+
+
+def check_omitted_publication(archive, driver, work):
+    synthetic = replace(archive, board='family-output-test', session_id='synthetic',
+                        source_sha256='synthetic')
+    on = FamilyRecord(1, 2, 1, 'early', (), (RunPort(1, 'out', 0, 100, 1),))
+    gate = FamilyRecord(2, 3, 2, 'early', (RunPort(2, 'in', 0, 100, 1),),
+                        (RunPort(2, 'out', 0, 101, 1),))
+    selection = Selection((on, gate), {}, {(2, 0): True})
+    result = invoke(driver, work / 'omitted-publication.prepared',
+                    prepared_text(synthetic, selection))
+    require(result.returncode != 0 and not result.stdout
+            and 'family result did not preserve complete output boundary evidence' in result.stderr,
+            f'ordinary output was accepted as a configuration pin: {result.stderr.strip()}')
+    print(f'PASS rejected omitted publication: {result.stderr.strip()}')
 
 
 def configuration(args):

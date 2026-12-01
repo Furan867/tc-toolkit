@@ -1,7 +1,11 @@
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 import unittest
 
 from check_run_families import (
-    FamilyRecord, FamilySpec, Rejected, RunPort, Selection, emitted_region, expected_outputs,
+    FamilyRecord, FamilySpec, Rejected, RunPort, SavedConstant, Selection,
+    emitted_region, expected_outputs, prepare_families, prepared_text,
 )
 
 
@@ -39,6 +43,21 @@ class CheckRunFamiliesTest(unittest.TestCase):
                                        self.unused_reference)
         with self.assertRaisesRegex(Rejected, 'wrong output pins'):
             expected_outputs(self.selection, [0], self.families)
+
+    def test_saved_constants_use_fields_and_original_record_identity(self):
+        config = SavedConstant(8, 1, -129)
+        self.families[0] = replace(self.families[0],
+                                   prepare=lambda archive, path, rows: {rows[0].index: config})
+        archive = SimpleNamespace(exe_sha256='exe', board='fixture', session_id='s',
+                                  pid=1, request_index=2, source_sha256='source')
+        records = prepare_families(archive, Path(), (self.empty,), self.families)
+        self.assertEqual(records[0].saved_constant, config)
+        self.assertIn('\nsaved_constants 1\n10 0 8 1 -129\n',
+                      prepared_text(archive, Selection(records, {}, {})))
+        self.families[0] = replace(self.families[0],
+                                   prepare=lambda archive, path, rows: {11: config})
+        with self.assertRaisesRegex(Rejected, 'outside its family selection'):
+            prepare_families(archive, Path(), (self.empty,), self.families)
 
     def test_native_results_allow_zero_output_records_but_reject_pin_substitution(self):
         output = 'RESULT 11 1 17\nRESULT 11 4 42\nRESULT 12 0 45\nlet runv45 = U8 (32)\n'

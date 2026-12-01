@@ -29,6 +29,16 @@ void emit_fixture(std::istream& input) {
         record->second->static_indexer = fields;
         bindings.saved_static_indexers.push_back(saved);
     }
+    bindings.saved_constants.resize(count(input, "saved_constants", 4096));
+    for (auto& saved : bindings.saved_constants) {
+        ConstantFields fields{};
+        read(input, saved.record_index, saved.permanent_id, fields.word_size, fields.config_length,
+             saved.setting);
+        const auto record = records.find(saved.record_index);
+        require(record != records.end() && !record->second->constant,
+                "invalid saved constant binding record");
+        record->second->constant = fields;
+    }
     bindings.external_input_nets.resize(count(input, "external_input_nets", 16384));
     for (auto& net : bindings.external_input_nets) read(input, net);
     bindings.output_boundaries.resize(count(input, "output_boundaries", 16384));

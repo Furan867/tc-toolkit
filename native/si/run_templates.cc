@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <set>
 #include <string_view>
@@ -20,13 +21,13 @@ enum class Kind : std::uint32_t {
     maker_bit_8 = 16, splitter_bit_8 = 17, not_word = 18, or_word = 19, and_word = 20, xor_word = 23,
     switch_word = 25, equal_word = 26, less_unsigned_word = 27, less_signed_word = 28,
     neg_word = 29, div_word = 32, lsl_word = 33, lsr_word = 34, asr_word = 37,
-    register_word = 39, mux = 42, constant = 46, splitter_word_2 = 47, load_port = 54, delay_line_word = 55,
+    register_word = 39, mux = 42, constant = 46, splitter_word_2 = 47, load_port = 54, delay_line_word = 55, store_port = 56,
     level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, custom = 78,
     cc_input_buffer = 80, probe_wire_bit = 84, static_value = 90,
     maker_word_4 = 97, maker_word_8 = 98, splitter_word_4 = 99,
     static_indexer = 101, mod_word = 108, splitter_bit_2 = 109, splitter_bit_4 = 110,
     maker_bit_2 = 111, concatenator_2 = 114, concatenator_4 = 115, concatenator_8 = 116,
-    static_indexer_config = 117,
+    static_indexer_config = 117, ram = 118,
 };
 
 enum class PureOp {
@@ -221,6 +222,13 @@ public:
             // Shape-only pins do not read or publish a run-time value.
             if ((!output && (port.pin == 1 || port.pin == 2) && port_kind == Kind::static_indexer_config) ||
                 (output && port.pin == 1 && port_kind == Kind::static_value)) continue;
+
+            if ((port_kind == Kind::load_port && ram_caches_.contains(port.record_index)) ||
+                port_kind == Kind::store_port) {
+                if (ram_metadata_port(port, port_kind)) continue;
+                if (!output && port.net == unconnected_net && port.bits == 0 &&
+                    port.pin <= (port_kind == Kind::load_port ? 1u : 2u)) continue;
+            }
             if (port_kind == Kind::cc_input_buffer && (port.net <= unconnected_net || port.bits == 0)) {
                 require(!output && port.pin == 0 && port.net == unconnected_net && port.bits == 0,
                         "invalid input buffer disconnected port at record " + std::to_string(port.record_index));
@@ -253,6 +261,10 @@ public:
                             "missing parent bus tail binding for net " + std::to_string(alias.net));
                 }
             }
+        }
+        for (const auto& [net, ram] : ram_links_) {
+            require(!nets_.contains(net) && !(ram_store_outputs_.contains(net) && ram_load_links_.contains(net)),
+                    "RAM metadata link overlaps an emitted port or store output");
         }
         for (const auto id : bindings_.static_indexer_external_nets) {
             const auto found = nets_.find(id);
@@ -301,11 +313,13 @@ public:
                         "unknown output boundary readers");
             }
             if (net.shared_bus) continue;
+            require(std::ranges::none_of(net.drivers, [&](auto driver) { return ram_caches_.contains(driver); }),
+                    "unbound RAM load bus");
             require(!net.drivers.empty() && (!net.readers.empty() || external_output),
                     "net missing driver or reader");
             if (net.drivers.size() > 1) {
-                require(net.bits == 1 && std::ranges::all_of(net.drivers, [&](auto record) {
-                    return kind(record) == Kind::switch_bit;
+                require(net.bits == 1 && std::ranges::all_of(net.drivers, [&](auto driver) {
+                    return kind(driver) == Kind::switch_bit;
                 }), "unverified shared net drivers");
             }
         }
@@ -347,6 +361,40 @@ private:
 
     Kind kind(std::uint32_t index) const { return static_cast<Kind>(record(index).kind); }
 
+    const ComponentRecord& ram_region(std::uint32_t index) const {
+        const auto& fields = record(index).ram_port;
+        require(fields && fields->region_record <= std::numeric_limits<std::uint32_t>::max(),
+                "missing RAM port record fields");
+        const auto& region = record(static_cast<std::uint32_t>(fields->region_record));
+        require(kind(region.index) == Kind::ram && region.ram_region && region.permanent_id > 0 &&
+                fields->region_bytes == region.ram_region->bytes, "RAM link disagrees with RAM record");
+        return region;
+    }
+
+    bool ram_metadata_port(const Port& port, Kind kind) {
+        const bool output = port.direction == PortDirection::output;
+        const bool optional_zero = !output && port.pin == (kind == Kind::load_port ? 2 : 3);
+        if (optional_zero) {
+            require(port.net == unconnected_net && port.bits == 0, "unverified RAM option pin");
+            return true;
+        }
+        const bool load_link = kind == Kind::load_port && output && port.pin == 1;
+        const bool store_link = kind == Kind::store_port && !output && port.pin == 4;
+        const bool store_link_output = kind == Kind::store_port && output && port.pin == 0;
+        if (!load_link && !store_link && !store_link_output) return false;
+        if (store_link && port.net == unconnected_net && port.bits == 0) return true;
+        require(port.net > unconnected_net && port.bits == 8, "unverified RAM metadata port");
+        const RamId ram{ram_region(port.record_index).permanent_id};
+        const auto [link, inserted] = ram_links_.emplace(port.net, ram);
+        require(inserted || link->second == ram, "RAM metadata link crosses RAM regions");
+        if (store_link_output) {
+            require(ram_store_outputs_.insert(port.net).second, "reused store metadata output");
+        } else {
+            ram_load_links_.insert(port.net);
+        }
+        return true;
+    }
+
     static bool is_switch(Kind kind) {
         return kind == Kind::switch_bit || kind == Kind::switch_word;
     }
@@ -355,6 +403,18 @@ private:
         std::map<StateSlotId, Width> unbound_slots;
         for (const auto& slot : graph_.request.state_slots) {
             require(unbound_slots.emplace(slot.id, slot.width).second, "duplicate state slot id");
+        }
+        for (const auto& [index, component] : records_) {
+            if (kind(index) != Kind::load_port || !component.ram_port) continue;
+            (void)ram_region(index);
+            const auto& fields = *component.ram_port;
+            require((fields.value_bits == 32 && fields.cache_bytes == 4) ||
+                    (fields.value_bits == 64 && fields.cache_bytes == 8), "unverified RAM load cache layout");
+            const auto width = static_cast<Width>(fields.value_bits);
+            const auto slot = std::ranges::find(graph_.request.state_slots, fields.cache_offset, &StateSlot::byte_offset);
+            require(slot != graph_.request.state_slots.end() && slot->width == width &&
+                    unbound_slots.erase(slot->id) == 1, "missing or reused RAM load cache slot");
+            ram_caches_.emplace(index, slot->id);
         }
         for (const auto& pair : bindings_.state_pairs) {
             const auto early_id = record(pair.early_record).permanent_id;
@@ -379,12 +439,18 @@ private:
         for (const auto& drive : bindings_.projected_guarded_drives) {
             const auto& component = record(drive.record_index);
             require(kind(drive.record_index) == Kind::load_port &&
-                    component.permanent_id == drive.permanent_id,
+                    component.permanent_id == drive.permanent_id && !component.ram_port,
                     "projected guarded drive record identity mismatch");
             const auto cache = unbound_slots.extract(drive.cache);
             require(cache && cache.mapped() == Width::u32, "invalid projected guarded drive cache slot");
             require(projected_drives_.emplace(drive.record_index, &drive).second,
                     "duplicate projected guarded drive binding");
+        }
+        for (const auto& [index, component] : records_) {
+            if (kind(index) == Kind::load_port) {
+                require(ram_caches_.contains(index) || projected_drives_.contains(index),
+                        "missing RAM port record fields or projected binding");
+            }
         }
         require(unbound_slots.empty(), "unbound state slots");
     }
@@ -403,9 +469,23 @@ private:
             require(contributors == local_drivers && !contributors.empty() &&
                     std::ranges::adjacent_find(contributors) == contributors.end(),
                     "shared bus contributor set mismatch for net " + std::to_string(bus.net));
+            const bool real_ram = std::ranges::any_of(contributors, [&](auto driver) {
+                return ram_caches_.contains(driver);
+            });
             require(std::ranges::all_of(contributors, [&](auto driver) {
-                        return is_switch(kind(driver)) || projected_drives_.contains(driver);
+                        if (!real_ram) return is_switch(kind(driver)) || projected_drives_.contains(driver);
+                        if (ram_caches_.contains(driver)) return record(driver).ram_port->value_bits == net.bits;
+                        return net.bits == 32 && kind(driver) == Kind::switch_word;
                     }), "unsupported shared bus contributor shape for net " + std::to_string(bus.net));
+            if (real_ram) {
+                require(bus.tail_record == bus.contributors.back() && bus.tail_pin == 0 &&
+                        bus.early_value_readers.empty(), "unverified RAM bus settlement");
+                if (net.readers.empty()) {
+                    const auto boundary = output_boundaries_.find({bus.tail_record, bus.tail_pin});
+                    require(boundary != output_boundaries_.end() && boundary->second.complete,
+                            "RAM bus lacks a local reader or complete output boundary");
+                }
+            }
             const auto& tail_outputs = pins_.at(record(bus.tail_record).index).out;
             require(tail_outputs.contains(bus.tail_pin) && tail_outputs.at(bus.tail_pin)->net == bus.net &&
                     tail_outputs.at(bus.tail_pin)->bits == net.bits,
@@ -639,6 +719,46 @@ private:
         publish(0, result);
     }
 
+    ValueId read_ram_pin(std::uint32_t pin, Width width) {
+        const auto& port = input_port(pin);
+        if (port.net == unconnected_net && port.bits == 0) return define(width, Constant{0});
+        require(port.net > unconnected_net, "invalid RAM data input net");
+        return read_pin(pin, width);
+    }
+
+    ValueId ram_offset(RamId ram) {
+        const auto bits = input_port(1).bits;
+        require(bits == 0 || bits == 8 || bits == 32, "unverified RAM address pin width");
+        auto address = read_ram_pin(1, bits == 8 ? Width::u8 : Width::u32);
+        if (bits == 8) address = define(Width::u32, Convert{address});
+        return define(Width::u32, RamOffset{ram, address});
+    }
+
+    void emit_ram_load() {
+        arity(3, 2);
+        const auto index = action_.record_index;
+        const RamId ram{ram_region(index).permanent_id};
+        const auto width = static_cast<Width>(record(index).ram_port->value_bits);
+        const auto offset = ram_offset(ram);
+        effect(RamOffsetReplay{offset});
+        const auto value = define(width, RamLoad{{ram, ram_versions_[ram]}, offset});
+        const auto enable = read_ram_pin(0, Width::u1);
+        contribute_guarded_drive(0, enable, value);
+        effect(CacheWrite{{ram_caches_.at(index), {1}}, value});
+        finish_guarded_drive(0);
+    }
+
+    void emit_ram_store() {
+        arity(5, 1);
+        const auto index = action_.record_index;
+        const RamId ram{ram_region(index).permanent_id};
+        require(record(index).ram_port->value_bits == 32, "unverified RAM store width");
+        const auto enable = read_ram_pin(0, Width::u1);
+        const auto offset = ram_offset(ram);
+        const auto data = read_ram_pin(2, Width::u32);
+        effect(RamCommit{{ram, ++ram_versions_[ram]}, offset, data}, enable);
+    }
+
     void emit_switch(Kind kind) {
         arity(2, 1);
         const auto width = static_cast<Width>(nets_.at(output_net(0)).bits);
@@ -843,7 +963,15 @@ private:
             emit_switch(kind(record));
             return;
         case Kind::load_port:
-            emit_projected_guarded_drive();
+            if (projected_drives_.contains(record)) emit_projected_guarded_drive();
+            else emit_ram_load();
+            return;
+        case Kind::store_port:
+            emit_ram_store();
+            return;
+        case Kind::ram:
+            arity(0, 0);
+            require(this->record(record).ram_region.has_value(), "unbound RAM region");
             return;
         case Kind::probe_wire_bit: {
             arity(1, 0);
@@ -930,6 +1058,12 @@ private:
 
     const RunTemplateBindings& bindings_;
     std::map<std::uint32_t, BoundStatePair> state_pairs_;
+
+    std::map<std::uint32_t, StateSlotId> ram_caches_;
+    std::map<RamId, std::uint32_t> ram_versions_;
+    std::map<std::uint32_t, RamId> ram_links_;
+    std::set<std::uint32_t> ram_store_outputs_;
+    std::set<std::uint32_t> ram_load_links_;
     std::map<std::uint32_t, LevelInputBinding> level_inputs_;
     std::map<std::uint32_t, std::int64_t> saved_static_indexers_;
     std::map<std::uint32_t, const ParentActionBinding*> parents_;

@@ -67,7 +67,7 @@ Fixture load_fixture(const fs::path& dir, fs::path archive, bool counter) {
         prepared = std::move(data.request);
         bindings = std::move(data.bindings);
     } else {
-        prepared = read_prepared_request(packet);
+        prepared = read_prepared_request(packet, 1024);
         bindings.request = prepared.identity;
         finish(packet);
     }

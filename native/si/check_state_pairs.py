@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 from check_run_families import (
-    BASE, CLI_SHA256, FLAGS, LLVM_SHA256, PAGE_SIZE, compile_fixture, fixture_page,
+    BASE, CLI_SHA256, FLAGS, LEGACY_FAMILIES, LLVM_SHA256, PAGE_SIZE, compile_fixture, fixture_page, fixture_tick,
     invoke, observed_order, ports_by, reference_body, require,
 )
 from services.si_archive import RunPort, component, export_run_archive, sha
@@ -46,9 +46,9 @@ class Pair:
 
 
 def verified_selection(archive, resolver):
-    order = observed_order(archive)
+    order = observed_order(archive, LEGACY_FAMILIES)
     refresh_archive = replace(archive, run_span=archive.refresh_span)
-    refresh_order = observed_order(refresh_archive)
+    refresh_order = observed_order(refresh_archive, LEGACY_FAMILIES)
     run = reference_body(archive, order)
     refresh = reference_body(refresh_archive, refresh_order)
     by_record = ports_by(archive, 'record_index')
@@ -241,7 +241,7 @@ def exercise(tick, name, pairs, external, *, observe_halt):
     refreshes = 0
     stops = 0
     holds = 0
-    with fixture_page() as address:
+    with fixture_page(PAGE_SIZE) as address:
         for enable_pattern in ((0, 1, 0, 1), (1, 0, 1, 0), (0, 0, 0, 0), (1, 1, 1, 1)):
             for stop_at in ((None, 1, 4) if observe_halt else (None,)):
                 page = bytearray([0xa5] * PAGE_SIZE)
@@ -319,7 +319,7 @@ def check_rejections(driver, work, text):
              ('reader-before-publish', text.replace('216 early\n691 late\n217 early',
                                                     '217 early\n216 early\n691 late'),
               'net read before final driver'),
-             ('unknown-readers', text.replace('50 0 1 1', '50 0 0 1'), 'net missing driver or reader')]
+             ('unknown-readers', text.replace('50 0 1 1', '50 0 0 1'), 'unknown output boundary readers')]
     for name, mutated, diagnostic in cases:
         require(mutated != text, f'negative packet did not apply: {name}')
         result = invoke(driver, work / f'{name}.prepared', mutated)
@@ -374,7 +374,7 @@ def execute(args):
         ):
             name = f'{mode}-{lane}'
             source = program(pairs, external, body, outputs, bit, refresh, prefix, profile)
-            tick = compile_fixture(work, cli, name, source)
+            tick = fixture_tick(compile_fixture(work, cli, name, source))
             exercise(tick, name, pairs, external, observe_halt=profile)
             measure_cost(work, name)
 

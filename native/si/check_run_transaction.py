@@ -12,7 +12,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from check_counter_run_bridge import archive_input, prepare, require
 from check_counter_archive import CounterArchive
-from check_run_families import observed_order
+from check_run_families import LEGACY_FAMILIES, observed_order
 from recompile_corpus import compile_one
 from services import si_archive
 from tools.check_si_emission_order import observe_mode
@@ -32,7 +32,7 @@ def compile_reference(source: Path, blob: Path, dll: Path) -> None:
 
 
 def rv32_packet(archive: si_archive.RunArchive) -> str:
-    actions = observed_order(archive)
+    actions = observed_order(archive, LEGACY_FAMILIES)
     refresh = observe_mode(archive.source, archive.refresh_span, archive.records)
     require(tuple(action.index for action in actions) == refresh['indices'],
             'RV32IM run and refresh observations disagree')

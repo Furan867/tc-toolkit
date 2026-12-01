@@ -38,7 +38,7 @@ inline void finish(std::istream& in) {
 }
 
 inline PreparedRequest read_prepared_request(std::istream& in, std::uint32_t record_limit = 256,
-                                             std::uint32_t port_limit = 2048) {
+                                             std::uint32_t port_limit = 2048, std::uint32_t slot_limit = 2) {
     expect(in, "prepared_run");
     std::string version;
     read(in, version);
@@ -58,7 +58,7 @@ inline PreparedRequest read_prepared_request(std::istream& in, std::uint32_t rec
         require(direction == "in" || direction == "out", "unsupported port direction");
         port.direction = direction == "in" ? PortDirection::input : PortDirection::output;
     }
-    request.state_slots.resize(count(in, "slots", version == "1" ? 2u : 256u));
+    request.state_slots.resize(count(in, "slots", version == "1" ? slot_limit : 256u));
     for (auto& slot : request.state_slots) {
         read(in, slot.id.index, slot.byte_offset);
         std::uint32_t bits = static_cast<std::uint32_t>(Width::u8);

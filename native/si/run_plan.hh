@@ -57,12 +57,27 @@ struct ConstantFields {
     std::uint64_t config_length;    // Record +0xa8.
 };
 
+struct RamRegionFields {
+    std::uint64_t bytes;
+    std::uint64_t forward;
+};
+
+struct RamPortFields {
+    std::uint64_t region_record;
+    std::uint64_t region_bytes;
+    std::uint64_t value_bits;
+    std::uint64_t cache_offset;
+    std::uint64_t cache_bytes;
+};
+
 struct ComponentRecord {
     std::uint32_t index;
     std::uint32_t kind;
     std::int64_t permanent_id;
     std::optional<StaticIndexerFields> static_indexer = std::nullopt;
     std::optional<ConstantFields> constant = std::nullopt;
+    std::optional<RamRegionFields> ram_region = std::nullopt;
+    std::optional<RamPortFields> ram_port = std::nullopt;
 };
 
 struct Port {
@@ -116,6 +131,10 @@ enum class DivModOp { quotient, remainder };
 struct UnsignedDivMod { DivModOp op; ValueId dividend; ValueId divisor; };
 struct UnsignedNegate { ValueId operand; };
 struct StateRead { SlotVersion source; };
+struct RamId { std::int64_t permanent_id; auto operator<=>(const RamId&) const = default; };
+struct RamVersion { RamId ram; std::uint32_t version; };
+struct RamOffset { RamId ram; ValueId address; };
+struct RamLoad { RamVersion source; ValueId offset; };
 struct Select {
     ValueId condition;
     ValueId when_true;
@@ -124,7 +143,7 @@ struct Select {
 };
 using ValueOp = std::variant<Constant, Input, ExternalInput, LevelInput, Convert, ExtractBits, ConstantShift,
                              BitNot, UnsignedCompare, SignedLess32, WordShift, Concatenate, Binary,
-                             UnsignedDivMod, UnsignedNegate, StateRead, Select>;
+                             UnsignedDivMod, UnsignedNegate, StateRead, RamOffset, RamLoad, Select>;
 
 struct BoundaryReaders {
     bool complete = false;
@@ -147,9 +166,12 @@ struct CacheWrite { SlotVersion result; ValueId value; };
 struct StateWrite { SlotVersion result; ValueId value; };
 struct Output { std::uint32_t index; ValueId value; };
 struct ReplayWrite { std::uint32_t index; ValueId value; };
+struct RamOffsetReplay { ValueId offset; };
+struct RamCommit { RamVersion result; ValueId offset; ValueId value; };
 struct LevelOutput { ValueId value; ValueId high_z; };
 struct Halt {};
-using EffectOp = std::variant<CacheWrite, StateWrite, Output, ReplayWrite, LevelOutput, Halt>;
+using EffectOp = std::variant<CacheWrite, StateWrite, Output, ReplayWrite, RamOffsetReplay, RamCommit,
+                              LevelOutput, Halt>;
 
 struct Effect {
     EffectId id;

@@ -93,9 +93,24 @@ bash native/si/check_slice117.sh simplexc/build/simplexc_cli.exe tmp/shared-run/
 
 `26/27/28/33/34/37` 覆盖本板批次中的 9 条比较与移位。合并后连同 8 条位运算共 170 个结果和整页状态相符，#400 的真值用例保留 #399 的输出依赖，错符号与全宽 ASR 产生 4 和 2 项差异。[复跑](../../tmp/shared-run/lead-family-review/word.log)
 
+## RV32IM 常量族
+
+RV32IM request 2 的 `off`、`on`、`constant`、`static_value` 分别有 4、10、40、13 条。前两种发布 U1。`constant` 取同请求 `+0xe0` 的位宽和存档 `settings[0]`，发布该 64 位设置的低 `width` 位。`static_value` 以父实例 `custom_explicit_word_sizes` 中的子件永久 ID 定位设置，发布 `out0` 的 U64。归档中 `out1` 只接 `117.in1` 或 `117.in2`，其位宽等于覆盖值。#248 对应根板父实例的覆盖值 2，#684 对应 `imm_splice` 中 `bit_rep` 实例的覆盖值 27。
+
+本构建的发射跳转 `0x14023efda` 为 `constant` 生成与记录宽度相同的掩码，并从配置序列的第 0 项取值。`0x14023247a` 的 `static_value` 路径读取配置序列末项，随后以 U64 发布 pin 0。归档两种数值模板的 `+0xa8` 都是 1。复核记录、存档绑定、原版正文和整页 O2 对照时运行共用族判据。
+
+```sh
+tc_main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+PYTHONPATH="$tc_main/tmp/pydeps" python -B -X utf8 native/si/check_run_families.py \
+    --run "$tc_main/tmp/si-feedback/rv32im-v6-02" \
+    --cli "$tc_main/simplexc/build/simplexc_cli.exe" \
+    --registry check_constant_families --selection 1,2,46,90 --expected-count 67 \
+    --require-complete --work tmp/shared-run/constant-families
+```
+
 ## 未覆盖
 
-跳表清单中尚未覆盖的 kind 范围为 `5–6`，`11`，`13–15`，`21–22`，`24–25`，`30–31`，`35–36`，`38–41`，`43–54`，`56–59`，`62–68`，`70–100`，`102–104`。[dispatch.tsv](../../docs/notes/2026-12-01-si-generation/dispatch.tsv)
+跳表清单中尚未覆盖的 kind 范围为 `5–6`，`11`，`13–15`，`21–22`，`24–25`，`30–31`，`35–36`，`38–41`，`43–45`，`47–54`，`56–59`，`62–68`，`70–89`，`91–100`，`102–104`。[dispatch.tsv](../../docs/notes/2026-12-01-si-generation/dispatch.tsv)
 
 现有跳表与两份归档共见到 114 个 kind，其中 32 个有至少一种已验形态。单看 RV32IM request 2 有 61 个 kind、692 条记录。覆盖盘点在 `71db376` 上找到 139 条符合已验局部形态的记录，其中 112 条通过盘点的局部筛查。父件输出别名涉及 33 个网，与模板分类有重叠。[记录级盘点](../../tmp/shared-run/rv32-batch-ppuyPh/coverage/result.md)
 

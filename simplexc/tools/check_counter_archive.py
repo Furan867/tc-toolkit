@@ -15,6 +15,7 @@ import os
 import struct
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from check_tick_plan import CLI, HOST_DIR, OBJS, ROOT, STDLIB, run
@@ -28,7 +29,7 @@ SOURCE_SHA = '8a2a31b9c6f207b3303df05fdf169240b48db3bf2f599fd12738d67b785062ea'
 LAST_TICK = 382
 NEW_STATE = 382
 OLD_CACHE = 383
-TRACE_ROW = struct.Struct('<H6B')
+TRACE_ROW = struct.Struct('<H6B2Q')
 TRACE_NAME = 'output_history_pins'
 CALLBACK = b'    def check_output(cycle: Int, input: Input, output: Output) TestResult {'
 RUN_ACTIONS = (
@@ -56,7 +57,19 @@ def read_json(path: Path, limit: int) -> dict:
         raise ValueError(f'{path}：{exc}') from exc
 
 
-def archive_input(archive: Path) -> tuple[bytes, int, int]:
+@dataclass
+class CounterArchive:
+    source: bytes
+    start: int
+    stop: int
+    capture: dict
+    snapshot_sha: str
+    records: list[dict]
+    ports: list[dict]
+    actions: list[tuple[int, bool, list[str]]]
+
+
+def archive_input(archive: Path) -> CounterArchive:
     capture = read_json(archive / 'collect.json', si_archive.LOG_LIMIT)
     _, windows, payloads = si_archive.validate_stream(archive, capture)
     events = windows[REQUEST]
@@ -71,6 +84,7 @@ def archive_input(archive: Path) -> tuple[bytes, int, int]:
     ports = si_archive.require_ports(archive, index)
     require(ports['partial'] == 0, 'Counter 端口正文不全')
     snapshot = circuit_graph._snapshot(archive, index)
+    require(snapshot['blob'] == body['generate_enter'], 'M2 快照与核验的事件载荷不符')
     records = circuit_graph._records(snapshot)
     count = len(records)
     pre = body['preorder_return']
@@ -80,9 +94,14 @@ def archive_input(archive: Path) -> tuple[bytes, int, int]:
             and len(pre) == 216 + count * si_archive.STRIDE,
             'preorder 下标序列头或元件表不符')
     blocks = circuit_graph._port_blocks(snapshot)
-    nets, _ = circuit_graph._nets_and_edges([p for block in blocks.values() for p in block])
+    port_items = [port for block in blocks.values() for port in block]
+    nets, _ = circuit_graph._nets_and_edges(port_items)
     generate = snapshot['blob']
     generate_table, generate_end = si_archive.records_from(generate, 96, count, 'generate')
+    preorder_table, _ = si_archive.records_from(pre, 216, count, 'preorder')
+    require(list(map(si_archive.component, preorder_table))
+            == list(map(si_archive.component, generate_table)),
+            'preorder 元件 kind 或永久 ID 与 generate_enter 不符')
     known = {si_archive.component(record) for record in generate_table}
     spans = {}
     for role in ('refresh', 'run'):
@@ -101,30 +120,45 @@ def archive_input(archive: Path) -> tuple[bytes, int, int]:
         if net['id'] in (260, 374, 376, 378, 380):
             print('NET ' + json.dumps(net, sort_keys=True), flush=True)
     start, stop = spans['run']
-    print_run_order(source, start, stop, records, order_count)
-    return source, start, stop
+    actions = print_run_order(source, start, stop, records, order_count)
+    return CounterArchive(source, start, stop, capture, events['generate_enter'].sha,
+                          records, port_items, actions)
 
 
-def print_run_order(source: bytes, start: int, stop: int, records: list, order_count: int) -> None:
+def print_run_order(source: bytes, start: int, stop: int, records: list[dict],
+                    order_count: int) -> list[tuple[int, bool, list[str]]]:
     emitted = source[start:stop]
     lines = {}
     for name, statement in RUN_ACTIONS:
         require(emitted.count(statement) == 1, f'发射段语句无法唯一定位：{name}')
         lines[name] = source.count(b'\n', 0, start + emitted.index(statement)) + 1
     require(list(lines.values()) == sorted(set(lines.values())), '同请求发射语句次序不符')
-    comments = []
+    actions = []
     by_index = {str(record['index']): record for record in records}
+    kinds_by_code = {}
+    codes_by_kind = {}
     for line in emitted.decode('utf-8').splitlines():
         match = circuit_graph.COMPONENT.match(line)
         if match:
-            node, _, _, permanent_id = match.groups()
+            node, kind, _, permanent_id = match.groups()
             record = by_index.get(node)
             require(record is not None and record['permanent_id'] == permanent_id,
                     f'注释中的记录身份与现场表不符：{line}')
-            comments.append(record['index'])
+            code = record['kind']
+            require(kinds_by_code.setdefault(code, kind) == kind
+                    and codes_by_kind.setdefault(kind, code) == code,
+                    f'观察到的元件标签与记录 kind 不一致：{line}')
+            actions.append((record['index'], 'LATE' in line.split()[4:5], []))
+        elif line.strip():
+            require(bool(actions), '观察到元件动作之外的发射文本')
+            actions[-1][2].append(line.strip())
+    comments = [record for record, _, _ in actions]
+    require(len(comments) == order_count and sorted(comments) == sorted(map(int, by_index)),
+            '观察到的动作未覆盖全部记录或含重复')
     print('ORDER ' + json.dumps({'statement_lines': lines, 'annotated_blocks': comments,
                                   'preorder_order_count': order_count,
                                   'preorder_order_indices_saved': False}), flush=True)
+    return actions
 
 
 def with_tick_probe(source: bytes) -> bytes:
@@ -141,6 +175,8 @@ def with_tick_probe(source: bytes) -> bytes:
             store(trace_addr + 5, load(<U8>, #SIMULATION_STATE + {NEW_STATE}))
             store(trace_addr + 6, U8 input.set)
             store(trace_addr + 7, U8 input.value)
+            store(trace_addr + 8, U64 input_replay[0])
+            store(trace_addr + 16, U64 input_replay[1])
         }}'''
     newline = b'\r\n' if b'\r\n' in source else b'\n'
     return source.replace(CALLBACK, CALLBACK + probe.encode().replace(b'\n', newline))
@@ -251,9 +287,12 @@ def execute(program: Path, out: Path, trace: bool, compiler: str) -> None:
         if trace:
             raw = ctypes.string_at(trace_addr, trace_size)
             for values in TRACE_ROW.iter_unpack(raw):
-                marker, output, high_z, cache, new_state, set_bit, value = values
+                marker, output, high_z, cache, new_state, set_bit, value, replay_set, replay_value = (
+                    values
+                )
                 row = dict(tick=marker - 1, set=set_bit, value=value, output=output,
-                           high_z=high_z, cache=cache, state=new_state)
+                           high_z=high_z, cache=cache, state=new_state,
+                           replay_set=replay_set, replay_value=replay_value)
                 ticks.append(row)
                 print('TICK ' + json.dumps(row, sort_keys=True), flush=True)
     finally:
@@ -279,7 +318,8 @@ def check_ticks(result: dict) -> None:
         old = state
         set_bit = 1 if n == 127 else 0
         state = 3 if set_bit else (old + 1) % 256
-        expected = dict(tick=n, set=set_bit, output=old, high_z=0, cache=old, state=state)
+        expected = dict(tick=n, set=set_bit, output=old, high_z=0, cache=old, state=state,
+                        replay_set=set_bit, replay_value=row['value'])
         if set_bit or n == 0:
             expected['value'] = 3 if set_bit else 0
         require(all(row[k] == v for k, v in expected.items()),
@@ -302,7 +342,8 @@ def run_program(program: Path, work: Path, name: str, trace: bool, compiler: str
 
 
 def check_archive(archive: Path, work: Path, candidate: Path | None, compiler: str) -> None:
-    source, start, stop = archive_input(archive)
+    prepared = archive_input(archive)
+    source, start, stop = prepared.source, prepared.start, prepared.stop
     candidate_source = (si_archive.read_file(candidate, si_archive.FILE_LIMIT)
                         if candidate is not None else None)
     if candidate_source is not None:

@@ -2,7 +2,7 @@
 
 `run_plan.hh` 是发射与规划共用的 C++20 接口。适配器按请求拥有 `PreparedRequest`，将同请求的记录、端口、状态槽和动作交给模板。`observed_region` 表示动作顺序来自核定区域，`captured_index_array` 表示来自采集的索引数组。模板产出的 `SemanticGraph` 记录每次值定义和每项效果的来源动作，以及原序。`original_plan` 生成原序计划，调用方可提交另一个引用该图的 `ExecutionPlan`。两者都交给 `emit_run`，接口校验图和计划后返回整段 `.si`，拒绝时抛出 `RunPlanError`。
 
-首批支持 `U1`、`U8`、显式转换、纯位运算和模加、编号输入、选择、状态读取、缓存写、状态写和输出。外围提供 `#RUN_INPUT`、`#RUN_OUTPUT`、`#SIMULATION_STATE` 三个基址，以及相关字节位置的有效且互不重叠的绑定。输入输出编号是相应基址的字节偏移，状态槽偏移由 `StateSlot` 提供。保留代码可通过 `runv<ValueId.index>` 读取声明已知的外部消费值，外围须为该前缀留出命名空间。适配器负责核定请求身份、区域和外部读者证据。外部读者缺证时保留 `boundary.complete = false`。
+内核支持 `U1`、`U8`、显式转换、取位、定宽取反、无符号比较、八位打包、纯位运算、模加、输入、选择和状态读取。效果包括回放写、缓存写、状态写、输出和带守卫的 `Halt`。`Halt` 调用当前 `mode_run` 的 `halt()`，同拍后续步骤仍执行。关卡绑定使用 `level_input`、`input_replay` 和 `level_output`。内核自测外壳提供 `#RUN_INPUT`、`#RUN_OUTPUT`、`#SIMULATION_STATE` 三个基址，以及相关字节位置的有效且互不重叠的绑定。外壳输入输出编号是相应基址的字节偏移，状态槽偏移由 `StateSlot` 提供。保留代码可通过 `runv<ValueId.index>` 读取声明已知的外部消费值，外围须为该前缀留出命名空间。适配器负责核定请求身份、区域和外部读者证据。外部读者缺证时保留 `boundary.complete = false`。
 
 状态槽从版本 0 开始。缓存写与状态写均产生后继版本。受守卫的写产生统一的后续版本，未触发时内容仍是前一版本。效果守卫本身是读者，效果参数和守卫都需在该效果前定义。原序中的选择先读 U1 条件，再取对应臂的值。
 
@@ -35,3 +35,25 @@ bash native/si/check_run_plan.sh simplexc/build/simplexc_cli.exe tmp/shared-run/
 | `1, 3, 127` | `127, 3, 127` | 1 | 0 |
 
 负例直接走 `emit_run`，分别核对错请求、额外无条件或守卫读者、外部读者未知或存在、陈旧状态版本、写后移动旧态读取、错误或不可用的汇合来源，以及效果遗漏、重复和错序。漏写用例先用仍写入原值的有效图发射，再删除对应效果并要求拒绝。
+
+## Counter request 4 归档复跑
+
+`check_counter_run_bridge.py` 复用 Counter 检查器的请求核验与 M2 解析，验证源和拓扑快照摘要，导出 `prepared_run 1` 文本。原始索引数组未采到。适配器逐项核对发射快照里的记录身份，按 `observed_region` 导出 53 条动作，包括有空块证据的记录 0。版本化文本是核验器与离线 C++ 入口之间的传输格式，归档校验由 Python 入口负责。C++ 按记录 kind、M2 引脚、状态与关卡绑定构图，对网按实际动作位置推进驱动版本。共享网最后一个驱动之后，先发冲突检查及 `Halt`，再定义有效性。
+
+检查器将两个 `emit_run` 结果分别拼入同样的归档外围，逐字节核对外围和 `refresh`，各自与归档原版作 simplexc/O2 比较。每个候选都跑原样最终提交和带探针 383 拍，逐拍核对 Set、Value、两个回放槽、输出、有效位和两个状态字节。另验错请求计划、外部读者缺证、额外无条件读者、陈旧状态版本、M2 缺读者与错传输版本。只有网 374 的记录 19 八位打包进入 `Set=0` 臂。O2 路径核对用日志指向的 `candidate.bin`，探针版产物用于逐拍校验。
+
+```sh
+main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+work=tmp/shared-run/bridge
+mkdir -p "$work"
+TC_LLVM_DIR="$main/simplexc/.deps/llvm" cmake -S simplexc -B simplexc/build/cmake -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchain-mingw-w64devkit.cmake
+cmake --build simplexc/build/cmake --target simplexc_cli objs -j 8
+g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -O2 \
+    native/si/run_plan.cc native/si/counter_run_bridge.cc -o "$work/counter_run_bridge.exe"
+PYTHONPATH="$main/tmp/pydeps" PYTHONUTF8=1 python -B native/si/check_counter_run_bridge.py \
+    --archive "$main/tmp/si-feedback/counter-v6-02b/request" \
+    --bridge "$work/counter_run_bridge.exe" --work "$work/check"
+```
+
+关卡对照使用现有 Win64 离线宿主及检查器要求的原厂 DLL 只读副本。`--work` 必须是新目录。

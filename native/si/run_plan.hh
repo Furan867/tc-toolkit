@@ -1,6 +1,7 @@
 #ifndef TC_SI_RUN_PLAN_HH
 #define TC_SI_RUN_PLAN_HH
 
+#include <array>
 #include <compare>
 #include <cstdint>
 #include <optional>
@@ -41,7 +42,7 @@ struct Action {
 struct ComponentRecord {
     std::uint32_t index;
     std::uint32_t kind;
-    std::uint64_t permanent_id;
+    std::int64_t permanent_id;
 };
 
 struct Port {
@@ -74,12 +75,20 @@ struct SlotVersion {
 
 struct Constant { std::uint8_t value; };
 struct Input { std::uint32_t index; };
+enum class LevelInputField { set, value };
+struct LevelInput { LevelInputField field; };
 struct Convert { ValueId operand; };
+struct ExtractBit { ValueId operand; std::uint8_t bit; };
+struct BitNot { ValueId operand; };
+enum class UnsignedRelation { greater, greater_equal };
+struct UnsignedCompare { UnsignedRelation relation; ValueId lhs; ValueId rhs; };
+struct PackByte { std::array<ValueId, 8> bits; };
 enum class BitOp { add, bit_and, bit_or, bit_xor };
 struct Binary { BitOp op; ValueId lhs; ValueId rhs; };
 struct StateRead { SlotVersion source; };
 struct Select { ValueId condition; ValueId when_true; ValueId when_false; };
-using ValueOp = std::variant<Constant, Input, Convert, Binary, StateRead, Select>;
+using ValueOp = std::variant<Constant, Input, LevelInput, Convert, ExtractBit, BitNot,
+                             UnsignedCompare, PackByte, Binary, StateRead, Select>;
 
 struct BoundaryReaders {
     bool complete = false;
@@ -97,7 +106,10 @@ struct Definition {
 struct CacheWrite { SlotVersion result; ValueId value; };
 struct StateWrite { SlotVersion result; ValueId value; };
 struct Output { std::uint32_t index; ValueId value; };
-using EffectOp = std::variant<CacheWrite, StateWrite, Output>;
+struct ReplayWrite { std::uint32_t index; ValueId value; };
+struct LevelOutput { ValueId value; ValueId high_z; };
+struct Halt {};
+using EffectOp = std::variant<CacheWrite, StateWrite, Output, ReplayWrite, LevelOutput, Halt>;
 
 struct Effect {
     EffectId id;

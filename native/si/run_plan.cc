@@ -36,6 +36,24 @@ const char* si_binary(BitOp op) {
     throw RunPlanError("unsupported bit operation");
 }
 
+const char* si_relation(UnsignedRelation relation) {
+    switch (relation) {
+    case UnsignedRelation::greater: return ">";
+    case UnsignedRelation::greater_equal: return ">=";
+    }
+    throw RunPlanError("unsupported unsigned relation");
+}
+
+struct InputBinding { Width width; const char* field; };
+
+InputBinding level_input_binding(LevelInputField field) {
+    switch (field) {
+    case LevelInputField::set: return {Width::u1, "level_input.set"};
+    case LevelInputField::value: return {Width::u8, "level_input.value"};
+    }
+    throw RunPlanError("unsupported level input field");
+}
+
 bool valid_phase(Phase phase) {
     return phase == Phase::early || phase == Phase::late;
 }
@@ -128,7 +146,25 @@ struct CheckedGraph {
                             check(width != Width::u1 || constant.value <= 1, "U1 constant out of range");
                         },
                         [](const Input&) {},
+                        [&](const LevelInput& input) {
+                            check(width == level_input_binding(input.field).width, "level input width mismatch");
+                        },
                         [&](const Convert& convert) { read(convert.operand); },
+                        [&](const ExtractBit& extract) {
+                            check(width == Width::u1 && extract.bit < 8, "invalid bit extraction");
+                            read(extract.operand, Width::u8);
+                        },
+                        [&](const BitNot& invert) { read(invert.operand, width); },
+                        [&](const UnsignedCompare& compare) {
+                            check(width == Width::u1, "comparison result must be U1");
+                            (void)si_relation(compare.relation);
+                            read(compare.lhs);
+                            read(compare.rhs, values.at(compare.lhs)->width);
+                        },
+                        [&](const PackByte& pack) {
+                            check(width == Width::u8, "byte pack result must be U8");
+                            for (ValueId bit : pack.bits) read(bit, Width::u1);
+                        },
                         [&](const Binary& binary) {
                             (void)si_binary(binary.op);
                             read(binary.lhs, width);
@@ -165,7 +201,15 @@ struct CheckedGraph {
                     std::visit(Visit{
                         [&](const CacheWrite& cache) { write(cache.result, cache.value); },
                         [&](const StateWrite& state) { write(state.result, state.value); },
-                        [&](const Output& output) { read(output.value); }
+                        [&](const Output& output) { read(output.value); },
+                        [&](const ReplayWrite& replay) { read(replay.value); },
+                        [&](const LevelOutput& output) {
+                            read(output.value, Width::u8);
+                            read(output.high_z, Width::u1);
+                        },
+                        [&](const Halt&) {
+                            check(effect->second->guard.has_value(), "halt requires a diagnostic guard");
+                        }
                     }, effect->second->op);
                 }
             }, step);
@@ -177,7 +221,7 @@ struct CheckedGraph {
 
 bool is_movable(const ValueOp& op) {
     return std::holds_alternative<Constant>(op) || std::holds_alternative<Convert>(op) ||
-           std::holds_alternative<Binary>(op);
+           std::holds_alternative<Binary>(op) || std::holds_alternative<PackByte>(op);
 }
 
 struct PlanBlocks {
@@ -305,7 +349,23 @@ private:
         return std::visit(Visit{
             [&](const Constant& op) { return typed(def.width, std::to_string(op.value)); },
             [&](const Input& op) { return load(def.width, address("#RUN_INPUT", op.index)); },
+            [&](const LevelInput& op) { return typed(def.width, level_input_binding(op.field).field); },
             [&](const Convert& op) { return typed(def.width, local(op.operand)); },
+            [&](const ExtractBit& op) {
+                return typed(def.width, "(" + local(op.operand) + " >> " + std::to_string(op.bit) + ") & 1");
+            },
+            [&](const BitNot& op) { return typed(def.width, "~" + local(op.operand)); },
+            [&](const UnsignedCompare& op) {
+                return typed(def.width, local(op.lhs) + ' ' + si_relation(op.relation) + ' ' + local(op.rhs));
+            },
+            [&](const PackByte& op) {
+                std::string terms;
+                for (std::size_t i = 0; i < op.bits.size(); ++i) {
+                    if (i != 0) terms += " | ";
+                    terms += '(' + typed(Width::u8, local(op.bits[i])) + " << " + std::to_string(i) + ')';
+                }
+                return typed(def.width, terms);
+            },
             [&](const Binary& op) {
                 return typed(def.width, local(op.lhs) + ' ' + si_binary(op.op) + ' ' + local(op.rhs));
             },
@@ -325,20 +385,29 @@ private:
                 },
                 [&](EffectId id) {
                     const Effect& effect = *graph_.effects.at(id);
+                    std::string effect_indent = indent;
+                    if (effect.guard) {
+                        out_ << indent << "if " << truth(*effect.guard) << " {\n";
+                        effect_indent += "    ";
+                    }
                     const auto store = [&](const std::string& addr, ValueId value) {
-                        std::string store_indent = indent;
-                        if (effect.guard) {
-                            out_ << indent << "if " << truth(*effect.guard) << " {\n";
-                            store_indent += "    ";
-                        }
-                        out_ << store_indent << "store(" << addr << ", " << local(value) << ")\n";
-                        if (effect.guard) out_ << indent << "}\n";
+                        out_ << effect_indent << "store(" << addr << ", " << local(value) << ")\n";
                     };
                     std::visit(Visit{
                         [&](const CacheWrite& op) { store(state_address(op.result.slot), op.value); },
                         [&](const StateWrite& op) { store(state_address(op.result.slot), op.value); },
-                        [&](const Output& op) { store(address("#RUN_OUTPUT", op.index), op.value); }
+                        [&](const Output& op) { store(address("#RUN_OUTPUT", op.index), op.value); },
+                        [&](const ReplayWrite& op) {
+                            out_ << effect_indent << "input_replay[" << op.index << "] = U64 "
+                                 << local(op.value) << '\n';
+                        },
+                        [&](const LevelOutput& op) {
+                            out_ << effect_indent << "level_output.output = " << local(op.value) << '\n';
+                            out_ << effect_indent << "level_output.output_is_z = " << truth(op.high_z) << '\n';
+                        },
+                        [&](const Halt&) { out_ << effect_indent << "halt()\n"; }
                     }, effect.op);
+                    if (effect.guard) out_ << indent << "}\n";
                 }
             }, step);
         }

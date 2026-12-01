@@ -153,3 +153,19 @@ python -X utf8 -B native/si/check_guarded_drives.py \
 ```
 
 两份归档的动作顺序标记为 `observed_region`，因为只保存了原生下标数组的长度。候选使用同请求端口描述、记录及类型化绑定。原版 run 正文进入独立对照。夹具提供投影外的上游值，以及 2154 两个 RAM 端口已求得的 U32 数据。`check_run_bus.sh` 用两次冲突验证 `halt` 结束后续拍，该拍仍完成输出和提交。[覆盖清单](run_templates_coverage.md#归档开关与合流)
+
+## RV32IM request 2 RAM 离线复跑
+
+先跑 2154 的五路驱动和真实 store #5，再跑归档中全部 RAM、load 和 store。候选正文来自原始请求记录、端口和观察到的动作顺序。参考正文取自独立的归档 SI，两臂都执行保留的 refresh 以读取候选或原版写入的缓存。每组用固定 simplexc/O2，逐拍核对地址截断、缓存、RAM 数据和边界写、run 总线与冲突、refresh 回放及整页字节。[覆盖表](run_templates_coverage.md)
+
+```sh
+tc_main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+for selection in core family; do
+    python -B -X utf8 native/si/check_ram_family.py \
+        --request "$tc_main/tmp/si-feedback/rv32im-v6-02/request" \
+        --cli "$tc_main/simplexc/build/simplexc_cli.exe" \
+        --selection "$selection" --work "tmp/shared-run/ram-family-review/$selection" || exit
+done
+```
+
+`--work` 使用新目录。两组各 16 拍，包括禁写、冲突拍继续提交、全禁用总线和非对齐边界。夹具额外映射倒序 store 的回绕地址以核对原始 `U32` 减法结果。缺绑请求、RAM ID、缓存、总线顺序和未证选项端口均拒绝。更改计划丢失回放或提交也会拒绝。

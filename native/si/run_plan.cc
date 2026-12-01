@@ -27,6 +27,7 @@ std::uint32_t storage_bytes(Width width) {
     case Width::u1:
     case Width::u8: return 1;
     case Width::u32: return 4;
+    case Width::u64: return 8;
     default: throw RunPlanError("unsupported run storage width");
     }
 }
@@ -107,6 +108,7 @@ struct CheckedGraph {
     std::map<ValueId, const Definition*> values;
     std::map<EffectId, const Effect*> effects;
     std::map<StateSlotId, const StateSlot*> slots;
+    std::map<RamId, RamRegionFields> ram_regions;
     std::map<ValueId, std::vector<Reader>> readers;
 
     explicit CheckedGraph(const SemanticGraph& graph) {
@@ -118,10 +120,29 @@ struct CheckedGraph {
               request.action_order_evidence == ActionOrderEvidence::captured_index_array,
               "unsupported action order evidence");
 
-        std::set<std::uint32_t> records;
+        std::map<std::uint32_t, const ComponentRecord*> records;
+        std::map<RamId, std::uint32_t> ram_versions;
         for (const auto& record : request.records) {
-            check(records.insert(record.index).second, "duplicate request record");
+            check(records.emplace(record.index, &record).second, "duplicate request record");
+            if (!record.ram_region) continue;
+            const auto region = *record.ram_region;
+            check(record.permanent_id > 0 && region.bytes >= 8 && region.bytes <= (1ull << 32) &&
+                  (region.bytes & (region.bytes - 1)) == 0 && region.forward <= 1,
+                  "invalid RAM region fields");
+            const RamId ram{record.permanent_id};
+            check(ram_regions.emplace(ram, region).second, "duplicate RAM ID");
+            ram_versions.emplace(ram, 0);
         }
+        const auto origin_ram = [&](const Action& origin, RamId ram) -> const RamPortFields& {
+            const auto& port = records.at(origin.record_index)->ram_port;
+            check(port.has_value() && port->region_record <= std::numeric_limits<std::uint32_t>::max(),
+                  "RAM action lacks region binding");
+            const auto region = records.find(static_cast<std::uint32_t>(port->region_record));
+            check(region != records.end() && region->second->ram_region &&
+                  region->second->permanent_id == ram.permanent_id &&
+                  port->region_bytes == region->second->ram_region->bytes, "RAM action region mismatch");
+            return *port;
+        };
         std::set<std::tuple<std::uint32_t, PortDirection, std::uint32_t>> pins;
         for (const auto& port : request.ports) {
             check(records.contains(port.record_index), "port references unknown record");
@@ -162,6 +183,8 @@ struct CheckedGraph {
         }
 
         CheckedIoRanges inputs, outputs;
+        std::map<Action, ValueId> pending_ram_replays;
+        std::map<Action, ValueId> pending_ram_caches;
         std::set<Step> seen;
         std::size_t last_action = 0;
         for (const Step& step : graph.original_order) {
@@ -171,6 +194,13 @@ struct CheckedGraph {
                 check(seen.contains(Step{id}), "graph operand is not defined before its read");
                 check(!expected || values.at(id)->width == *expected, "graph operand width mismatch");
                 readers[id].push_back({step, kind});
+            };
+            const auto read_ram_offset = [&](ValueId id, RamId ram, const Action& origin) {
+                read(id, Width::u32);
+                const auto& offset = *values.at(id);
+                const auto* op = std::get_if<RamOffset>(&offset.op);
+                check(op && op->ram == ram && offset.origin == origin,
+                      "RAM access offset does not belong to its action and region");
             };
             const auto enter = [&](const Action& origin) {
                 const auto it = actions.find(origin);
@@ -255,6 +285,23 @@ struct CheckedGraph {
                             check(versions.at(load.source.slot) == load.source.version,
                                   "state read version does not match the current slot version");
                         },
+                        [&](const RamOffset& offset) {
+                            (void)origin_ram(definition.origin, offset.ram);
+                            check(width == Width::u32, "RAM offset must be U32");
+                            read(offset.address, Width::u32);
+                        },
+                        [&](const RamLoad& load) {
+                            const auto& port = origin_ram(definition.origin, load.source.ram);
+                            check((width == Width::u32 || width == Width::u64) &&
+                                  port.value_bits == static_cast<std::uint32_t>(width), "RAM load width mismatch");
+                            check(ram_versions.at(load.source.ram) == load.source.version,
+                                  "RAM load version does not match current region version");
+                            read_ram_offset(load.offset, load.source.ram, definition.origin);
+                            const auto replay = pending_ram_replays.extract(definition.origin);
+                            check(replay && replay.mapped() == load.offset, "RAM load requires its offset replay first");
+                            check(pending_ram_caches.emplace(definition.origin, id).second,
+                                  "RAM action has an uncached prior read");
+                        },
                         [&](const Select& select) {
                             read(select.condition, Width::u1);
                             read(select.when_true, width, ReadKind::when_true);
@@ -277,7 +324,17 @@ struct CheckedGraph {
                         current->second = result.version;
                     };
                     std::visit(Visit{
-                        [&](const CacheWrite& cache) { write(cache.result, cache.value); },
+                        [&](const CacheWrite& cache) {
+                            const auto pending = pending_ram_caches.extract(effect->second->origin);
+                            if (pending) {
+                                const auto& fields = *records.at(effect->second->origin.record_index)->ram_port;
+                                const auto slot = slots.find(cache.result.slot);
+                                check(!effect->second->guard && cache.value == pending.mapped() &&
+                                      slot != slots.end() && slot->second->byte_offset == fields.cache_offset,
+                                      "RAM load requires an unconditional write to its replay cache");
+                            }
+                            write(cache.result, cache.value);
+                        },
                         [&](const StateWrite& state) { write(state.result, state.value); },
                         [&](const Output& output) {
                             read(output.value);
@@ -286,6 +343,25 @@ struct CheckedGraph {
                         [&](const ReplayWrite& replay) {
                             read(replay.value);
                             (void)storage_bytes(values.at(replay.value)->width);
+                        },
+                        [&](const RamOffsetReplay& replay) {
+                            read(replay.offset, Width::u32);
+                            const auto& offset = *values.at(replay.offset);
+                            check(!effect->second->guard && offset.origin == effect->second->origin &&
+                                  std::holds_alternative<RamOffset>(offset.op) &&
+                                  pending_ram_replays.emplace(offset.origin, replay.offset).second,
+                                  "invalid RAM offset replay");
+                        },
+                        [&](const RamCommit& commit) {
+                            const auto& port = origin_ram(effect->second->origin, commit.result.ram);
+                            check(effect->second->guard.has_value() && port.value_bits == 32,
+                                  "RAM commit requires a guarded U32 store");
+                            read_ram_offset(commit.offset, commit.result.ram, effect->second->origin);
+                            read(commit.value, Width::u32);
+                            auto& current = ram_versions.at(commit.result.ram);
+                            check(current < std::numeric_limits<std::uint32_t>::max() &&
+                                  current + 1 == commit.result.version, "RAM commit must produce the next region version");
+                            current = commit.result.version;
                         },
                         [&](const LevelOutput& output) {
                             read(output.value, Width::u8);
@@ -299,6 +375,8 @@ struct CheckedGraph {
             }, step);
             seen.insert(step);
         }
+        check(pending_ram_replays.empty(), "RAM offset replay has no matching load");
+        check(pending_ram_caches.empty(), "RAM load has no replay cache write");
         check(seen.size() == values.size() + effects.size(), "graph does not order every definition and effect");
     }
 };
@@ -521,6 +599,18 @@ private:
         return address("#SIMULATION_STATE", graph_.slots.at(id)->byte_offset);
     }
 
+    std::string ram_base(RamId ram) const {
+        return "#DATA_" + std::to_string(ram.permanent_id);
+    }
+
+    std::string ram_load_address(const RamLoad& op, Width width) const {
+        const auto region = graph_.ram_regions.at(op.source.ram);
+        const auto base = ram_base(op.source.ram);
+        const auto offset = "Int (" + local(op.offset) + ')';
+        if (region.forward) return base + " + " + offset;
+        return base + " + " + std::to_string(region.bytes - storage_bytes(width)) + " - " + offset;
+    }
+
     std::string expression(const Definition& def) const {
         return std::visit(Visit{
             [&](const Constant& op) { return typed(def.width, std::to_string(op.value)); },
@@ -570,6 +660,11 @@ private:
             },
             [&](const UnsignedNegate& op) { return typed(def.width, "- " + local(op.operand)); },
             [&](const StateRead& op) { return load(def.width, state_address(op.source.slot)); },
+            [&](const RamOffset& op) {
+                return typed(def.width, local(op.address) + " & " +
+                             std::to_string(graph_.ram_regions.at(op.ram).bytes - 1));
+            },
+            [&](const RamLoad& op) { return load(def.width, ram_load_address(op, def.width)); },
             [&](const Select& op) { return select_expression(def.width, op); }
         }, def.op);
     }
@@ -597,6 +692,21 @@ private:
                         [&](const ReplayWrite& op) {
                             out_ << effect_indent << "input_replay[" << op.index << "] = U64 "
                                  << local(op.value) << '\n';
+                        },
+                        [&](const RamOffsetReplay& op) {
+                            out_ << effect_indent << "load_port_" << effect.origin.record_index
+                                 << " = Int (" << local(op.offset) << ")\n";
+                        },
+                        [&](const RamCommit& op) {
+                            const auto region = graph_.ram_regions.at(op.result.ram);
+                            const auto base = ram_base(op.result.ram);
+                            // Descending stores extend a wrapped U32 subtraction, while loads subtract from the pointer.
+                            const auto offset = region.forward ? local(op.offset) : typed(Width::u32,
+                                std::to_string(region.bytes - storage_bytes(Width::u32)) + " - " + local(op.offset));
+                            store(base + " + Int (" + offset + ')', op.value);
+                            out_ << effect_indent << "store(" << base
+                                 << (region.forward ? " + " + std::to_string(region.bytes) : " - 4")
+                                 << ", U32 0)\n";
                         },
                         [&](const LevelOutput& op) {
                             out_ << effect_indent << "level_output.output = " << local(op.value) << '\n';

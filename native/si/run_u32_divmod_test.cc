@@ -184,6 +184,10 @@ SemanticGraph word_cascade_fixture() {
 
     auto bad_graph = graph;
     bad_graph.definitions.at(value_at(536).id.index).width = Width::u8;
+    reject(bad_graph, "invalid published output value");
+    for (auto& port : bad_graph.request.ports) {
+        if (port.net == 2403) port.bits = 8;
+    }
     reject(bad_graph, "unsigned negate result must be U32");
     bad_graph = graph;
     std::get<UnsignedNegate>(bad_graph.definitions.at(value_at(536).id.index).op).operand = value_at(2).id;

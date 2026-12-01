@@ -6,7 +6,13 @@
 ## 当前停点
 
 - 本阶段完整替换 `mode_run` 电路发射。独立发射与单拍规划并行，跨拍取证独立推进。HIR 从热点提名，固定 SI 及 O2 验证机器码省工。[设计](notes/2026-11-29-tc-execution-plan-design.md)
-- 工作流 `89cd3d1d-6c00-4217-a26d-b91379b459c6` 五项交付已复核，原运行和任务下标见 `git show e65afe7:docs/status.md`。三个实现提交如下，Counter 合并后两臂各过 383 拍且发射段与旧版一致。[合并复跑](../tmp/shared-run/parallel-opt-review-aQ2549/)
+- 工作流 `e5461d6e-afed-48b0-994e-3d0113cae254` 基于 `5ee09dc`，原截止 2026-12-01 15:12:04.595 UTC，模型及推理档均已核 `openai-api/gpt-6.2-sol:high`。第 5 分钟检查点在各树 `tmp/shared-run/` 下的同名任务目录。待办 `#98`。
+  - `e84e62cd-82b3-4b80-8d65-4ee35615ecea` 带配置静态切片 `slice101-template`。
+  - `f4b406e1-e6bf-4345-8dae-d57cb0b6dc4d` U32 比较与移位 `word-compare`。
+  - `d3659590-4930-4174-aabb-cfaaa78478e0` 类型化热点广播规约 `hir-broadcast`。
+  - `7efa39fb-9af6-42c6-9391-71752b6c5635` 固定 O2 成本校准 `search-cost`。
+  - `819ff34e-0b55-428e-bb62-5106f4964017` 跨拍纯计算复用取证 `pure-reuse`。
+- 上一批五项交付已验收，Counter 合并后两臂各过 383 拍，发射段与旧版一致。[复跑](../tmp/shared-run/parallel-opt-review-aQ2549/)
   - `b987ba7` 同守卫共享需求专门化。两种极性均逐拍等价，按需和专门化各为 `14/14/14/14` 条指令，`.text` 逐字节相同。显式入口供独立验收。
   - `f6a981c` 有界计划搜索，验证 18 项。比较原序与合法候选的成本区间。商余夹具各省一次 `div`，四拍总指令数分别增加 15、22，真实耗时待校准。[复跑命令](notes/2026-12-01-demand-plan-search.md)
   - `bdadc4e` 四种 U32 位运算模板，8 条真实记录、10 组输入共 80 项输出和整页状态一致。[覆盖](../native/si/run_templates_coverage.md)

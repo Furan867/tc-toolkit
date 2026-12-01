@@ -1,7 +1,10 @@
 #include "demand_plan.hh"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <map>
+#include <utility>
 
 namespace tc::si {
 namespace {
@@ -101,10 +104,9 @@ ExecutionPlan move_to_shared_region(const SemanticGraph& graph, ValueId producer
     return plan;
 }
 
-}  // namespace
-
-ExecutionPlan plan_single_demand(const SemanticGraph& graph) {
-    auto original = original_plan(graph);
+template <typename Accept>
+void visit_demand_candidates(const SemanticGraph& graph, std::size_t nomination_budget, Accept accept) {
+    if (nomination_budget == 0) return;
     auto readers = collect_reads(graph);
     for (const Definition& definition : graph.definitions) {
         if (!definition.boundary.complete || !definition.boundary.readers.empty() ||
@@ -115,12 +117,14 @@ ExecutionPlan plan_single_demand(const SemanticGraph& graph) {
         }
     }
     for (const Step& step : graph.original_order) {
+        if (nomination_budget == 0) break;
         const auto* producer = std::get_if<ValueId>(&step);
         if (!producer) continue;
         const auto it = readers.find(*producer);
         if (it == readers.end() || it->second.strict) continue;
         const auto& arms = it->second.arms;
         if (arms.empty() || arms.size() > 2) continue;
+        --nomination_budget;
         auto candidate = arms.size() == 1 ? move_to_arm(graph, *producer, arms.front())
                                          : move_to_shared_region(graph, *producer, arms);
         try {
@@ -129,8 +133,49 @@ ExecutionPlan plan_single_demand(const SemanticGraph& graph) {
             // Supported producer operations are defined by the shared validator.
             continue;
         }
-        return candidate;
+        if (accept(std::move(candidate))) break;
     }
+}
+
+bool valid_cost(const std::optional<DemandPlanCost>& cost) {
+    return cost && 0 <= cost->lower && cost->lower <= cost->upper && std::isfinite(cost->upper);
+}
+
+}  // namespace
+
+ExecutionPlan plan_single_demand(const SemanticGraph& graph) {
+    auto plan = original_plan(graph);
+    visit_demand_candidates(graph, std::numeric_limits<std::size_t>::max(), [&](ExecutionPlan candidate) {
+        plan = std::move(candidate);
+        return true;
+    });
+    return plan;
+}
+
+ExecutionPlan search_demand_plan(const SemanticGraph& graph, std::size_t nomination_budget,
+                                 const DemandPlanCostModel& cost) {
+    auto original = original_plan(graph);
+    if (!cost) return original;
+    const auto baseline = cost(graph, original);
+    if (!valid_cost(baseline)) return original;
+
+    ExecutionPlan best;
+    double best_upper = baseline->lower;
+    bool unique_best = false;
+    visit_demand_candidates(graph, nomination_budget, [&](ExecutionPlan candidate) {
+        const auto estimate = cost(graph, candidate);
+        if (valid_cost(estimate) && estimate->upper < baseline->lower) {
+            if (estimate->upper < best_upper) {
+                best_upper = estimate->upper;
+                best = std::move(candidate);
+                unique_best = true;
+            } else if (estimate->upper == best_upper) {
+                unique_best = false;
+            }
+        }
+        return false;
+    });
+    if (unique_best) return best;
     return original;
 }
 

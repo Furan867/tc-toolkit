@@ -1,26 +1,22 @@
 <!-- 整体重写，禁止追加。UTF-8 字符数不超过 3000。 -->
 # 状态
 
-恢复先读[战略](strategy.md)、[技术设计](notes/2026-11-29-tc-execution-plan-design.md)、[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)和[共用接口](superpowers/plans/2026-12-01-shared-run-interface.md)。本次两小时交付窗为 15:17–17:17 UTC。
+恢复先读[战略](strategy.md)、[技术设计](notes/2026-11-29-tc-execution-plan-design.md)、[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)和[共用接口](superpowers/plans/2026-12-01-shared-run-interface.md)。按[协同规约 §8](../.pi/prompts/dev-mode-v2.1.md#8-状态与恢复)核任务、证据和授权再续接。
 
-## 交付停点
+## 决策与执行停点
 
-本地 `main` 已接入 `96ea587`：切片、缓冲、常量、比较与 MUX、打包与拆分、加乘与译码、探针与父件收尾、开关、状态对、RAM、键盘和停机效果共用版本化值图。多端口入口同时保留原始配置针和实际发布值。两批收尾交付和回执齐备。[集成验收](../tmp/shared-run/release-final-integration/handoff.md)
+- 两小时窗口（2026-12-01 15:17–17:17 UTC）已结束，项目未结束。`main@03d4506` 是已提交的**离线开发检查点**。没有有效实机对照，不算性能交付。目标仍是在默认语义下尽可能提高通用电路的实际仿真吞吐；RV32IM-11-19 的 100 MHz 是阶段检查点，另验代表性非 CPU 电路。既有技术设计和验收契约不变；未决定替换优化算法。
+- 用户报告 `openai-api` 额度耗尽，当前 Plus 的 6.2 Sol 仅用于主会话。恢复默认由主程直接续做；不向 `openai-api` 派单，也不自动切换其他模型或 provider。历史 `xhigh` 配置保留，只在 provider 恢复且约束允许时使用。
+- 封版工作流 `6345b564-c392-47f0-9974-69f5dd4c98d6`（5 项）及 `026c2f0e-5130-402f-b0f2-e386b1e150f3`（2 项）均已结束，整批回执已核，无需重新派发。正式测量最后的独占控制者 `2c25ecaf-9996-4e89-a269-047cb86798e6` 已超时结束。持久工作树 `../.wt/tc-toolkit/bench-owner-v2`，结果镜像见[测量目录](../tmp/shared-run/formal-bench-persist/)。过去检查未发现私有游戏或控制锁；恢复实机前须重新自检。
 
-双族组合 221/221、纯族 148/148、算术与译码 10/10、配置 16/16。独立打包 51/52，余下的 #45 与键盘 #43 同图执行过。四组强制停机在逻辑拍 2 停机并完成该拍的缓存、后置状态写和回调。Counter 原序及按需两臂各通过 383 拍，整请求回退、编译失败和下一请求恢复均有离线回归。覆盖按同请求记录去重。[族与效果回归](../tmp/shared-run/release-final-integration/)
+## 设计和里程碑进度
 
-## 从源码重建与整板回放
+- **S1／共用模型：离线已验。** Counter request 4 的原序与按需共用 `PreparedRequest → SemanticGraph → ExecutionPlan → emit_run`，两臂各 383 拍。已核早读晚写、refresh 缓存、父件结算、RAM、首停拍提交和设备效果的固定夹具。候选编译失败、整请求回退与下一请求恢复已离线测试，生产采纳仍待验。[集成验收](../tmp/shared-run/release-final-integration/handoff.md)
+- **独立 `mode_run`：部分完成。** `03d4506` 从四份摘要固定的夹具重建 464/692 条替换候选，其他记录保留原版。启动五拍、真实 RAM 262144 拍、诊断 ROM 18 拍均通过；长窗核提交点、PC/取指/下一 PC、32 寄存器、七区摘要，故障 #210 在第 0 拍检出。另一次扩大 RAM/状态/总线投影替换 545/692 条，余 147 条原版；两次是不同范围的证据，不能当整板完成率。原生绑定确认 656/692 个动作的本地端口角色，尚缺整板原生序列和真实采用。[重建入口](../simplexc/tools/splice_rv32im_families.md) · [四族复跑](../tmp/shared-run/final-delivery/repro-URQ0a8/) · [扩大组合](../tmp/shared-run/lead-family-review/ram-prefix-recheck/464/) · [原生绑定](../tmp/shared-run/release-native/handoff.md)
+- **首轮优化：局部实现及省工取证。** 按需、同守卫专门化和有界小范围搜索已入主线。全图需求传播和多条件联合搜索尚未实现完整。固定 SI/O2 的 `--division-demand` 把目标除法 `262144→0`、诊断 `18→11`，无条件读者时 `18→18` 且产物字节相同。它与 HIR 符号位广播折叠均默认关闭。计数和离线计时不作实机收益。[机器码核验](../tmp/shared-run/release-clean/result.md) · [成本反例](notes/2026-12-01-demand-plan-search.md)
+- **B1／S3／S4：尚未达到性能门槛。** 已运行私有游戏并核部分身份；最新正式同版本对照 A/A 是 0/4 有效配对、12 轮无效（5 轮稳态波动、1 轮停止及 6 轮启动因前台校验），未启动 A/B。S4 已做局部机制与成本探索，未做相对已验默认版的增量测量。跨拍驻留和计算复用仅取证；多拍联合、`mode_refresh` 和完整 SI 生成未实现。[基线结果](../tmp/shared-run/formal-bench-persist/aa-default/aa-result.json)
 
-干净树重建 `simplexc_cli`、运行时对象和 native 驱动后发现四份冻结夹具缺后增的两段空配置。修复位于 `simplexc/tools/splice_rv32im_families.py`，在校验冻结夹具身份和摘要后为驱动补两段零计数，仍逐族核发射摘要和真实 `--origins`。顶层已在 `96ea587` 的算术、外设与 RAM 组合代码上重新构建驱动并重新生成四族整板候选。
+## 恢复后的两条路径
 
-候选 SI SHA-256 `e9e86c515d1fe049e0f58a49fed7c752d87c0cb592c9cc41ea945f2f43f8dcdb`。共替换 464/692 条，核对 14 条重叠和网 2189 的七个读者。启动五拍、真实 RAM 262144 拍、诊断 ROM 18 拍均通过。两个长窗的提交点、PC/取指/下一 PC、32 个寄存器和七个映射区一致。#210 故障候选在第 0 拍检出下一 PC 0 与预期 `0x80000004` 的差异。[命令](../simplexc/tools/splice_rv32im_families.md) · [最终复跑](../tmp/shared-run/final-delivery/repro-URQ0a8/)
-
-早先扩大到 RAM/状态/总线的整板组合实测替换 545/692 条，余下 147 条沿用原版。此前两组长窗相同，属单独的按记录投影证据。[扩大组合](../tmp/shared-run/lead-family-review/ram-prefix-recheck/464/)
-
-## 实机与后续工作
-
-正式吞吐测量已有用户授权。私有副本的最新正式基线为 0/4 有效 A/A 配对。五轮因尾部波幅失效，另一轮 stop 和六轮 run 因前台校验失效。实机控制任务已结束，最后检查时私有游戏和控制锁均已退出。首批旧工作树清理过，部分逐秒原始样本缺失，后续测量改用持久目录。[基线结果](../tmp/shared-run/formal-bench-persist/aa-default/aa-result.json) · [持久证据](../tmp/shared-run/formal-bench-persist/)
-
-`simplexc_cli --division-demand` 默认关闭。固定 O2 的实际目标除法在上述原始 RAM 窗口由 262144 次降到 0，诊断 ROM 18 次降到 11，有无条件读者时维持 18 次且产物逐字节一致。[干净构建和机器计数](../tmp/shared-run/release-clean/result.md)
-
-优先缺口是完整同请求原生下标正文、剩余整板发射行为及正式采纳。固定构建 `25294874` 的 RV32IM、Counter 旧档分别缺 692/53 个下标，离线使用显式 `observed_region`。原生绑定已核 656/692 个动作的本地端口角色。后续需以真实原生下标复核顺序、原 run 调用归零、事务回退后的下一请求，再按已冻结身份、相同稳态窗和噪声带评估实际净收益与 100 MHz 检查点。[原生证据](../tmp/shared-run/release-native/handoff.md) · [正式验收](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)
+1. **先恢复可判分的吞吐测量。** 用户已授权自行正式测量，沿用私有副本、唯一控制者、身份校验和持久证据；不操作正式安装或原档，不绕过前台校验。先诊断稳定运行和控制方式，再按冻结窗口跑四对有效 A/A。达标后先测已离线验过的按需除法，无需等待完整发射器；每轮从当次私有进程的新鲜 SI 重编，保持两臂除开关外同配置。只有配对两读数均过各自噪声带并完成代表板回归，才报告收益或考虑默认开启。[候选交接](../tmp/shared-run/lead-family-review/div-ab/handoff.md) · [正式协议](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md#2-正式性能验收)
+2. **发射线先补真实输入。** 构建 `25294874` 的 RV32IM／Counter 旧档缺 692／53 个原生遍历下标；`observed_region` 只供离线投影。用已验 `TCORDER1` 捕获方案，按相应实机授权取得完整同请求数组，再闭合未覆盖动作、共享驱动、状态与外围交接。确保真实采纳、原 run 发射零调用及失败时整请求回退且下一请求无残留。采集、接入和测试均按原授权边界执行。[原生顺序取证](notes/2026-12-01-emission-order/README.md)

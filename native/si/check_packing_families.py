@@ -22,7 +22,6 @@ from run_packing_cases import (
 
 EXPECTED_REJECTIONS = {
     45: 'record #45: net 2064: unrecognized value write at 9394',
-    80: 'record #80: net 990: unknown reader boundary at #78',
     291: 'record #291: net 3332: unrecognized value write at 8323',
     413: 'record #413: net 3336: unrecognized value write at 6777',
     414: 'input net 514 depends on rejected records [413]',

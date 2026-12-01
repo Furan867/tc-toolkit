@@ -159,7 +159,7 @@ PYTHONPATH="$tc_main/tmp/pydeps" python -X utf8 -B native/si/check_run_families.
 
 148 条原版正文均匹配。145 条发射记录含所有 27 条 EQ、六条 U7 AND、34 条 MUX。#214 和 #217 读取延迟记录直接发布的旧态，端口绑定尚未核定相应缓存动作。#219 消费 #217。EQ #61、#237、#410 的物理端口宽度为 U2，归档中 run 和 refresh 均写 U1，且无读者。图以 U1 计算并转换为未读端口的 U2 宽度，存在读者或边界缺证时拒绝。
 
-其他纯组合族在自己的 Python 模块导出 `FAMILIES = {kind: FamilySpec(...)}`。`FamilySpec.label` 核对原版动作名，`check_reference(record, body)` 独立核对存档正文，`evaluate(record, inputs)` 接受输入 pin 到整数的映射，返回已发布输出 pin 到整数的映射。每条记录可以有零到多个输入和输出。`FamilyRecord.inputs` 与 `.outputs` 保留原始端口。如果端口中含配置针，`observed_outputs(record)` 返回有证发布的原始端口子集。共用驱动将该子集与图中实际发布逐 pin 比对。数值判据直接使用外部向量与原始网连接逐记录计算。需要存档常量时，`prepare(archive, run_dir, records)` 返回记录下标到 `SavedConstant(word_size, config_length, setting)` 的映射。驱动将配置填入 `FamilyRecord.saved_constant`，并附上记录下标和永久 ID。
+其他纯组合族在自己的 Python 模块导出 `FAMILIES = {kind: FamilySpec(...)}`。`FamilySpec.label` 核对原版动作名，`check_reference(record, body)` 独立核对存档正文，`evaluate(record, inputs)` 接受运行时输入 pin 到整数的映射，返回已发布输出 pin 到整数的映射。`FamilyRecord.inputs` 与 `.outputs` 保留原始端口。`configuration_inputs(record)` 选择原始配置输入针，由端口服务核对同请求的形状连线。`observed_outputs(record)` 选择有证发布的原始输出针，共用驱动与图中实际发布逐 pin 比对。需要原生记录字段时用 `prepare_record(raw, record)`，需要存档常量时用 `prepare(archive, run_dir, records)` 返回记录下标到 `SavedConstant` 的映射。
 
 将注册模块所在目录加入 `PYTHONPATH`。使用同一入口的 `--registry MODULE --selection KIND[,KIND...] --expected-count N`，已知拒因可用 `--expect-rejection RECORD=REASON` 固定。每个已观测输出要求同请求的发布与读者证据。段外 run 读者以及 refresh 读者保留在边界中。C++ 驱动拒绝有副作用的图。两路 O2 执行分别核对数值和整页字节。
 
@@ -189,3 +189,20 @@ python -X utf8 -B native/si/check_guarded_drives.py \
 ```
 
 两份归档的动作顺序标记为 `observed_region`，因为只保存了原生下标数组的长度。候选使用同请求端口描述、记录及类型化绑定。原版 run 正文进入独立对照。夹具提供投影外的上游值，以及 2154 两个 RAM 端口已求得的 U32 数据。`check_run_bus.sh` 用两次冲突验证 `halt` 结束后续拍，该拍仍完成输出和提交。[覆盖清单](run_templates_coverage.md#归档开关与合流)
+
+## RV32IM 配置针与探针复跑
+
+```sh
+tc_main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+run="$tc_main/tmp/si-feedback/rv32im-v6-02"
+cli="$tc_main/simplexc/build/simplexc_cli.exe"
+python -X utf8 -B native/si/check_run_families.py --registry check_configured_families \
+    --selection 94,117 --expected-count 16 --require-complete \
+    --run "$run" --cli "$cli" --work tmp/shared-run/rest/registry
+python -X utf8 -B native/si/check_configured_families.py \
+    --run "$run" --cli "$cli" --work tmp/shared-run/rest/configured
+python -X utf8 -B native/si/check_shared_actions.py \
+    --archive "$run/request" --cli "$cli" --work tmp/shared-run/rest/shared
+```
+
+独立插件补测了偏移互换、错配置针、错发布针、错阶段及整请求的网 990 边界。共用空动作检查器从同请求分类 probe，并与原版 run、refresh 的空块核对。

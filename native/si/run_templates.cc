@@ -20,9 +20,10 @@ enum class Kind : std::uint32_t {
     maker_bit_8 = 16, splitter_bit_8 = 17, not_word = 18, or_word = 19, and_word = 20, xor_word = 23,
     switch_word = 25, equal_word = 26, less_unsigned_word = 27, less_signed_word = 28,
     neg_word = 29, div_word = 32, lsl_word = 33, lsr_word = 34, asr_word = 37,
-    register_word = 39, mux = 42, constant = 46, splitter_word_2 = 47, load_port = 54, delay_line_word = 55,
+    register_word = 39, mux = 42, constant = 46, splitter_word_2 = 47, probe_wire_asm = 51, load_port = 54,
+    delay_line_word = 55,
     level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, custom = 78,
-    cc_input_buffer = 80, probe_wire_bit = 84, static_value = 90,
+    cc_input_buffer = 80, probe_wire_bit = 84, probe_wire_word = 85, static_value = 90, static_eval = 94,
     maker_word_4 = 97, maker_word_8 = 98, splitter_word_4 = 99,
     static_indexer = 101, mod_word = 108, splitter_bit_2 = 109, splitter_bit_4 = 110,
     maker_bit_2 = 111, concatenator_2 = 114, concatenator_4 = 115, concatenator_8 = 116,
@@ -88,6 +89,14 @@ struct Net {
 };
 
 constexpr std::uint32_t unconnected_net = 1;
+
+bool is_probe(Kind kind) {
+    return kind == Kind::probe_wire_bit || kind == Kind::probe_wire_word || kind == Kind::probe_wire_asm;
+}
+
+bool is_static_shape_source(Kind kind) {
+    return kind == Kind::static_value || kind == Kind::static_eval;
+}
 
 bool is_constant_source(Kind kind) {
     return kind == Kind::off || kind == Kind::on || kind == Kind::constant || kind == Kind::static_value;
@@ -217,10 +226,11 @@ public:
             auto& pin_map = output ? pins.out : pins.in;
             require(pin_map.emplace(port.pin, &port).second, "duplicate port binding");
             const auto port_kind = kind(port.record_index);
-            if (port_kind == Kind::custom || port_kind == Kind::probe_wire_bit) continue;
+            if (port_kind == Kind::custom || is_probe(port_kind)) continue;
             // Shape-only pins do not read or publish a run-time value.
             if ((!output && (port.pin == 1 || port.pin == 2) && port_kind == Kind::static_indexer_config) ||
-                (output && port.pin == 1 && port_kind == Kind::static_value)) continue;
+                (output && port.pin == 1 && is_static_shape_source(port_kind)) ||
+                (!output && port_kind == Kind::static_eval)) continue;
             if (port_kind == Kind::cc_input_buffer && (port.net <= unconnected_net || port.bits == 0)) {
                 require(!output && port.pin == 0 && port.net == unconnected_net && port.bits == 0,
                         "invalid input buffer disconnected port at record " + std::to_string(port.record_index));
@@ -816,6 +826,39 @@ private:
         publish(0, define(static_cast<Width>(bits), std::move(concatenate)));
     }
 
+    void emit_probe(Kind kind) {
+        const bool assembly = kind == Kind::probe_wire_asm;
+        arity(assembly ? 2 : 1, 0);
+        const auto& data = input_port(0);
+        const bool width = kind == Kind::probe_wire_bit ? data.bits == 1 :
+            assembly ? data.bits == 32 : (data.bits == 4 || data.bits == 32);
+        require(data.net > unconnected_net && width, "unsupported probe data input");
+        if (assembly) {
+            const auto& config = input_port(1);
+            require(config.net == unconnected_net && config.bits == 0,
+                    "unsupported assembly probe configuration input");
+        }
+    }
+
+    void emit_static_eval(const ComponentRecord& component) {
+        arity(2, 2);
+        for (const auto pin : {0u, 1u}) {
+            const auto& input = input_port(pin);
+            require(input.net == unconnected_net && input.bits == 0,
+                    "unsupported static eval connected input");
+        }
+        const auto net = output_net(0);
+        require(pins_.at(component.index).out.contains(1), "missing static eval shape pin");
+        const auto& shape = *pins_.at(component.index).out.at(1);
+        const auto& fields = component.constant;
+        // The reviewed generator formats record +0xe0 as the U64 value.
+        require(fields && fields->config_length == 1 && fields->word_size == 1 &&
+                net > unconnected_net && nets_.at(net).bits == 64 &&
+                shape.net > unconnected_net && !nets_.contains(shape.net) && shape.bits == fields->word_size,
+                "unsupported static eval publication or shape pin");
+        publish(0, define(Width::u64, Constant{static_cast<std::uint64_t>(fields->word_size)}));
+    }
+
     void emit_action() {
         const auto record = action_.record_index;
         const auto component_kind = kind(record);
@@ -845,13 +888,14 @@ private:
         case Kind::load_port:
             emit_projected_guarded_drive();
             return;
-        case Kind::probe_wire_bit: {
-            arity(1, 0);
-            const auto& input = input_port(0);
-            require(input.net > unconnected_net && input.bits == 1,
-                    "unknown bit probe input at record " + std::to_string(record));
+        case Kind::probe_wire_bit:
+        case Kind::probe_wire_word:
+        case Kind::probe_wire_asm:
+            emit_probe(component_kind);
             return;
-        }
+        case Kind::static_eval:
+            emit_static_eval(this->record(record));
+            return;
         case Kind::custom:
             emit_parent();
             return;

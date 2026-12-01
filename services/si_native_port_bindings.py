@@ -32,10 +32,37 @@ class UnknownReason(str, Enum):
     NO_DRIVER = 'no direct driver'
     MULTIPLE_OUTPUTS = 'multiple non-alias output pins'
     UNKNOWN_DRIVER = 'unreviewed driver or alias rule'
+    CONFIGURATION = 'configuration pin requires generation-time evidence'
+    PUBLICATION_WIDTH = 'publication width differs from the physical port'
     REFRESH_METADATA = 'unreviewed direct refresh metadata'
     UNKNOWN_READER = 'unreviewed reader rule'
     PHASE = 'unsupported action phase'
     ORDER = 'read before direct publication'
+
+
+class NativePortRole(str, Enum):
+    READ = 'read'
+    WRITE = 'write'
+    NARROW_WRITE = 'narrow_write'
+    SWITCH_CONTRIBUTION = 'switch_contribution'
+    PARENT_INPUT = 'parent_input'
+    PARENT_ALIAS = 'parent_alias'
+    PROBE_INPUT = 'probe_input'
+    CONFIGURATION = 'configuration'
+    DISCONNECTED = 'disconnected'
+    UNREVIEWED = 'unreviewed'
+
+
+@dataclass(frozen=True)
+class NativeActionRoles:
+    identity: RequestIdentity
+    order_evidence: OrderEvidence
+    record_index: int
+    kind: int
+    position: int
+    phase: Phase
+    family: str | None
+    pins: tuple[tuple[RunPort, NativePortRole], ...]
 
 
 @dataclass(frozen=True)
@@ -62,8 +89,8 @@ class NativeNetBinding:
     descriptor: tuple[int, int, int]
     driver: OrderedPort
     aliases: tuple[ParentOutputAlias, ...]
-    # The reviewed direct rules publish/read the principal slot in refresh.
-    # Run readers are scoped to the whole native emitter invocation.
+    # A reader may be guarded. These are potential reads of the principal slot
+    # within the native emitter invocation.
     readers: tuple[OrderedPort, ...]
     passive_inputs: tuple[PassiveInput, ...]
 
@@ -83,10 +110,33 @@ class NativeRecordBinding:
     output: NativeNetBinding
 
 
-_PARENT, _BUFFER, _SLICE = 78, 80, 101
-_BIT_AND, _BIT_OR = 4, 7
-_PASSIVE_PROBES = (84, 85)
+_PARENT, _BUFFER, _SLICE, _CONFIGURED_SLICE = 78, 80, 101, 117
+_BIT_PROBE, _WORD_PROBE, _ASSEMBLY_PROBE = 84, 85, 51
+_CONSTANT, _STATIC_VALUE = 46, 90
+_EQUAL, _ADD, _MUX = 26, 30, 42
+_DECODER_2, _DECODER_3, _SPLITTER_BIT_4 = 44, 45, 110
+_BIT_SWITCH, _WORD_SWITCH = 12, 25
 _NO_ALLOC = _Descriptor(0, (1, 256, 1))
+
+# Arity and physical widths of the reviewed fixed-width logic and arithmetic forms.
+_PURE_WIDTHS = {
+    1: (0, (1,)), 2: (0, (1,)), 3: (1, (1,)), 4: (2, (1,)),
+    7: (2, (1,)), 8: (3, (1,)), 9: (2, (1,)), 10: (2, (1,)),
+    18: (1, (32,)), 19: (2, (32,)), 20: (2, (7, 32)), 23: (2, (32,)),
+    29: (1, (32,)), 31: (2, (64,)), 32: (2, (32,)), 34: (2, (32,)),
+    37: (2, (32,)), 108: (2, (32,)),
+}
+_MAKERS = {16: (8, 1), 97: (4, 8), 98: (8, 8), 111: (2, 1)}
+_SPLITTERS = {17: (8, 1), 47: (2, 32), 99: (4, 8), 109: (2, 1), _SPLITTER_BIT_4: (4, 1)}
+_CONCATENATORS = {114: 2, 115: 4, 116: 8}
+_COMPARISON_INPUTS = {
+    _EQUAL: ((4, 4), (7, 7), (32, 32), (0, 32), (32, 0)),
+    27: ((32, 32),),
+    28: ((32, 32),),
+}
+_WORD_MUX_INPUTS = ((1, 32, 32), (1, 0, 32), (1, 64, 32), (1, 32, 5))
+_SPLITTER_CONVERSIONS = {99: (0,), 109: (3,), _SPLITTER_BIT_4: (3, 32)}
+_U1_OUTPUT_KINDS = frozenset((_EQUAL, _ADD, _DECODER_2, _DECODER_3, _SPLITTER_BIT_4))
 
 
 def _event(blob: bytes, identity: RequestIdentity, phase: str) -> tuple[int, int, bytes]:
@@ -118,6 +168,25 @@ class NativePortBindings:
 
     def __init__(self, *, identity: RequestIdentity, preorder_return: bytes,
                  generate_enter: bytes):
+        preorder = self._load_window(identity, preorder_return, generate_enter)
+        order = si_archive.parse_preorder_order(preorder, record_count=len(self._records))
+        self._check_preorder_records(preorder)
+        self._set_order(order, 'captured_index_array')
+
+    @classmethod
+    def from_observed_order(cls, *, identity: RequestIdentity, preorder_return: bytes,
+                            generate_enter: bytes, observed_order: tuple[int, ...]
+                            ) -> 'NativePortBindings':
+        """Bind legacy events with a caller-supplied observation of the full order."""
+        bindings = cls.__new__(cls)
+        preorder = bindings._load_window(identity, preorder_return, generate_enter)
+        end = bindings._check_preorder_records(preorder)
+        _require(end == len(preorder), 'observed order requires a legacy preorder snapshot')
+        bindings._set_order(observed_order, 'observed_region')
+        return bindings
+
+    def _load_window(self, identity: RequestIdentity, preorder_return: bytes,
+                     generate_enter: bytes) -> bytes:
         preorder_tid, preorder_seq, preorder = _event(
             preorder_return, identity, 'preorder_return',
         )
@@ -125,13 +194,23 @@ class NativePortBindings:
         _require(preorder_tid == gen_tid and preorder_seq < gen_seq,
                  'preorder and generate events do not share a request window')
         self._load_generate(identity, generate_enter, generate)
+        return preorder
+
+    def _check_preorder_records(self, preorder: bytes) -> int:
         count = len(self._records)
-        order = si_archive.parse_preorder_order(preorder, record_count=count)
-        records, _ = si_archive.records_from(preorder, si_archive.PREORDER_RECORDS_AT,
-                                             count, 'preorder')
+        _require(len(preorder) >= si_archive.PREORDER_RECORDS_AT,
+                 'incomplete preorder snapshot header')
+        length, payload = struct.unpack_from('<QQ', preorder, si_archive.PREORDER_OUT_AT)
+        index_count, index_payload = struct.unpack_from(
+            '<QQ', preorder, si_archive.PREORDER_OUT_AT + 0x80,
+        )
+        _require(length == index_count == count and (not count or bool(payload and index_payload)),
+                 'preorder tables disagree with generate record count')
+        records, end = si_archive.records_from(preorder, si_archive.PREORDER_RECORDS_AT,
+                                                count, 'preorder')
         _require(tuple(map(_record_key, records)) == tuple(map(_record_key, self._records)),
                  'preorder and generate record identities differ')
-        self._set_order(order, 'captured_index_array')
+        return end
 
     def _load_generate(self, identity: RequestIdentity, event: bytes, generate: bytes) -> None:
         _require((identity.exe_sha256, identity.compiler_sha256) == (
@@ -157,44 +236,212 @@ class NativePortBindings:
             self._by_record[port.record_index][port.direction, port.pin] = port
 
     def _set_order(self, order: tuple[int, ...], evidence: OrderEvidence) -> None:
-        _require(len(order) == len(self._records) and set(order) == set(range(len(order))),
+        _require(len(order) == len(self._records)
+                 and all(type(index) is int for index in order)
+                 and set(order) == set(range(len(order))),
                  'action order is not a complete record permutation')
         self._positions = {index: position for position, index in enumerate(order)}
         self._order_evidence = evidence
+        self._actions = tuple(self._classify_action(index) for index in range(len(order)))
+        self._roles = {port: role for action in self._actions for port, role in action.pins}
 
     @property
     def identity(self) -> RequestIdentity:
         return self._identity
 
+    def _phase(self, index: int) -> Phase:
+        # 0x140226f04 branches on record+0x20 before the LATE annotation path.
+        return 'late' if self._records[index][0x20] else 'early'
+
     def _ordered(self, port: RunPort) -> OrderedPort:
         index = port.record_index
-        # 0x140226f04 branches on record+0x20 before the LATE annotation path.
-        phase: Phase = 'late' if self._records[index][0x20] else 'early'
-        return OrderedPort(port, self._positions[index], phase)
+        return OrderedPort(port, self._positions[index], self._phase(index))
 
-    def _reviewed_shape(self, index: int) -> bool:
-        pins = self._by_record[index]
+    def _connected(self, port: RunPort) -> bool:
+        descriptor = self._descriptors[port]
+        _, extent, variant = descriptor.primary
+        return (port.net > 1 and 1 <= port.bits <= 64 and extent > 0
+                and (descriptor.tag, variant) in ((0, 0), (1, 1)))
+
+    def _disconnected(self, port: RunPort) -> bool:
+        return port.bits == 0 and self._descriptors[port] == _NO_ALLOC
+
+    def _parent_alias(self, port: RunPort) -> bool:
+        peers = [peer for peer in self._by_net[port.net] if peer.direction == 'out']
+        writers = [peer for peer in peers if self._kinds[peer.record_index] != _PARENT]
+        descriptor = self._descriptors[port]
+        return (all(peer.bits == port.bits and self._descriptors[peer] == descriptor
+                    for peer in peers)
+                and (descriptor.tag == 1 or len(writers) == 1)
+                and any(port.record_index in self._ancestors[peer.record_index]
+                        for peer in writers))
+
+    def _pin_roles(self, index: int, inputs: tuple[RunPort, ...], outputs: tuple[RunPort, ...]
+                   ) -> tuple[str | None, tuple[NativePortRole, ...]]:
         kind = self._kinds[index]
-        if kind in (_BIT_AND, _BIT_OR):
-            return (pins.keys() == {('in', 0), ('in', 1), ('out', 0)}
-                    and all(port.bits == 1 and port.net > 1 for port in pins.values()))
-        if kind not in (_BUFFER, _SLICE) or pins.keys() != {('in', 0), ('out', 0)}:
-            return False
-        source, output = pins['in', 0], pins['out', 0]
         raw = self._records[index]
-        output_bits, = struct.unpack_from('<q', raw, 0xe0)
-        if not (output.net > 1 and output.net != source.net and output_bits == output.bits):
-            return False
-        if kind == _SLICE:
-            length, payload = struct.unpack_from('<QQ', raw, 0xa8)
-            return (length == 1 and payload != 0 and source.net > 1
-                    and 1 <= source.bits <= 64 and 1 <= output.bits <= 64)
-        if source.net == 1:
-            return (source.bits == 0 and self._descriptors[source] == _NO_ALLOC
-                    and output.bits in (1, 32))
-        same_width = source.bits == output.bits and output.bits in (1, 3, 8, 32)
-        widen = source.bits in (1, 3) and output.bits == 32
-        return source.net > 1 and (same_width or widen)
+        pins = inputs + outputs
+        unknown = (None, (NativePortRole.UNREVIEWED,) * len(pins))
+        if self._phase(index) != 'early':
+            return unknown
+        if kind == 0 and not pins and si_archive.component(raw)[1] == 0:
+            return 'empty', ()
+        if kind == _PARENT:
+            roles = []
+            for port in pins:
+                role = NativePortRole.UNREVIEWED
+                if self._disconnected(port):
+                    role = NativePortRole.DISCONNECTED
+                elif self._connected(port):
+                    if port.direction == 'in':
+                        role = NativePortRole.PARENT_INPUT
+                    elif self._parent_alias(port):
+                        role = NativePortRole.PARENT_ALIAS
+                roles.append(role)
+            return 'parent', tuple(roles)
+        if kind in (_BIT_PROBE, _WORD_PROBE, _ASSEMBLY_PROBE):
+            roles = self._probe_roles(kind, inputs, outputs)
+            return ('probe', roles) if roles else unknown
+        if not (all(self._connected(port) or self._disconnected(port) for port in inputs)
+                and outputs and all(self._connected(port) for port in outputs)):
+            return unknown
+        input_nets = {port.net for port in inputs}
+        output_nets = {port.net for port in outputs}
+        if input_nets & output_nets or len(output_nets) != len(outputs):
+            return unknown
+        ins = tuple(port.bits for port in inputs)
+        outs = tuple(port.bits for port in outputs)
+        family = self._value_family(raw, kind, ins, outs)
+        if family is None:
+            return unknown
+        if kind in (_BIT_SWITCH, _WORD_SWITCH):
+            if self._descriptors[outputs[0]].tag != 1:
+                return unknown
+            return family, (NativePortRole.READ, NativePortRole.READ,
+                            NativePortRole.SWITCH_CONTRIBUTION)
+        if any(self._descriptors[port].tag != 0 for port in outputs):
+            return unknown
+        roles = [NativePortRole.READ if port.bits else NativePortRole.DISCONNECTED
+                 for port in inputs]
+        if kind == _CONFIGURED_SLICE:
+            roles[1] = NativePortRole.CONFIGURATION
+            if ins[2]:
+                roles[2] = NativePortRole.CONFIGURATION
+        for port in outputs:
+            if kind == _STATIC_VALUE and port.pin == 1:
+                role = NativePortRole.CONFIGURATION
+            elif port.bits == 2 and kind in _U1_OUTPUT_KINDS:
+                role = NativePortRole.NARROW_WRITE
+            else:
+                role = NativePortRole.WRITE
+            roles.append(role)
+        return family, tuple(roles)
+
+    def _probe_roles(self, kind: int, inputs: tuple[RunPort, ...], outputs: tuple[RunPort, ...]
+                     ) -> tuple[NativePortRole, ...]:
+        if outputs or not inputs or not self._connected(inputs[0]):
+            return ()
+        if kind == _ASSEMBLY_PROBE:
+            if len(inputs) == 2 and inputs[0].bits == 32 and self._disconnected(inputs[1]):
+                return NativePortRole.PROBE_INPUT, NativePortRole.DISCONNECTED
+            return ()
+        widths = (1,) if kind == _BIT_PROBE else (4, 32)
+        if len(inputs) == 1 and inputs[0].bits in widths:
+            return (NativePortRole.PROBE_INPUT,)
+        return ()
+
+    @staticmethod
+    def _value_family(raw: bytes, kind: int, ins: tuple[int, ...], outs: tuple[int, ...]
+                      ) -> str | None:
+        if kind in _PURE_WIDTHS:
+            arity, widths = _PURE_WIDTHS[kind]
+            if len(outs) == 1 and outs[0] in widths and ins == outs * arity:
+                return 'fixed_width'
+        elif kind in _COMPARISON_INPUTS:
+            if ins in _COMPARISON_INPUTS[kind] and (
+                    outs == (1,) or (kind == _EQUAL and outs == (2,))):
+                return 'comparison'
+        elif kind == _MUX:
+            if (outs == (8,) and ins == (1, 8, 8)
+                    or outs == (32,) and ins in _WORD_MUX_INPUTS):
+                return 'mux'
+        elif kind == _ADD:
+            if outs == (32, 2) and ins in ((32, 32, 0), (32, 32, 1)):
+                return 'add'
+        elif kind == 33:
+            if outs == (32,) and ins in ((32, 32), (1, 4)):
+                return 'fixed_width'
+        elif kind in (_DECODER_2, _DECODER_3):
+            if (kind == _DECODER_2 and ins == (2,) and outs == (2, 1, 1, 1)
+                    or kind == _DECODER_3 and ins == (3, 1)
+                    and outs == (1, 1, 2, 2, 1, 1, 1, 1)):
+                return 'decoder'
+        elif kind in (_BIT_SWITCH, _WORD_SWITCH):
+            if (kind == _BIT_SWITCH and ins == (1, 1) and outs == (1,)
+                    or kind == _WORD_SWITCH and ins in ((1, 1), (1, 24), (1, 32))
+                    and outs == (32,)):
+                return 'switch'
+        elif kind in (_BUFFER, _SLICE, _CONSTANT, _STATIC_VALUE, _CONFIGURED_SLICE):
+            return NativePortBindings._configured_family(raw, kind, ins, outs)
+        elif kind in _MAKERS:
+            lanes, bits = _MAKERS[kind]
+            allowed = (0, 1, 8) if kind == 97 else (bits,)
+            if outs == (lanes * bits,) and len(ins) == lanes and all(b in allowed for b in ins):
+                return 'maker'
+        elif kind in _SPLITTERS:
+            lanes, bits = _SPLITTERS[kind]
+            widths = (lanes * bits, *_SPLITTER_CONVERSIONS.get(kind, ()))
+            if (len(ins) == 1 and ins[0] in widths
+                    and (outs == (bits,) * lanes
+                         or kind == _SPLITTER_BIT_4 and outs == (1, 1, 1, 2))):
+                return 'splitter'
+        elif kind in _CONCATENATORS:
+            if (len(ins) == _CONCATENATORS[kind] and sum(bool(bits) for bits in ins) >= 2
+                    and (kind != 114 or all(ins)) and outs == (sum(ins),)):
+                return 'concatenator'
+        return None
+
+    @staticmethod
+    def _configured_family(raw: bytes, kind: int, ins: tuple[int, ...], outs: tuple[int, ...]
+                           ) -> str | None:
+        width, = struct.unpack_from('<q', raw, 0xe0)
+        length, payload = struct.unpack_from('<QQ', raw, 0xa8)
+        has_config = length == 1 and payload != 0
+        if kind == _STATIC_VALUE:
+            if not ins and len(outs) == 2 and outs[0] == 64 and has_config:
+                return 'static_value'
+        elif outs == (width,):
+            if kind == _CONSTANT and not ins and has_config:
+                return 'constant'
+            if kind == _SLICE and len(ins) == 1 and ins[0] > 0 and has_config:
+                return 'slice'
+            if kind == _BUFFER and len(ins) == 1:
+                if (ins == outs and width in (1, 3, 8, 32)
+                        or ins[0] == 0 and width in (1, 32)
+                        or ins[0] in (1, 3) and width == 32):
+                    return 'buffer'
+            if kind == _CONFIGURED_SLICE:
+                extract = width == 1 and ins in ((32, 1, 2), (32, 1, 3), (32, 1, 4))
+                truncate = width in (12, 16, 20, 24, 27) and ins == (64, width, 0)
+                if extract or truncate:
+                    return 'configured_slice'
+        return None
+
+    def _classify_action(self, record_index: int) -> NativeActionRoles:
+        pins = self._by_record[record_index]
+        inputs = tuple(port for (side, _), port in pins.items() if side == 'in')
+        outputs = tuple(port for (side, _), port in pins.items() if side == 'out')
+        family, roles = self._pin_roles(record_index, inputs, outputs)
+        return NativeActionRoles(self.identity, self._order_evidence, record_index,
+                                 self._kinds[record_index], self._positions[record_index],
+                                 self._phase(record_index), family,
+                                 tuple(zip(inputs + outputs, roles, strict=True)))
+
+    def action(self, record_index: int, *, identity: RequestIdentity) -> NativeActionRoles:
+        """Report local pin roles, before checking complete net bindings."""
+        _require(identity == self.identity, 'port binding request identity mismatch')
+        _require(0 <= record_index < len(self._records), 'unknown record index')
+        return self._actions[record_index]
 
     def net(self, net: int, *, identity: RequestIdentity
             ) -> NativeNetBinding | NativeBindingUnknown:
@@ -229,7 +476,12 @@ class NativePortBindings:
         driver = self._ordered(driver_port)
         if driver.phase != 'early':
             return unknown(UnknownReason.PHASE, candidates)
-        if not self._reviewed_shape(driver_port.record_index):
+        role = self._roles[driver_port]
+        if role == NativePortRole.CONFIGURATION:
+            return unknown(UnknownReason.CONFIGURATION, candidates)
+        if role == NativePortRole.NARROW_WRITE:
+            return unknown(UnknownReason.PUBLICATION_WIDTH, candidates)
+        if role != NativePortRole.WRITE:
             return unknown(UnknownReason.UNKNOWN_DRIVER, candidates)
         # The direct refresh branch compares the signed word at port+0x40 to 1.
         if self._descriptors[driver_port].auxiliary_word not in (0, 1):
@@ -240,24 +492,26 @@ class NativePortBindings:
                 continue
             if self._ordered(port).phase != 'early':
                 return unknown(UnknownReason.PHASE, (port,))
-            if port.record_index not in self._ancestors[driver_port.record_index]:
+            if self._roles[port] != NativePortRole.PARENT_ALIAS:
                 return unknown(UnknownReason.UNKNOWN_DRIVER, (port,))
             aliases.append(ParentOutputAlias(port, candidates))
 
         readers = []
         passive = []
-        for port in ports:
-            if port.direction != 'in':
-                continue
+        inputs = sorted((port for port in ports if port.direction == 'in'),
+                        key=lambda port: (self._positions[port.record_index], port.pin))
+        for port in inputs:
             action = self._ordered(port)
             if action.phase != 'early':
                 return unknown(UnknownReason.PHASE, (port,))
-            kind = self._kinds[port.record_index]
-            if kind == _PARENT:
+            role = self._roles[port]
+            if role == NativePortRole.PARENT_INPUT:
                 passive.append(PassiveInput(port, 'parent'))
-            elif kind in _PASSIVE_PROBES:
+            elif role == NativePortRole.PROBE_INPUT:
                 passive.append(PassiveInput(port, 'probe'))
-            elif not self._reviewed_shape(port.record_index):
+            elif role == NativePortRole.CONFIGURATION:
+                return unknown(UnknownReason.CONFIGURATION, (port,))
+            elif role != NativePortRole.READ:
                 return unknown(UnknownReason.UNKNOWN_READER, (port,))
             elif action.position <= driver.position:
                 return unknown(UnknownReason.ORDER, (driver_port, port))
@@ -269,15 +523,13 @@ class NativePortBindings:
         )
 
     def record(self, record_index: int, *, identity: RequestIdentity) -> NativeRecordBinding:
-        _require(identity == self.identity, 'port binding request identity mismatch')
-        _require(0 <= record_index < len(self._records), 'unknown record index')
-        kind = self._kinds[record_index]
-        _require(kind in (_BUFFER, _SLICE) and self._reviewed_shape(record_index),
+        action = self.action(record_index, identity=identity)
+        kind = action.kind
+        _require(action.phase == 'early', f'record #{record_index}: unsupported action phase')
+        _require(kind in (_BUFFER, _SLICE) and action.family in ('buffer', 'slice'),
                  f'record #{record_index}: unreviewed family shape')
         pins = self._by_record[record_index]
         source, output = pins['in', 0], pins['out', 0]
-        _require(self._ordered(output).phase == 'early',
-                 f'record #{record_index}: unsupported action phase')
 
         def bound_net(pin: RunPort) -> NativeNetBinding:
             result = self.net(pin.net, identity=identity)

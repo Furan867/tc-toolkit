@@ -9,7 +9,8 @@
  *
  * 用法：
  *   simplexc-cli --src <file.si> [--out <blob>] [--ir-out <ll>] [--obj-out <coff>]
- *                [--objs-dir simplexc/build/objs] [--entry 0xXXXX] [--list-unsupported] [--verbose]
+ *                [--objs-dir simplexc/build/objs] [--entry 0xXXXX] [--fold-bit-broadcasts]
+ *                [--list-unsupported] [--verbose]
  * 退出码：0 成功；1 编译/装配失败（含 unsupported）；2 读不了文件或参数问题。
  */
 #include <windows.h>
@@ -36,6 +37,7 @@
 #include "frontend/json.hh"
 #include "frontend/parser.hh"
 #include "sema/analyze.hh"
+#include "sema/bit_broadcast.hh"
 
 namespace sx = simplexc;
 namespace cg = simplexc::codegen;
@@ -385,7 +387,7 @@ void usage() {
                "用法：simplexc-cli --src <file.si> [--stdlib <stdlib_prefix.si>] [--out <blob>]\n"
                "                    [--ir-out <ll>] [--obj-out <coff>] [--elements-out <el.tsv>]\n"
                "                    [--offsets-out <json>] [--debug-info] [--objs-dir simplexc/build/objs]\n"
-               "                    [--entry 0xXXXX] [--list-unsupported] [--verbose]\n");
+               "                    [--entry 0xXXXX] [--fold-bit-broadcasts] [--list-unsupported] [--verbose]\n");
 }
 
 }  // namespace
@@ -394,6 +396,7 @@ int main(int argc, char** argv) {
   std::string src, stdlib_path, out_path, ir_path, obj_path, elements_path, offsets_path;
   std::string objs_dir = "simplexc/build/objs";
   bool list_unsupported = false, verbose = false, timing = false, debug_info = false;
+  bool fold_bit_broadcasts = false;
   uint64_t entry_override = 0;
   bool has_entry_override = false;
 
@@ -424,6 +427,8 @@ int main(int argc, char** argv) {
       obj_path = p;
     } else if (a == "--debug-info") {
       debug_info = true;
+    } else if (a == "--fold-bit-broadcasts") {
+      fold_bit_broadcasts = true;
     } else if (a == "--stdlib") {
       const char* p = need("--stdlib");
       if (!p) return 2;
@@ -548,7 +553,20 @@ int main(int argc, char** argv) {
     /* 拼没拼前缀要让 sema 知道：`str` / `hex` / `bin` 的硬编码实现只在**没拼**时注册
        （`Analyzer::call_formatter`）—— 无条件注册会改掉 `stdlib = on` 的产物字节。 */
     ms.stdlib_prefix_included = !stdlib_path.empty();
-    const sm::Hir hir = sm::analyze(ms);
+    sm::Hir hir = sm::analyze(ms);
+    if (fold_bit_broadcasts) {
+      const auto folded = sm::fold_bit_broadcasts(hir);
+      if (verbose) {
+        for (const sm::Span& span : folded) {
+          if (span.line > line_offset) {
+            std::cerr << "[cli] bit broadcast " << src << ':' << span.line - line_offset << '\n';
+          } else {
+            std::cerr << "[cli] bit broadcast " << stdlib_path << ':' << span.line << '\n';
+          }
+        }
+        std::cerr << "[cli] bit broadcasts folded=" << folded.size() << '\n';
+      }
+    }
     cg::CodegenOptions copts;
     copts.debug_info = debug_info;
     copts.source_path = src;

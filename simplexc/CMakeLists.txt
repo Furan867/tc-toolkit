@@ -170,6 +170,7 @@ set_source_files_properties("${SIMPLEXC_OBJ}/assemble.o"
 # 默认构建不该为它变慢。
 add_executable(simplexc_cli
   "${SIMPLEXC_ROOT}/simplexc/cli/simplexc_cli.cc"
+  "${SIMPLEXC_DIR}/sema/bit_broadcast.cc"
   ${SIMPLEXC_CORE_SOURCES}
   "${SIMPLEXC_OBJ}/assemble.o")
 set_target_properties(simplexc_cli PROPERTIES EXCLUDE_FROM_ALL TRUE)
@@ -310,6 +311,15 @@ add_executable(hir_selftest
 target_include_directories(hir_selftest PRIVATE "${SIMPLEXC_DIR}/sema")
 target_link_options(hir_selftest PRIVATE -static)
 target_link_libraries(hir_selftest PRIVATE simplexc_flags)
+
+# ---------------------------------------------------------------- bit_broadcast_selftest
+add_executable(bit_broadcast_selftest EXCLUDE_FROM_ALL
+  "${SIMPLEXC_DIR}/sema/bit_broadcast_selftest.cc"
+  "${SIMPLEXC_DIR}/sema/bit_broadcast.cc"
+  "${SIMPLEXC_DIR}/sema/hir_dump.cc"
+  "${SIMPLEXC_DIR}/sema/types.cc")
+target_link_options(bit_broadcast_selftest PRIVATE -static)
+target_link_libraries(bit_broadcast_selftest PRIVATE simplexc_strict_flags)
 
 # ---------------------------------------------------------------- analyze_selftest
 #

@@ -11,7 +11,7 @@ counter-v6-02b: request=4 N=53 ids(+/0/-)=51/1/1 ports=106 pins=147 blocks(refre
   phase=9 len=68856 sha256=8a2a31b9c6f207b3303df05fdf169240b48db3bf2f599fd12738d67b785062ea
   missing run blocks=[]
   LATE 4 -> 52 ('com_delay_line_word', 1659)
-rv32im-v6-02: request=2 N=692 ids(+/0/-)=598/90/4 ports=1384 pins=1913 blocks(refresh/run)=682/682 bytes=359627
+rv32im-v6-02: request=2 N=692 ids(+/0/-)=598/90/4 ports=1384 pins=1913 blocks(refresh/run)=692/692 bytes=359627
   phase=0 len=0 sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
   phase=1 len=216 sha256=1ea1f7aa9ed239726ea05ee7a3bc0266d433e3d1978ba0c0795f5ba716c85a73
   phase=2 len=393272 sha256=ece10141ad9ffedc941371db5955ca02bb46026184f3da60cedf38fec4833f9e
@@ -22,7 +22,7 @@ rv32im-v6-02: request=2 N=692 ids(+/0/-)=598/90/4 ports=1384 pins=1913 blocks(re
   phase=7 len=356002 sha256=d7396b659f8df5622577ae18cab3ca2565f8619f8825ddc2393904518b408f5b
   phase=8 len=359627 sha256=959be75f720a0971cc6a414ae3878519aaaeba84287a3d3a7174da1279dad950
   phase=9 len=359627 sha256=959be75f720a0971cc6a414ae3878519aaaeba84287a3d3a7174da1279dad950
-  missing run blocks=[490, 495, 649, 654, 659, 664, 669, 674, 679, 684]
+  missing run blocks=[]
   LATE 50 -> 688 ('com_register_word', 9605)
   LATE 64 -> 689 ('com_delay_line_word', 7649)
   LATE 211 -> 690 ('com_delay_line_word', 10316)

@@ -11,7 +11,7 @@ research=docs/notes/2026-12-01-si-generation
 python -B "$research/check.py" > "$research/check.log"
 ```
 
-预期 `PASS`。两份样本记录数 `53/692`，端口正文 `147/1913` 项，refresh 与 run 各自块数 `53/682`。PE 跳表为 `105` 项、`78` 个目标，`26` 项共享 `0x140227e30`。本目录的 `dispatch.tsv` 和 `check.log` 留作复查。Counter 指定 request 4，通过事件关联与字节断言选定。旧 `archive_stream_v6.py check --topology` 对 Counter 的板卡白名单判据未命中，故这里使用严格的请求号、会话及二进制一致性验证。RV32IM 为 request 2。两个历史采集的 EXE 指纹相同，且编译器摘要一致。端口分组数据可查看日志 `Counter: port +8 value 295 members` 与 `RV32IM: port +8 value 2154 members`。
+预期 `PASS`。两份样本记录数 `53/692`，端口正文 `147/1913` 项，refresh 与 run 各自块数 `53/692`。PE 跳表为 `105` 项、`78` 个目标，`26` 项共享 `0x140227e30`。本目录的 `dispatch.tsv` 和 `check.log` 留作复查。Counter 指定 request 4，通过事件关联与字节断言选定。旧 `archive_stream_v6.py check --topology` 对 Counter 的板卡白名单判据未命中，故这里使用严格的请求号、会话及二进制一致性验证。RV32IM 为 request 2。两个历史采集的 EXE 指纹相同，且编译器摘要一致。端口分组数据可查看日志 `Counter: port +8 value 295 members` 与 `RV32IM: port +8 value 2154 members`。
 
 `request.asm`, `pre.asm`, `gen.asm`, `emit.asm`, `connect.asm`, `in.asm`, `out.asm`, `store.asm`, `lookup.asm` 是下文用来标记反汇编窗口的文件名。按 VA 可以从原 PE 重取对应指令，例如：
 
@@ -40,7 +40,7 @@ objdump -d --start-address=0x1400c7c70 --stop-address=0x1400c805a "$E"
 - `tmp/si-generation/stream_capture_v6.h:160` 的 `sc_preorder` 与 `:234` 的 `sc_generate_enter` 定义捕获范围。每事件先是 56 字节头 `<8s6Q>`，余下为 body。`preorder_return` 的下标序列头在 `body+24`，元件表头在 `body+24+0x80`，记录正文从 `body+24+0xc0` 起。`generate_enter` 的元件表头在 `body+0x50`，正文从 `body+96` 起。
 - 端口块从 `body+96+N*0x238` 起。小端块头 `<IBBH>` 后额外占 4 字节，正文从块头起始 `+12` 起。`sc_ports_append` 用记录中的 seq 长度拷贝，原生读取从 payload `+8` 开始。两样本端口块完整覆盖每条记录的入口和出口，解析不剩字节。
 - `generate_return` 为 phase 8，编译输入为 phase 9。`emit_*_after` phase 5/7 存 SI 前缀。phase 4/6 有参数摘要和采集附带的记录，首字为调用返回地址，不能用字符串前缀规则解读。函数 `sc_emitter` 在同一头文件 `:297`。
-- 两样本的真实发射下标由 SI 注释与记录 ID 逐块对照。RV32IM 无注释的十项为 `490,495,649,654,659,664,669,674,679,684`。原 seq 内容无数组快照可直接核对。
+- 两样本的注释下标、永久 ID 与记录表逐项相符。RV32IM 的 `490,495,649,654,659,664,669,674,679,684` 的注释位宽是 `-9223372036854775808`，旧正则漏计了这些条目。下标数组的独立取证见 [顺序取证](../2026-12-01-emission-order/README.md)。
 
 ## C. `preorder` 的生产者
 

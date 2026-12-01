@@ -14,7 +14,7 @@ EXE_HASH = '8875da0e88cc878cb0fce30cfb63d20c5500cae341608af4d786649b88c8eb21'
 HEADER = struct.Struct('<8s6Q')
 RECORD_SIZE = 0x238
 PORT_SIZE = 0x50
-BLOCK = re.compile(r'^\s*// (\d+) (com_\w+) (\d+) (?:LATE )?(-?\d+)(?:\s|$)')
+BLOCK = re.compile(r'^\s*// (\d+) (com_\w+) (-?\d+) (?:LATE )?(-?\d+)(?:\s|$)')
 
 
 def q(data, offset):
@@ -96,6 +96,7 @@ def parse_archive(name, events, expected):
                 assert index not in items
                 items[index] = (kind, lineno + 1, int(width))
         blocks.append(items)
+    assert len(blocks[0]) == n and tuple(blocks[0]) == tuple(blocks[1])
     ids = [struct.unpack_from('<q', rec, 8)[0] for rec in records]
     print(f'{name}: request={headers[0][2]} N={n} ids(+/0/-)='
           f'{sum(x > 0 for x in ids)}/{ids.count(0)}/{sum(x < 0 for x in ids)} '

@@ -34,6 +34,10 @@ SESSION_LIMIT = 64 * 1024 * 1024
 LOG_LIMIT = 128 * 1024
 STRIDE = 0x238
 HEADER = struct.Struct('<8s6Q')
+PREORDER_OUT_AT = 24
+PREORDER_RECORDS_AT = PREORDER_OUT_AT + 0xC0
+PREORDER_ORDER_TAG = b'TCORDER1'
+PREORDER_INDEX = struct.Struct('<q')
 EXE_SHA = '8875da0e88cc878cb0fce30cfb63d20c5500cae341608af4d786649b88c8eb21'
 COMPILER_SHA = '95a1de0c1cda0844946435a846e64b45a18af5575221c3dab169074b91e60aec'
 # 目标板的规范化源码摘要。小板与 RV32IM 各一个；用 board 选择，缺省仍是小板，
@@ -209,6 +213,35 @@ def records_from(data: bytes, start: int, count: int, what: str):
         raise Rejected(f'{what} 元件记录不完整')
     records = [data[pos:pos + STRIDE] for pos in range(start, end, STRIDE)]
     return records, end
+
+
+def parse_preorder_order(preorder: bytes, *, record_count: int) -> tuple[int, ...]:
+    """Read the native index array from a preorder_return event body."""
+    if len(preorder) < PREORDER_RECORDS_AT:
+        raise Rejected('preorder_return 快照结构不完整')
+    order_count, order_pointer = struct.unpack_from('<QQ', preorder, PREORDER_OUT_AT)
+    table_count, table_pointer = struct.unpack_from('<QQ', preorder, PREORDER_OUT_AT + 0x80)
+    if order_count != table_count or table_count != record_count:
+        raise Rejected('preorder 下标数与元件表记录数不符')
+    if order_count and (not order_pointer or not table_pointer):
+        raise Rejected('preorder 下标或元件序列指针为空')
+    table_end = PREORDER_RECORDS_AT + table_count * STRIDE
+    if len(preorder) < table_end:
+        raise Rejected('preorder 元件记录不完整')
+    tail = preorder[table_end:]
+    if not tail:
+        raise Rejected('preorder_return 缺下标正文')
+    if not tail.startswith(PREORDER_ORDER_TAG):
+        raise Rejected('preorder_return 下标正文标记不符')
+    payload = tail[len(PREORDER_ORDER_TAG):]
+    if len(payload) != order_count * PREORDER_INDEX.size:
+        raise Rejected('preorder 下标正文长度不符')
+    indices = tuple(index for (index,) in PREORDER_INDEX.iter_unpack(payload))
+    if any(index < 0 or index >= record_count for index in indices):
+        raise Rejected('preorder 元件下标越界')
+    if len(set(indices)) != record_count:
+        raise Rejected('preorder 元件下标重复')
+    return indices
 
 
 def component(record: bytes):

@@ -1,0 +1,39 @@
+diff --git a/stream_capture_v6.h b/stream_capture_v6.h
+index 78d6ffb..8387eda 100644
+--- a/stream_capture_v6.h
++++ b/stream_capture_v6.h
+@@ -175,9 +175,33 @@ static inline bool sc_preorder(sc_writer* writer, unsigned request, sc_phase pha
+     (void)records;
+     (void)size;
+     if (phase == SC_PREORDER_RETURN) {
+-        sc_nim nested;
++        static const char order_tag[] = "TCORDER1";
++        const size_t tag_size = sizeof order_tag - 1;
++        sc_nim nested, order;
+         memcpy(&nested, prefix + 24 + 0x80, sizeof nested);
++        memcpy(&order, prefix + 24, sizeof order);
+         if (!sc_sequence(nested, &records, &size)) return false;
++
++        /* The original sequence is still live here. Saved process pointers
++           cannot supply its elements offline. */
++        const size_t remaining = SC_FILE_LIMIT - SC_HEADER_SIZE - sizeof prefix - size;
++        if (remaining < tag_size || order.size > (remaining - tag_size) / sizeof(int64_t)) {
++            free(records);
++            return false;
++        }
++        const size_t order_size = (size_t)order.size * sizeof(int64_t);
++        unsigned char* body = realloc(records, size + tag_size + order_size);
++        if (body == NULL) {
++            free(records);
++            return false;
++        }
++        records = body;
++        memcpy(records + size, order_tag, tag_size);
++        if (!sc_copy(records + size + tag_size, order.payload, 8, order_size)) {
++            free(records);
++            return false;
++        }
++        size += tag_size + order_size;
+     }
+     const bool ok = sc_emit(writer, request, phase, prefix, sizeof prefix, records, size);
+     free(records);

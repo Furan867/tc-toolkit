@@ -52,11 +52,17 @@ struct StaticIndexerFields {
     std::uint64_t config_payload;   // Record +0xb0.
 };
 
+struct ConstantFields {
+    std::int64_t word_size;         // Record +0xe0, which is not the emitted width for kind 90.
+    std::uint64_t config_length;    // Record +0xa8.
+};
+
 struct ComponentRecord {
     std::uint32_t index;
     std::uint32_t kind;
     std::int64_t permanent_id;
     std::optional<StaticIndexerFields> static_indexer = std::nullopt;
+    std::optional<ConstantFields> constant = std::nullopt;
 };
 
 struct Port {
@@ -87,7 +93,7 @@ struct SlotVersion {
     StateVersion version;
 };
 
-struct Constant { std::uint8_t value; };
+struct Constant { std::uint64_t value; };
 struct Input { std::uint32_t index; };
 // The preserved SI declares a fixed-width runin<net> before the emitted region.
 struct ExternalInput { std::uint32_t net; };

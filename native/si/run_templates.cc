@@ -18,10 +18,10 @@ enum class Kind : std::uint32_t {
     maker_bit_8 = 16, splitter_bit_8 = 17, not_word = 18, or_word = 19, and_word = 20, xor_word = 23,
     switch_word = 25, equal_word = 26, less_unsigned_word = 27, less_signed_word = 28,
     neg_word = 29, div_word = 32, lsl_word = 33, lsr_word = 34, asr_word = 37,
-    mux = 42, delay_line_word = 55,
+    mux = 42, constant = 46, delay_line_word = 55,
     level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, custom = 78,
     cc_input_buffer = 80, probe_wire_bit = 84,
-    static_indexer = 101, mod_word = 108, static_indexer_config = 117,
+    static_value = 90, static_indexer = 101, mod_word = 108, static_indexer_config = 117,
 };
 
 void require(bool condition, std::string_view message) {
@@ -40,6 +40,10 @@ struct Net {
 };
 
 constexpr std::uint32_t unconnected_net = 1;
+
+bool is_constant_source(Kind kind) {
+    return kind == Kind::off || kind == Kind::on || kind == Kind::constant || kind == Kind::static_value;
+}
 
 bool is_static_indexer(Kind kind) {
     return kind == Kind::static_indexer || kind == Kind::static_indexer_config;
@@ -93,6 +97,15 @@ public:
             require(saved_static_indexers_.emplace(binding.record_index, binding.lsb_offset).second,
                     "duplicate saved static indexer binding");
         }
+        for (const auto& binding : bindings_.saved_constants) {
+            const auto& component = record(binding.record_index);
+            const auto gate = kind(binding.record_index);
+            require((gate == Kind::constant || gate == Kind::static_value) &&
+                    component.permanent_id == binding.permanent_id,
+                    "saved constant binding identity mismatch");
+            require(saved_constants_.emplace(binding.record_index, binding.setting).second,
+                    "duplicate saved constant binding");
+        }
         std::set<LevelInputField> fields;
         std::set<std::uint32_t> replay_indices;
         for (const auto& binding : bindings_.level_inputs) {
@@ -128,8 +141,9 @@ public:
             require(pin_map.emplace(port.pin, &port).second, "duplicate port binding");
             const auto port_kind = kind(port.record_index);
             if (port_kind == Kind::custom || port_kind == Kind::probe_wire_bit) continue;
-            // Kind 117's in1/in2 describe a shape even when wired to another record.
-            if (!output && (port.pin == 1 || port.pin == 2) && port_kind == Kind::static_indexer_config) continue;
+            // Shape-only pins do not read or publish a run-time value.
+            if ((!output && (port.pin == 1 || port.pin == 2) && port_kind == Kind::static_indexer_config) ||
+                (output && port.pin == 1 && port_kind == Kind::static_value)) continue;
             if (port_kind == Kind::cc_input_buffer && (port.net <= unconnected_net || port.bits == 0)) {
                 require(!output && port.pin == 0 && port.net == unconnected_net && port.bits == 0,
                         "invalid input buffer disconnected port at record " + std::to_string(port.record_index));
@@ -175,6 +189,9 @@ public:
                     require(bound != output_boundaries_.end() && bound->second.complete,
                             "unknown input buffer boundary readers at record " + std::to_string(driver));
                     external_output = true;
+                } else if (is_constant_source(kind(driver)) && bound != output_boundaries_.end()) {
+                    external_output = bound->second.complete &&
+                                      (kind(driver) == Kind::static_value || bound->second.has_out_of_region_readers);
                 } else if (kind(driver) == Kind::static_indexer) {
                     external_output = bound != output_boundaries_.end();
                 } else if (kind(driver) == Kind::static_indexer_config) {
@@ -491,6 +508,39 @@ private:
         }
     }
 
+    std::int64_t saved_constant_setting(std::uint32_t index) const {
+        const auto setting = saved_constants_.find(index);
+        require(setting != saved_constants_.end(), "unbound saved constant setting");
+        return setting->second;
+    }
+
+    void emit_constant(const ComponentRecord& component) {
+        arity(0, 1);
+        const auto net = output_net(0);
+        const auto& fields = component.constant;
+        require(fields && fields->config_length == 1 && net > unconnected_net &&
+                fields->word_size == nets_.at(net).bits, "unsupported saved constant fields or output width");
+        const auto bits = nets_.at(net).bits;
+        auto value = static_cast<std::uint64_t>(saved_constant_setting(component.index));
+        if (bits < 64) value &= (std::uint64_t{1} << bits) - 1;
+        publish(0, define(static_cast<Width>(bits), Constant{value}));
+    }
+
+    void emit_static_value(const ComponentRecord& component) {
+        arity(0, 2);
+        const auto net = output_net(0);
+        const auto out = pins_.at(component.index).out.find(1);
+        require(out != pins_.at(component.index).out.end(), "missing static value shape pin");
+        const auto& shape = *out->second;
+        const auto setting = saved_constant_setting(component.index);
+        require(component.constant && component.constant->config_length == 1 &&
+                net > unconnected_net && nets_.at(net).bits == 64 &&
+                shape.net > unconnected_net && !nets_.contains(shape.net) &&
+                is_unsigned_value_width(shape.bits) && setting == shape.bits,
+                "unsupported static value publication or shape pin");
+        publish(0, define(Width::u64, Constant{static_cast<std::uint64_t>(setting)}));
+    }
+
     void emit_action() {
         const auto record = action_.record_index;
         switch (kind(record)) {
@@ -499,12 +549,16 @@ private:
             require(this->record(record).permanent_id == 0, "unsupported empty record");
             return;
         case Kind::off:
-            arity(0, 1);
-            publish(0, define(Width::u1, Constant{0}));
-            return;
         case Kind::on:
             arity(0, 1);
-            publish(0, define(Width::u1, Constant{1}));
+            require(output_net(0) > unconnected_net, "unconnected bit constant output");
+            publish(0, define(Width::u1, Constant{kind(record) == Kind::on ? 1u : 0u}));
+            return;
+        case Kind::constant:
+            emit_constant(this->record(record));
+            return;
+        case Kind::static_value:
+            emit_static_value(this->record(record));
             return;
         case Kind::not_bit:
             arity(1, 1);
@@ -674,6 +728,7 @@ private:
     std::map<std::uint32_t, LevelInputBinding> level_inputs_;
     std::map<std::uint32_t, std::int64_t> saved_static_indexers_;
     std::map<std::uint32_t, const ParentActionBinding*> parents_;
+    std::map<std::uint32_t, std::int64_t> saved_constants_;
     std::map<std::pair<std::uint32_t, std::uint32_t>, BoundaryReaders> output_boundaries_;
     SemanticGraph graph_;
     std::map<std::uint32_t, ComponentRecord> records_;

@@ -186,7 +186,9 @@ struct CheckedGraph {
                     const Width width = definition.width;
                     std::visit(Visit{
                         [&](const Constant& constant) {
-                            check(width != Width::u1 || constant.value <= 1, "U1 constant out of range");
+                            const auto bits = static_cast<std::uint32_t>(width);
+                            check(bits == 64 || (constant.value >> bits) == 0,
+                                  "constant out of range for value width");
                         },
                         [&](const Input& input) { inputs.add(input.index, width); },
                         [](const ExternalInput&) {},

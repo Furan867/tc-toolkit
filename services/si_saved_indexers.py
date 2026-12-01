@@ -1,4 +1,4 @@
-"""Recover static-indexer settings from digest-bound archived circuit saves."""
+"""Recover component settings from digest-bound archived circuit saves."""
 
 from collections import defaultdict
 from dataclasses import dataclass
@@ -17,6 +17,7 @@ class SavedComponent:
     settings: tuple[int, ...]
     bits: int
     custom_id: int | None
+    custom_explicit_word_sizes: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -99,11 +100,12 @@ def parse_saved_board(name: str, data: bytes) -> SavedBoard:
             reader.skip_string()
             reader.skip_string()
         child_id = None
+        explicit_word_sizes = ()
         if kind == 78:
             child_id, = reader.read('q')
-            reader.take(16 * reader.count())
+            explicit_word_sizes = tuple(reader.read('qq') for _ in range(reader.count()))
         components.append(SavedComponent(kind, (x, y, rotation), permanent_id,
-                                         settings, bits, child_id))
+                                         settings, bits, child_id, explicit_word_sizes))
     count, = reader.read('q')
     if not 0 <= count <= len(payload) // 9:
         raise Rejected(f'{name}: invalid saved wire count {count}')
@@ -157,37 +159,55 @@ def read_archived_saved_boards(run_dir: Path, archive: RunArchive,
         raise Rejected(f'{plan_path}: invalid archived save plan or receipt: {error}') from error
 
 
-def saved_static_indexers(boards: tuple[SavedBoard, ...], records: tuple[bytes, ...],
-                          indices: set[int]) -> dict[int, SavedStaticIndexer]:
+class SavedComponentBindings:
     """Match runtime instances by parent chain, geometry and XORed permanent ID."""
-    by_custom_id = {board.custom_id: board for board in boards}
-    if len(by_custom_id) != len(boards):
-        raise Rejected('duplicate custom identifier in staged circuit saves')
-    roots = [board for board in boards if board.name.startswith('architecture/')]
-    if len(roots) != 1:
-        raise Rejected('missing or ambiguous architecture root save')
-    by_runtime_id = defaultdict(list)
-    for index, raw in enumerate(records):
-        by_runtime_id[component(raw)[1]].append(index)
-    bindings: dict[int, tuple[SavedBoard, SavedComponent]] = {}
 
-    def bind(index: int, active: frozenset[int]) -> tuple[SavedBoard, SavedComponent]:
-        if index in bindings:
-            return bindings[index]
+    def __init__(self, boards: tuple[SavedBoard, ...], records: tuple[bytes, ...]):
+        self._records = records
+        self._by_custom_id = {board.custom_id: board for board in boards}
+        if len(self._by_custom_id) != len(boards):
+            raise Rejected('duplicate custom identifier in staged circuit saves')
+        roots = [board for board in boards if board.name.startswith('architecture/')]
+        if len(roots) != 1:
+            raise Rejected('missing or ambiguous architecture root save')
+        self._root, = roots
+        self._by_runtime_id = defaultdict(list)
+        for index, raw in enumerate(records):
+            self._by_runtime_id[component(raw)[1]].append(index)
+        self._bindings: dict[int, tuple[SavedBoard, SavedComponent]] = {}
+
+    def component(self, index: int) -> SavedComponent:
+        if not 0 <= index < len(self._records):
+            raise Rejected(f'#{index}: missing runtime record')
+        return self._bind(index, frozenset())[1]
+
+    def parent(self, index: int) -> SavedComponent:
+        if not 0 <= index < len(self._records):
+            raise Rejected(f'#{index}: missing runtime record')
+        parent_id, = unpack_from('<q', self._records[index], 0x10)
+        return self.component(self._parent_index(index, parent_id))
+
+    def _parent_index(self, index: int, parent_id: int) -> int:
+        parents = self._by_runtime_id.get(parent_id, ())
+        if not parent_id or len(parents) != 1 or component(self._records[parents[0]])[0] != 78:
+            raise Rejected(f'#{index}: missing or ambiguous custom parent {parent_id}')
+        return parents[0]
+
+    def _bind(self, index: int, active: frozenset[int]) -> tuple[SavedBoard, SavedComponent]:
+        if index in self._bindings:
+            return self._bindings[index]
         if index in active:
             raise Rejected(f'#{index}: cyclic saved component parent chain')
-        raw = records[index]
+        raw = self._records[index]
         kind, permanent_id = component(raw)
         parent_id, = unpack_from('<q', raw, 0x10)
-        board = roots[0]
+        board = self._root
         if parent_id:
-            parents = by_runtime_id[parent_id]
-            if len(parents) != 1 or component(records[parents[0]])[0] != 78:
-                raise Rejected(f'#{index}: missing or ambiguous custom parent {parent_id}')
-            owner, parent = bind(parents[0], active | {index})
-            if parent.custom_id not in owner.dependencies or parent.custom_id not in by_custom_id:
+            owner, parent = self._bind(self._parent_index(index, parent_id), active | {index})
+            if (parent.custom_id not in owner.dependencies
+                    or parent.custom_id not in self._by_custom_id):
                 raise Rejected(f'#{index}: missing staged custom dependency {parent.custom_id}')
-            board = by_custom_id[parent.custom_id]
+            board = self._by_custom_id[parent.custom_id]
         position = unpack_from('<hhB', raw, 2)
         matches = [item for item in board.components if item.kind == kind
                    and item.position == position]
@@ -196,18 +216,20 @@ def saved_static_indexers(boards: tuple[SavedBoard, ...], records: tuple[bytes, 
         saved, = matches
         if kind == 78 and saved.custom_id != unpack_from('<q', raw, 0x188)[0]:
             raise Rejected(f'#{index}: saved custom identifier mismatch')
-        bindings[index] = board, saved
-        return bindings[index]
+        self._bindings[index] = board, saved
+        return self._bindings[index]
 
+
+def saved_static_indexers(boards: tuple[SavedBoard, ...], records: tuple[bytes, ...],
+                          indices: set[int]) -> dict[int, SavedStaticIndexer]:
+    bindings = SavedComponentBindings(boards, records)
     result = {}
     for index in sorted(indices):
-        if not 0 <= index < len(records):
-            raise Rejected(f'#{index}: missing static-indexer record')
+        saved = bindings.component(index)
         raw = records[index]
         kind, permanent_id = component(raw)
         if kind != 101:
             raise Rejected(f'#{index}: wrong kind for saved static-indexer binding')
-        _, saved = bind(index, frozenset())
         count, = unpack_from('<Q', raw, 0xa8)
         output_bits, = unpack_from('<q', raw, 0xe0)
         if len(saved.settings) != count or count != 1 or saved.bits != output_bits:

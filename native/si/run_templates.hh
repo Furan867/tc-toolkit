@@ -54,6 +54,12 @@ struct SharedBusBinding {
     std::vector<std::uint32_t> contributors;
 };
 
+struct SavedConstantBinding {
+    std::uint32_t record_index;
+    std::int64_t permanent_id;
+    std::int64_t setting;
+};
+
 struct RunTemplateBindings {
     RequestIdentity request;
     std::vector<LevelInputBinding> level_inputs;
@@ -68,6 +74,7 @@ struct RunTemplateBindings {
     std::vector<ParentActionBinding> parent_actions = {};
     // A projected bus includes the complete contributor set in native emission order.
     std::vector<SharedBusBinding> shared_buses = {};
+    std::vector<SavedConstantBinding> saved_constants = {};
 };
 
 // An omitted output binding leaves its external readers unknown. For a shared net,

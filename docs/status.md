@@ -3,8 +3,9 @@
 
 顶层恢复顺序为[项目战略](strategy.md)、[技术设计](notes/2026-11-29-tc-execution-plan-design.md)、[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)。执行边界见[协同规约 §8](../.pi/prompts/dev-mode-v2.1.md#8-状态与恢复)。
 
-## 当前停点：逻辑模板与共享需求规划通过离线验收
+## 当前停点：推进 RV32IM 独立发射
 
+- 从 `main@58e0d37` 接续待办 `#93`，推进多组延迟元件的状态绑定、RV32IM 离线验收入口和归档覆盖。
 - 当前阶段完整替换 `mode_run` 电路发射，按模板与公共机制分批，完整覆盖独立验收。优化沿用已知热点和既定算法，在相关语义等价后并行验证按需计算、条件专门化和执行计划搜索。跨 tick 独立取证。[TC-SI 研究](notes/2026-12-01-si-generation/TC-SI.md) · [归档复跑](../tmp/si-emitter-review-P6BFtx/check.log)
 - Counter request 4 已用[共用框架](superpowers/plans/2026-12-01-shared-run-interface.md)离线生成原序与自动按需两版，各过 383 拍 simplexc/O2 对照。外围和 refresh 保持原字节。人工图规划器的 18 项判据、32 拍样本已验收。自动规划入口合入 `f0664fa`。[复跑](../tmp/shared-run/auto-review-u7gwpz/check.log)
 - 五种一位逻辑门已验真值表、拒绝用例与 Counter 回归。[复跑](../tmp/shared-run/gate-review-DOcfHI/)
@@ -17,8 +18,7 @@
 - **E1/E2 已结案。** 顺序深拷与关键链分离、早晚动作和共享累积作为输入与语义证据。E2 超时，只收经复核的静态证据。[E1](../tmp/gen-seam/e1-review-susuSR/check.log) · [E2](../tmp/gen-seam/e2-review-sB3oX6/check.log)
 - **B1 离线已验收。** 已核旧收据及 B1.2 v3 的 21 项判据。正式 A/A 待接线冻结和单独实机授权。[旧收据复算](../tmp/post-g1/b1-review-2l4xn4/check.log) · [B1.2](../tmp/gen-seam/b12-final-CUut2p/check.log)
 - **P1/H1 已结案。** P1 保留候选来源的部分证据。H1 为固定源手选根的离线记录，未派 H2。[P1](../tmp/post-g1/p1/evidence.md) · [H1](../tmp/post-g1/h1/evidence.md)
-- **G1 结案未通过。** [复核](notes/2026-11-29-g1-s1-acceptance.md)保留错读者与私有槽缺口。原版 SI 生成报告旧单超时（todo `#3/#4`）。
-- 当前主线为 `main`。
+- **G1 结案未通过。** [复核](notes/2026-11-29-g1-s1-acceptance.md)保留错读者与私有槽缺口。
 
 ## 已验收资产（不重做）
 

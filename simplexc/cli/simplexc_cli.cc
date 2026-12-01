@@ -38,6 +38,7 @@
 #include "frontend/parser.hh"
 #include "sema/analyze.hh"
 #include "sema/bit_broadcast.hh"
+#include "sema/division_demand.hh"
 
 namespace sx = simplexc;
 namespace cg = simplexc::codegen;
@@ -387,7 +388,8 @@ void usage() {
                "用法：simplexc-cli --src <file.si> [--stdlib <stdlib_prefix.si>] [--out <blob>]\n"
                "                    [--ir-out <ll>] [--obj-out <coff>] [--elements-out <el.tsv>]\n"
                "                    [--offsets-out <json>] [--debug-info] [--objs-dir simplexc/build/objs]\n"
-               "                    [--entry 0xXXXX] [--fold-bit-broadcasts] [--list-unsupported] [--verbose]\n");
+               "                    [--entry 0xXXXX] [--fold-bit-broadcasts] [--division-demand]\n"
+               "                    [--list-unsupported] [--verbose]\n");
 }
 
 }  // namespace
@@ -396,7 +398,7 @@ int main(int argc, char** argv) {
   std::string src, stdlib_path, out_path, ir_path, obj_path, elements_path, offsets_path;
   std::string objs_dir = "simplexc/build/objs";
   bool list_unsupported = false, verbose = false, timing = false, debug_info = false;
-  bool fold_bit_broadcasts = false;
+  bool fold_bit_broadcasts = false, division_demand = false;
   uint64_t entry_override = 0;
   bool has_entry_override = false;
 
@@ -429,6 +431,8 @@ int main(int argc, char** argv) {
       debug_info = true;
     } else if (a == "--fold-bit-broadcasts") {
       fold_bit_broadcasts = true;
+    } else if (a == "--division-demand") {
+      division_demand = true;
     } else if (a == "--stdlib") {
       const char* p = need("--stdlib");
       if (!p) return 2;
@@ -566,6 +570,11 @@ int main(int argc, char** argv) {
         }
         std::cerr << "[cli] bit broadcasts folded=" << folded.size() << '\n';
       }
+    }
+    if (division_demand) {
+      const auto report = sm::gate_shared_division(hir);
+      if (report.empty()) std::cerr << "[division-demand] no matching stable U32 quotient/remainder\n";
+      for (const auto& decision : report) std::cerr << "[division-demand] " << decision << '\n';
     }
     cg::CodegenOptions copts;
     copts.debug_info = debug_info;

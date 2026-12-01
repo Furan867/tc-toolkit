@@ -171,6 +171,7 @@ set_source_files_properties("${SIMPLEXC_OBJ}/assemble.o"
 add_executable(simplexc_cli
   "${SIMPLEXC_ROOT}/simplexc/cli/simplexc_cli.cc"
   "${SIMPLEXC_DIR}/sema/bit_broadcast.cc"
+  "${SIMPLEXC_DIR}/sema/division_demand.cc"
   ${SIMPLEXC_CORE_SOURCES}
   "${SIMPLEXC_OBJ}/assemble.o")
 set_target_properties(simplexc_cli PROPERTIES EXCLUDE_FROM_ALL TRUE)

@@ -62,6 +62,7 @@ class FamilyRecord:
     fields: tuple[int, int, int] | None = None
     lsb_offset: int | None = None
     saved_constant: SavedConstant | None = None
+    static_eval_fields: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,8 @@ class FamilySpec:
     check_reference: Callable[[FamilyRecord, list[str]], None]
     observed_outputs: Callable[[FamilyRecord], tuple[RunPort, ...]] | None = None
     prepare: Callable[[RunArchive, Path, tuple[FamilyRecord, ...]], Mapping[int, SavedConstant]] | None = None
+    configuration_inputs: Callable[[FamilyRecord], tuple[RunPort, ...]] | None = None
+    prepare_record: Callable[[bytes, FamilyRecord], FamilyRecord] | None = None
 
 
 @dataclass(frozen=True)
@@ -96,8 +99,10 @@ def require(condition: bool, reason: str) -> None:
         raise Rejected(reason)
 
 
-def observed_order(archive: RunArchive, families: Mapping[int, FamilySpec]
+def observed_order(archive: RunArchive, families: Mapping[int, FamilySpec] | None = None
                    ) -> tuple[ObservedAction, ...]:
+    if families is None:
+        families = LEGACY_FAMILIES
     lines = archive.source[slice(*archive.run_span)].decode('utf-8').splitlines()
     order = []
     seen = set()
@@ -177,8 +182,15 @@ def prepare_families(archive, run_dir, records, families):
         require(configs.keys() <= {row.index for row in rows},
                 'saved constant binding references a record outside its family selection')
         saved.update(configs)
-    return tuple(replace(row, saved_constant=saved[row.index]) if row.index in saved else row
-                 for row in records)
+    prepared = []
+    for row in records:
+        prepare_record = families[row.kind].prepare_record
+        if prepare_record is not None:
+            row = prepare_record(archive.records[row.index], row)
+        if row.index in saved:
+            row = replace(row, saved_constant=saved[row.index])
+        prepared.append(row)
+    return tuple(prepared)
 
 
 def legacy_shape(index, by_record, by_net, offset):
@@ -214,7 +226,15 @@ def bind_ports(archive, run_dir, records, denied, families):
                 inputs = (bound.input,)
                 outputs = (bound.output,)
             else:
-                inputs = tuple(ports.input(port, identity=identity) for port in row.inputs)
+                configure = families[row.kind].configuration_inputs
+                configuration = () if configure is None else configure(row)
+                require(len(set(configuration)) == len(configuration)
+                        and set(configuration) <= set(row.inputs),
+                        f'#{row.index}: invalid configuration input selection')
+                for port in configuration:
+                    ports.configuration_input(port, identity=identity)
+                inputs = tuple(ports.input(port, identity=identity) for port in row.inputs
+                               if port not in configuration)
                 outputs = tuple(ports.net(port.net, identity=identity) for port in observed)
             for port, net in zip(observed, outputs, strict=True):
                 if len(net.drivers) != 1 or net.settlement is not None:
@@ -276,9 +296,15 @@ def prepared_text(archive, selection):
     rows.extend((port.record_index, port.direction, port.pin, port.net, port.bits) for port in ports)
     rows.extend([('slots', 0), ('actions', len(records))])
     rows.extend((row.index, row.phase) for row in records)
-    saved = [row for row in records if row.fields is not None]
+    saved = [row for row in records if row.lsb_offset is not None]
     rows.append(('saved_static_indexers', len(saved)))
     rows.extend((*row.fields, row.index, row.permanent_id, row.lsb_offset) for row in saved)
+    configured = [row for row in records if row.fields is not None and row.lsb_offset is None]
+    rows.append(('configured_static_indexers', len(configured)))
+    rows.extend((row.index, *row.fields) for row in configured)
+    static_evals = [row for row in records if row.static_eval_fields is not None]
+    rows.append(('static_evals', len(static_evals)))
+    rows.extend((row.index, *row.static_eval_fields) for row in static_evals)
     constants = [row for row in records if row.saved_constant is not None]
     rows.append(('saved_constants', len(constants)))
     for row in constants:
@@ -409,8 +435,11 @@ def expected_outputs(selection, values, families):
     nets = dict(zip(selection.external, values, strict=True))
     results = []
     for row in selection.records:
-        inputs = {port.pin: nets[port.net] if port.net > 1 else 0 for port in row.inputs}
-        outputs = families[row.kind].evaluate(row, inputs)
+        spec = families[row.kind]
+        configuration = () if spec.configuration_inputs is None else spec.configuration_inputs(row)
+        inputs = {port.pin: nets[port.net] if port.net > 1 else 0 for port in row.inputs
+                  if port not in configuration}
+        outputs = spec.evaluate(row, inputs)
         observed = tuple(port for port in row.outputs
                          if (row.index, port.pin) in selection.outside_readers)
         require(outputs.keys() == {port.pin for port in observed},
@@ -552,8 +581,8 @@ def execute(args):
         check_bus_read_prefix(archive, driver, work, cli, selection, bindings, raw_reference)
     if args.registry is None and args.selection == 'both':
         check_isolated_shift(candidate_archive, driver, work, cli, selection, bindings, raw_reference)
-    internal_reads = sum(port.net > 1 and port.net not in selection.external
-                         for row in selection.records for port in row.inputs)
+    internal_reads = sum(isinstance(pin, ConnectedInput) and pin.port.net not in selection.external
+                         for row in selection.records for pin in bindings[row.index].inputs)
     print(f'PASS {args.selection}: requested={len(indices)} executed={len(selection.records)} '
           f'rejected={len(denied)} external_nets={len(selection.external)} '
           f'internal_reads={internal_reads} elapsed={perf_counter() - start:.3f}s')
@@ -651,7 +680,7 @@ def check_negatives(archive, driver, work, selection, reference, families):
     packet = prepared_text(archive, selection)
     tests = [('version', packet.replace('prepared_run 1\n', 'prepared_run 0\n', 1),
               'unsupported PreparedRequest format version')]
-    slices = [row for row in selection.records if row.fields is not None]
+    slices = [row for row in selection.records if row.lsb_offset is not None]
     if slices:
         row = slices[0]
         line = ' '.join(map(str, (*row.fields, row.index, row.permanent_id, row.lsb_offset)))

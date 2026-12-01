@@ -18,13 +18,15 @@ from check_run_families import (
     reference_body, require, sha,
 )
 from services.si_archive import component, export_run_archive
-from services.si_port_bindings import classify_shared_actions
+from services.si_port_bindings import _phase, classify_shared_actions
 
 
 TAILS = [(16, 1, 2880), (16, 2, 2730), (16, 3, 1726), (14, 0, 1648)]
 ALIAS_WRITER = 198
 ALIAS_READER = 212
 HALT_OFFSET = PAGE_SIZE - 8
+SHARED_COUNTS = {0: 1, 51: 1, 78: 41, 84: 44, 85: 6}
+PROBE_KINDS = {51, 84, 85}
 
 
 def tail_statements(net):
@@ -34,7 +36,8 @@ def tail_statements(net):
 
 def check_roles(rows, bodies):
     counts = Counter(row.role for row in rows)
-    require(len(rows) == 86, f'unexpected classification count {len(rows)}')
+    require(len(rows) == sum(SHARED_COUNTS.values()),
+            f'unexpected classification count {len(rows)}')
     require(not counts['unknown'], f'unknown actions: {counts["unknown"]}; see actions.tsv')
     for row in rows:
         aliases = sorted((bus.owner.pin, bus.owner.net) for bus in row.buses
@@ -198,14 +201,18 @@ def execute(root, cli, work):
             print(f'UNKNOWN #{row.record_index}: {row.diagnostic}', flush=True)
     (work / 'actions.tsv').write_text('\n'.join(table) + '\n', encoding='utf-8')
     coverage = Counter(archive.records[row.record_index][0] for row in rows)
-    require(coverage == {0: 1, 78: 41, 84: 44}, f'changed fixed cohort {coverage}')
+    require(coverage == SHARED_COUNTS, f'changed fixed cohort {coverage}')
     bodies = reference_body(archive, order)
     check_roles(rows, bodies)
+    refresh = _phase(archive, 'refresh')
+    populated = {statement.action.record_index for statement in refresh.statements}
+    probes = {row.record_index for row in rows if archive.records[row.record_index][0] in PROBE_KINDS}
+    require(not probes.intersection(populated | refresh.late),
+            'native probe classification disagrees with archived refresh')
     shifted = classify_shared_actions(root, native_archive, tuple(a.index for a in order),
-                                      late=frozenset({16}))
-    bad = [row for row in shifted if row.role == 'unknown']
-    require(any(row.record_index == 16 and row.diagnostic for row in bad),
-            'unsupported parent action phase did not produce an unknown result')
+                                      late=frozenset({16, 65, 78}))
+    bad = {row.record_index for row in shifted if row.role == 'unknown' and row.diagnostic}
+    require({16, 65, 78} <= bad, 'late parent or probe failed to produce an unknown result')
     buses = tuple(bus for row in rows for bus in row.buses if bus.owner.record_index == row.record_index)
     require([(b.owner.record_index, b.owner.pin, b.owner.net) for b in buses] == TAILS,
             'unexpected parent-owned tails')

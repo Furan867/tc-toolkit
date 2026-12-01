@@ -43,6 +43,26 @@ void emit_fixture(std::istream& input, const char* origins_path) {
         record->second->static_indexer = fields;
         bindings.saved_static_indexers.push_back(saved);
     }
+    const auto configured_count = count(input, "configured_static_indexers", 4096);
+    for (std::uint32_t entry = 0; entry < configured_count; ++entry) {
+        std::uint32_t index = 0;
+        StaticIndexerFields fields{};
+        read(input, index, fields.output_bits, fields.config_length, fields.config_payload);
+        const auto record = records.find(index);
+        require(record != records.end() && record->second->kind == 117 && !record->second->static_indexer,
+                "invalid configured static indexer binding record");
+        record->second->static_indexer = fields;
+    }
+    const auto static_eval_count = count(input, "static_evals", 4096);
+    for (std::uint32_t entry = 0; entry < static_eval_count; ++entry) {
+        std::uint32_t index = 0;
+        ConstantFields fields{};
+        read(input, index, fields.word_size, fields.config_length);
+        const auto record = records.find(index);
+        require(record != records.end() && record->second->kind == 94 && !record->second->constant,
+                "invalid static eval binding record");
+        record->second->constant = fields;
+    }
     bindings.saved_constants.resize(count(input, "saved_constants", 4096));
     for (auto& saved : bindings.saved_constants) {
         ConstantFields fields{};

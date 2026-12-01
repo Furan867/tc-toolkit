@@ -190,6 +190,69 @@ class PortBindingsTest(unittest.TestCase):
                 with self.assertRaisesRegex(PortBindingRejected, 'no refresh publication'):
                     incomplete.net(number, identity=self.identity)
 
+    def test_splitter_bit_4_unused_fourth_pin_publishes_u1(self):
+        for record, number, run_line, refresh_line in (
+            (291, 3332, 8323, 2997), (413, 3336, 6777, 656),
+            (507, 3354, 8152, 2699), (550, 3355, 8138, 2676),
+        ):
+            with self.subTest(record=record):
+                net = self.net(number)
+                driver, = net.drivers
+                self.assertEqual((driver.port.record_index, driver.port.pin, driver.port.bits),
+                                 (record, 3, 2))
+                self.assertEqual(net.boundary.readers, ())
+                self.assertEqual(driver.run_definition.line, run_line)
+                self.assertEqual(driver.refresh_stores[0].line, refresh_line)
+        source = self.archive.source.split(b'\n')
+        source[6777 - 1] = source[6777 - 1].replace(b'>> 3', b'>> 2')
+        wrong_lane = self.replace_source_evidence(source)
+        with self.assertRaisesRegex(PortBindingRejected, 'unrecognized value write'):
+            wrong_lane.net(3336, identity=self.identity)
+        source = self.archive.source.split(b'\n')
+        source[656 - 1] = source[656 - 1].replace(b'U1 ', b'U2 ')
+        wrong_refresh = self.replace_source_evidence(source)
+        with self.assertRaisesRegex(PortBindingRejected, 'unknown pin or refresh publication'):
+            wrong_refresh.net(3336, identity=self.identity)
+
+    def test_configured_indexer_shape_links_are_not_runtime_inputs(self):
+        pins = [port for port in self.archive.ports if port.direction == 'in'
+                and self.archive.records[port.record_index][0] == 117]
+        configurations = [port for port in pins if port.pin in (1, 2)]
+        self.assertEqual(len(configurations), 26)
+        for port in configurations:
+            with self.subTest(record=port.record_index, pin=port.pin):
+                self.bindings.configuration_input(port, identity=self.identity)
+        data = next(port for port in pins if port.record_index == 265 and port.pin == 0)
+        with self.assertRaisesRegex(PortBindingRejected, 'unrecognized.*configuration input'):
+            self.bindings.configuration_input(data, identity=self.identity)
+        offset = next(port for port in configurations if port.record_index == 265 and port.pin == 2)
+        source = self.archive.source.split(b'\n')
+        index = next(i for i, line in enumerate(source) if b'var vid2028 =' in line)
+        source[index] = source[index].replace(b'vid2020', b'vid878 ')
+        mutated = self.replace_source_evidence(source)
+        with self.assertRaisesRegex(PortBindingRejected, 'configuration net 878 has runtime accesses'):
+            mutated.configuration_input(offset, identity=self.identity)
+
+    def test_assembly_probe_boundary_requires_empty_run_and_refresh(self):
+        net = self.net(990)
+        self.assertEqual([(driver.port.record_index, driver.port.pin) for driver in net.drivers],
+                         [(80, 0)])
+        self.assertEqual(net.boundary.readers, ())
+        self.assertEqual([(pin.port.record_index, pin.port.pin, pin.role)
+                          for pin in net.boundary.passive_inputs], [(78, 0, 'probe')])
+        for mode_offset in (self.archive.run_span[0], self.archive.refresh_span[0]):
+            with self.subTest(mode_offset=mode_offset):
+                source = self.archive.source.split(b'\n')
+                start = self.archive.source[:mode_offset].count(b'\n')
+                index = next(i for i in range(start, len(source))
+                             if b'// 78 com_probe_wire_asm' in source[i])
+                self.assertFalse(source[index + 1].strip())
+                witness = b'x'
+                source[index + 1] = witness.ljust(len(source[index + 1]))
+                mutated = self.replace_source_evidence(source)
+                with self.assertRaisesRegex(PortBindingRejected, 'unknown reader boundary at #78'):
+                    mutated.net(990, identity=self.identity)
+
     def test_2875_is_direct_with_parent_alias_and_no_tail(self):
         net = self.net(2875)
         driver, = net.drivers

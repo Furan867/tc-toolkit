@@ -174,11 +174,23 @@ _STATE_STORE = re.compile(r'^store\(#SIMULATION_STATE \+ (\d+), ')
 _VALIDITY = re.compile(r'\bzid(\d+)\b')
 _ACCUMULATOR = re.compile(r'\band_field_id(\d+)\b')
 _FAMILY_NAMES = {80: 'com_cc_input_buffer', 101: 'com_static_indexer'}
-_PASSIVE_INPUTS: dict[tuple[int, str], Literal['parent', 'probe']] = {
-    (78, 'com_custom'): 'parent',
-    (84, 'com_probe_wire_bit'): 'probe',
-    (85, 'com_probe_wire_word'): 'probe',
-}
+_PROBE_NAMES = {51: 'com_probe_wire_asm', 84: 'com_probe_wire_bit', 85: 'com_probe_wire_word'}
+_NO_ALLOC = _Descriptor(0, (1, 256, 1))
+
+
+def _probe_shape(kind: int, ports: list[RunPort], descriptors: dict[RunPort, _Descriptor]) -> bool:
+    pins = {(port.direction, port.pin): port for port in ports}
+    expected = {('in', 0), ('in', 1)} if kind == 51 else {('in', 0)}
+    if len(ports) != len(expected) or pins.keys() != expected:
+        return False
+    data = pins['in', 0]
+    widths = {51: (32,), 84: (1,), 85: (4, 32)}
+    if data.net <= 1 or data.bits not in widths[kind] or descriptors[data].tag not in (0, 1):
+        return False
+    if kind != 51:
+        return True
+    config = pins['in', 1]
+    return config.net == 1 and config.bits == 0 and descriptors[config] == _NO_ALLOC
 
 
 def _require(condition: bool, reason: str) -> None:
@@ -291,6 +303,9 @@ class PortBindings:
         self._ancestors = _ancestors(archive.records)
         self._run = _phase(archive, 'run')
         self._refresh = _phase(archive, 'refresh')
+        self._records_with_statements = {statement.action.record_index
+                                         for phase in (self._run, self._refresh)
+                                         for statement in phase.statements}
         self._by_net: dict[int, list[RunPort]] = defaultdict(list)
         self._by_record: dict[int, list[RunPort]] = defaultdict(list)
         for port in archive.ports:
@@ -341,6 +356,40 @@ class PortBindings:
         _require(port.direction == 'in' and port in self._by_record.get(port.record_index, ()),
                  'input pin is not part of the request')
         return self._input(port)
+
+    def configuration_input(self, port: RunPort, *, identity: RequestIdentity) -> None:
+        self._check_identity(identity)
+        index = port.record_index
+        _require(port.direction == 'in' and port.pin in (1, 2)
+                 and port in self._by_record.get(index, ()) and self._kinds[index] == 117,
+                 'unrecognized static indexer configuration input')
+        _require(self._early_kind(index, 'com_static_indexer_config'),
+                 f'#{index}: unsupported static indexer configuration phase')
+        if port.net == 1:
+            _require(port.pin == 2 and port.bits == 0 and self._descriptors[port] == _NO_ALLOC,
+                     f'#{index}: unsupported disconnected configuration pin')
+            return
+        peers = [other for other in self._by_net[port.net] if other != port]
+        _require(port.net > 1 and len(peers) == 1 and self._descriptors[port].tag == 0,
+                 f'#{index}: configuration net {port.net} is not an exclusive direct pin link')
+        source, = peers
+        source_kind = self._kinds[source.record_index]
+        name = {90: 'com_static_value', 94: 'com_static_eval'}.get(source_kind)
+        _require(source.direction == 'out' and source.pin == 1 and port.bits == source.bits
+                 and self._descriptors[port] == self._descriptors[source]
+                 and name is not None and (source_kind == 90 or port.pin == 1)
+                 and self._early_kind(source.record_index, name),
+                 f'#{index}: configuration pin {port.pin} has an unsupported shape producer')
+        _require(not self._run_mentions[port.net] and not self._refresh_loads[port.net]
+                 and not self._refresh_stores[port.net]
+                 and not re.search(rf'\b(?:vid|zid|and_field_id){port.net}\b', self._run.outside)
+                 and not re.search(rf'#SIMULATION_STATE \+ {port.net}\b', self._refresh.outside),
+                 f'#{index}: configuration net {port.net} has runtime accesses')
+
+    def _early_kind(self, index: int, name: str) -> bool:
+        return (self._run.names[index] == self._refresh.names[index] == name
+                and index not in self._run.late and index not in self._refresh.late
+                and self._records[index][0x20] == 0)
 
     def _input(self, port: RunPort, output: RunPort | None = None
                ) -> ConnectedInput | DisconnectedInput:
@@ -428,10 +477,15 @@ class PortBindings:
         updates = []
         for statement in self._run_mentions[net]:
             if (write := WIRE_WRITE.match(statement.text)) and int(write[1]) == net:
-                narrow_equal = (descriptor.tag == 0 and bits == 2
-                                and self._kinds[statement.action.record_index] == 26
-                                and statement.text.startswith(f'var vid{net} = U1 '))
-                if statement.text.startswith(f'var vid{net} = U{bits} ') or narrow_equal:
+                index = statement.action.record_index
+                kind = self._kinds[index]
+                narrow_publication = descriptor.tag == 0 and bits == 2 and (
+                    kind == 26 and statement.text.startswith(f'var vid{net} = U1 ')
+                    or kind == 110 and self._early_kind(index, 'com_splitter_bit_4')
+                    and statement.indent == self._run.indents[index]
+                    and statement.text == f'var vid{net} = U1 (input_{index} >> 3) & 1'
+                )
+                if statement.text.startswith(f'var vid{net} = U{bits} ') or narrow_publication:
                     definitions.append(statement)
                 elif write[2] == '|=':
                     updates.append(statement)
@@ -465,11 +519,12 @@ class PortBindings:
                                   internal, ready, settlement)
         if not definition.text.startswith(f'var vid{net} = U{bits} '):
             _require(not boundary.readers and not any(port.direction == 'in' for port in ports),
-                     'width-mismatched comparison output has readers')
+                     'width-mismatched output has readers')
             _require(len(outputs) == 1 and len(self._refresh_stores[net]) == 1
+                     and (self._kinds[outputs[0].record_index] != 110 or outputs[0].pin == 3)
                      and self._refresh_stores[net][0].text
                      == f'store(#SIMULATION_STATE + {net}, U1 (value_id{net}))',
-                     'width-mismatched comparison output has unknown refresh publication')
+                     'width-mismatched output has unknown pin or refresh publication')
         return NetBinding(self.identity, net, bits, drivers, aliases, boundary,
                           settlement)
 
@@ -642,8 +697,14 @@ class PortBindings:
                 readers.append(Reader(tuple(ports), tuple(reads[index]),
                                       tuple(validity_reads[index]), tuple(refresh_reads[index])))
                 continue
-            role = _PASSIVE_INPUTS.get((self._kinds[index], self._run.names[index]))
-            if role is None:
+            kind = self._kinds[index]
+            if kind == 78 and self._run.names[index] == 'com_custom':
+                role = 'parent'
+            elif (kind in _PROBE_NAMES and self._early_kind(index, _PROBE_NAMES[kind])
+                  and index not in self._records_with_statements
+                  and _probe_shape(kind, self._by_record[index], self._descriptors)):
+                role = 'probe'
+            else:
                 raise PortBindingRejected(f'unknown reader boundary at #{index}')
             passive.extend(PassiveInput(port, role) for port in ports)
         return ReaderBoundary(tuple(readers), tuple(passive))
@@ -667,11 +728,9 @@ class SharedActionEvidence:
 
 
 _CUSTOM = 78
-_BIT_PROBE = 84
 _SWITCH_BIT = 12
 _SWITCH_WORD = 25
 _LOAD_PORT = 54
-_NO_ALLOC = _Descriptor(0, (1, 256, 1))
 
 
 @dataclass(frozen=True)
@@ -801,16 +860,16 @@ def classify_shared_actions(
     result = []
     for index in order:
         kind, permanent_id = si_archive.component(archive.records[index])
-        if kind not in (0, _BIT_PROBE, _CUSTOM):
+        if kind not in (0, _CUSTOM) and kind not in _PROBE_NAMES:
             continue
         ports = by_record[index]
         try:
             _require(index not in late, 'unsupported late shared action')
             if kind == 0:
                 _require(permanent_id == 0 and not ports, 'unsupported empty sentinel')
-            elif kind == _BIT_PROBE:
-                _require(len(ports) == 1 and connected(ports[0]) and ports[0].direction == 'in'
-                         and ports[0].pin == 0 and ports[0].bits == 1, 'unsupported bit probe pins')
+            elif kind in _PROBE_NAMES:
+                _require(archive.records[index][0x20] == 0 and _probe_shape(kind, ports, descriptors),
+                         'unsupported probe phase or pins')
             aliases = []
             buses = []
             tagged_alias_pins = set()

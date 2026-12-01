@@ -57,7 +57,7 @@ void check_build_run_graph() {
     expect_rejected(other_request, bindings, "template binding request identity mismatch");
 
     auto unrecognized = request;
-    unrecognized.records.front().kind = 51;  // Shared PE target with kind 0 is insufficient evidence.
+    unrecognized.records.front().kind = 5;
     expect_rejected(unrecognized, bindings, "unsupported record kind");
 
     auto bad_boundary = bindings;

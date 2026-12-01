@@ -21,7 +21,7 @@
 | 61 | `level_input_word` | 关卡 `Value` 和回放绑定。`REPLAY` 审计和逐拍比较。 |
 | 69 | `level_output_word` | U8 `output` 和固定低 `output_is_z`。`OUTPUT` 审计和逐拍比较。 |
 
-常量字节图和改板名后的归档包分别验证直接入口及离线桥。边界缺证和额外读者限制按需移动。状态版本、请求身份、缺失网读者和传输版本均有拒绝用例。Kind `51` 与 kind `0` 共用跳转地址，直接入口测试要求拒绝 kind `51`。 [直接入口测试](run_templates_test.cc) · [离线桥负例](counter_run_bridge.cc)
+常量字节图和改板名后的归档包分别验证直接入口及离线桥。边界缺证和额外读者限制按需移动。状态版本、请求身份、缺失网读者和传输版本均有拒绝用例。[直接入口测试](run_templates_test.cc) · [离线桥负例](counter_run_bridge.cc)
 
 第 2 批核对 `tmp/si-feedback/rv32im-v6-02/request` 的 RV32IM request 2，源码 SHA-256 为 `959be75f720a0971cc6a414ae3878519aaaeba84287a3d3a7174da1279dad950`。复核时执行 `python -B tools/circuit_graph.py report <request> --board rv32im --out <new-dir>`，按 kind 在 `graph.json` 中定位全部 36 条记录，对读 `ports`、`nets` 及 `source_lines.components` 所指的 `request.si` run 原语句。下表的网号按端口顺序排列。所有输入、输出都是 U1，记录的输出 pin 都为 0，输入 pin 从 0 连续编号。原语句的输入 `U1` 转换在已定宽输入上是恒等转换，结果按 U1 发射。[真值表和拒绝判据](run_templates_test.cc)
 
@@ -77,13 +77,13 @@ python -B -X utf8 native/si/check_slice101.py --main "$main" \
 
 其余 82 条先按端口位宽、驱动数和偏移方向分组，逐组补离线对照。负偏移先验证实际左移与截断，例如 #11 的 `U5 → U8` 偏移 `-2`。其他位宽先验证窄存储位宽与移位量掩码，例如 #49 的 `U64 → U32` 偏移 `32`。[移位语义 U-L8](../../docs/facts/semantics.md)
 
-## RV32IM 静态切片 `kind 117`
+## RV32IM 配置针与探针
 
-`117` 的 13 条归档记录均通过普通切片形态的独立发射测试。`in0.bits` 给数据宽，记录 `+0xe0` 给输出宽，`in2.bits` 给位号。`in1/2` 是配置端口。3 条为 U32 取单个位，10 条为 U64 截取低位。夹具按实际输入位宽种值，固定 simplexc/O2 对比 39 组结果及周边字节。交换记录 249 与 257 的偏移会改变输出。[归档复核](../../tmp/shared-run/slice-followup-szoQq9/117/record-review.log)
+`117` 的 13 条记录全部通过共用族入口。`in0` 是运行时数据，`in1.bits` 与记录 `+0xe0` 同为输出宽度，`in2.bits` 是位号。配置针只连接 kind `90` 或 `94` 的 `out1`。3 条从 U32 取一位，10 条从 U64 截取低位。交换 #249、#257 的偏移只改变这两条的输出。
 
-```sh
-bash native/si/check_slice117.sh simplexc/build/simplexc_cli.exe tmp/shared-run/slice117-check
-```
+`94` 的 3 条记录的两个输入均断开。原生生成器 `0x14022f2a1` 读取记录 `+0xe0` 的值 1，以 U64 发布 `out0`。`out1` 只为 `117.in1` 提供 U1 形状。两族共 16 个输出各核对 84 组数值及整页。
+
+`85` 的 6 条和 `51` 的 1 条均为 early 空动作，在共用空动作夹具内独立核对 run 与 refresh。kind `85` 的数据针实际为 U4 或 U32，kind `51` 的 `in0` 实际为 U32 且 `in1` 断开。整请求网 990 把 maker #80 的发布接到 #78 的被动汇编探针。向探针的 run 或 refresh 归档正文加语句后，该边界被拒绝。[复跑命令](README.md#rv32im-配置针与探针复跑)
 
 ## RV32IM 同宽 U32 位运算
 
@@ -152,11 +152,11 @@ PYTHONPATH="$tc_main/tmp/pydeps" python -B -X utf8 native/si/test_constant_famil
 
 同一请求的 52 条 maker、splitter 和 concatenator 走 [共用端口和 O2 夹具](check_run_families.py)。固定宽度 maker 按 pin 号从低位起装入等宽槽，窄输入补零，断开的槽装零。变宽 concatenator 累加实际输入位宽，断开的输入占 0 位。splitter 从低位起按等宽槽切分。模板按本构建已核形态校验端口数和位宽。
 
-其中 45 条通过构图，61 个输出各核对 84 组数值及整页。独立原版夹具执行全部 52 条记录的 80 个输出，每条列可区分顺序或槽内容错误的数值。`#66` 组合及独立非零输入均通过。`#80` 的原版独立输入可区分字节顺序，候选因网 990 的读者 `#78` 缺边界证据被拒。四条 kind 110 因输出 pin 3 在端口为 U2 而原 SI 声明 U1 被拒。`records.tsv` 列全部记录的数值和拒因。[运行命令](README.md#rv32im-打包族复跑)
+其中 51 条通过构图，79 个输出各核对 84 组数值及整页。独立原版夹具执行全部 52 条记录的 80 个输出，每条列可区分顺序或槽内容错误的数值。四条 kind 110 的第四针在端口分配为 U2，原版 run 和 refresh 均发布 U1。仅在已核无读者边界时将 U1 并入 U2 端口，外部读者反例拒绝。`#45` 的输入来自键盘 `#43` 的条件写入，仍拒绝。`records.tsv` 列全部记录的数值和拒因。[运行命令](README.md#rv32im-打包族复跑)
 
 ## 未覆盖
 
-跳表清单中尚未覆盖的 kind 范围为 `5–6`，`11`，`14–15`，`21–22`，`24`，`30–31`，`35–36`，`38`，`40–41`，`43–45`，`48–54`，`56–59`，`62–68`，`70–77`，`79`，`81–83`，`85–89`，`91–96`，`100`，`102–104`。[dispatch.tsv](../../docs/notes/2026-12-01-si-generation/dispatch.tsv)
+跳表清单中尚未覆盖的 kind 范围为 `5–6`，`11`，`14–15`，`21–22`，`24`，`30–31`，`35–36`，`38`，`40–41`，`43–45`，`48–50`，`52–53`，`56–59`，`62–68`，`70–77`，`79`，`81–83`，`86–89`，`91–93`，`95–96`，`100`，`102–104`。[dispatch.tsv](../../docs/notes/2026-12-01-si-generation/dispatch.tsv)
 
 在 `71db376` 的历史盘点中，跳表与两份归档共见到 114 个 kind，其中 32 个有至少一种已验形态。单看 RV32IM request 2 有 61 个 kind、692 条记录，139 条符合已验局部形态，其中 112 条通过盘点的局部筛查。父件输出别名涉及 33 个网，与模板分类有重叠。[记录级盘点](../../tmp/shared-run/rv32-batch-ppuyPh/coverage/result.md)
 

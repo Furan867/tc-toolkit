@@ -22,12 +22,6 @@ from run_packing_cases import (
 
 EXPECTED_REJECTIONS = {
     45: 'record #45: net 2064: unrecognized value write at 9394',
-    80: 'record #80: net 990: unknown reader boundary at #78',
-    291: 'record #291: net 3332: unrecognized value write at 8323',
-    413: 'record #413: net 3336: unrecognized value write at 6777',
-    414: 'input net 514 depends on rejected records [413]',
-    507: 'record #507: net 3354: unrecognized value write at 8152',
-    550: 'record #550: net 3355: unrecognized value write at 8138',
 }
 
 
@@ -128,6 +122,22 @@ def check_bad_shape(archive, driver, work, selection, bindings):
         print(f'PASS rejected kind {kind}: {diagnostic}')
 
 
+def check_narrow_splitter_boundary(archive, driver, work, selection, bindings):
+    row, = (record for record in selection.records if record.index == 413)
+    isolated = project((row,), {row.index}, bindings, {})
+    port = row.outputs[3]
+    key = (port.record_index, port.pin)
+    require(port.bits == 2 and isolated.outside_readers[key] is False,
+            'splitter fourth pin must be U2 with an empty reader boundary')
+    outside = replace(isolated, outside_readers={**isolated.outside_readers, key: True})
+    result = invoke(driver, work / 'splitter-413-outside-reader.prepared',
+                    prepared_text(archive, outside))
+    diagnostic = 'U2 splitter output requires a direct net with a proven empty reader boundary'
+    require(result.returncode != 0 and not result.stdout and diagnostic in result.stderr,
+            f'#{row.index}: outside reader was not rejected: {result.stderr.strip()}')
+    print(f'PASS rejected #{row.index}: {diagnostic}')
+
+
 def write_numerics(path, records, denied, witnesses):
     lines = ['record\tkind\tgraph\treason\tvector\tin_by_pin\toriginal_o2\twrong_rule']
     for row in sorted(records, key=lambda record: record.index):
@@ -175,6 +185,7 @@ def execute(args):
         row = next(record for record in records if record.index == index)
         check_isolated_maker(candidate_archive, driver, work, cli, row, bindings, reference, denied)
     check_bad_shape(candidate_archive, driver, work, selection, bindings)
+    check_narrow_splitter_boundary(candidate_archive, driver, work, selection, bindings)
     check_splitter_origins(candidate_archive, driver, work, selection, bindings)
     print(f'PASS packing: requested={len(indices)} executed={len(selection.records)} rejected={len(denied)}')
     if args.require_complete and denied:

@@ -131,6 +131,10 @@ void test_readers() {
     definition(external, sparse.producer).boundary.readers = {action};
     check_original(external, "known external boundary reader");
 
+    auto outside = graph;
+    definition(outside, sparse.producer).boundary.has_out_of_region_readers = true;
+    check_original(outside, "known reader outside the region");
+
     auto read = graph;
     definition(read, sparse.producer).op = StateRead{{state, {0}}};
     check_original(read, "state read with exactly one selection-arm reader");
@@ -266,6 +270,11 @@ void test_shared_negatives() {
     definition(external, dense.producer).boundary.readers = {action};
     reject_shared(external, plan, "external shared reader", "external boundary reader");
     check_original(external, "external shared reader");
+
+    auto outside = graph;
+    definition(outside, dense.producer).boundary.has_out_of_region_readers = true;
+    reject_shared(outside, plan, "shared reader outside the region", "external boundary reader");
+    check_original(outside, "shared reader outside the region");
 
     auto read = graph;
     definition(read, dense.producer).op = StateRead{{state, {0}}};

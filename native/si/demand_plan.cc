@@ -112,8 +112,7 @@ void visit_demand_candidates(const SemanticGraph& graph, std::size_t nomination_
     if (nomination_budget == 0) return;
     auto readers = collect_reads(graph);
     for (const Definition& definition : graph.definitions) {
-        if (!definition.boundary.complete || !definition.boundary.readers.empty() ||
-            std::holds_alternative<StateRead>(definition.op) ||
+        if (!definition.boundary.closed() || std::holds_alternative<StateRead>(definition.op) ||
             std::holds_alternative<Input>(definition.op) ||
             std::holds_alternative<LevelInput>(definition.op)) {
             readers.erase(definition.id);

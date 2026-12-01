@@ -19,7 +19,7 @@ struct StateSlotId { std::uint32_t index; auto operator<=>(const StateSlotId&) c
 struct StateVersion { std::uint32_t index; auto operator<=>(const StateVersion&) const = default; };
 
 enum class Width : std::uint32_t {
-    u1 = 1, u8 = 8, u12 = 12, u16 = 16, u20 = 20, u24 = 24, u27 = 27, u32 = 32, u64 = 64,
+    u1 = 1, u3 = 3, u8 = 8, u12 = 12, u16 = 16, u20 = 20, u24 = 24, u27 = 27, u32 = 32, u64 = 64,
 };
 enum class Phase { early, late };
 enum class PortDirection { input, output };
@@ -117,6 +117,9 @@ using ValueOp = std::variant<Constant, Input, ExternalInput, LevelInput, Convert
 struct BoundaryReaders {
     bool complete = false;
     std::vector<Action> readers;
+    bool has_out_of_region_readers = false;
+
+    bool closed() const { return complete && readers.empty() && !has_out_of_region_readers; }
 };
 
 struct Definition {

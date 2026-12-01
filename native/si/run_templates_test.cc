@@ -213,6 +213,60 @@ void check_bit_gate_rejections() {
     bad.ports.push_back({10, PortDirection::output, 1, 120, 1});
     expect_rejected(bad, bindings, "unverified shared net drivers");
 }
+void check_cc_input_buffer() {
+    constexpr auto in = PortDirection::input;
+    constexpr auto out = PortDirection::output;
+    PreparedRequest request{
+        {"8875da0e88cc878cb0fce30cfb63d20c5500cae341608af4d786649b88c8eb21", "input_buffer",
+         "template-test", 10, 22, "synthetic-source"},
+        {{80, 80, 1}, {81, 80, 2}, {82, 80, 3}, {83, 80, 4}, {84, 80, 5}},
+        {{80, in, 0, 510, 3}, {80, out, 0, 610, 3},
+         {81, in, 0, 610, 3}, {81, out, 0, 611, 32},
+         {82, in, 0, 1, 0}, {82, out, 0, 612, 1},
+         {83, in, 0, 511, 1}, {83, out, 0, 613, 32},
+         {84, in, 0, 511, 1}, {84, out, 0, 614, 1}},
+        {}, {{80, Phase::early}, {81, Phase::early}, {82, Phase::early}, {83, Phase::early}, {84, Phase::early}},
+        ActionOrderEvidence::observed_region,
+    };
+    RunTemplateBindings bindings{request.identity, {}, {}, {}, {
+        {80, 0, {true, {}}}, {81, 0, {true, {}, true}}, {82, 0, {true, {}}},
+        {83, 0, {true, {}}}, {84, 0, {true, {}}},
+    }};
+    bindings.external_input_nets = {510, 511};
+    const auto graph = build_run_graph(request, bindings);
+    require(graph.definitions.size() == 7 && graph.effects.empty(), "unexpected input buffer graph shape");
+    require(graph.definitions.at(1).boundary.closed() && !graph.definitions.at(2).boundary.closed() &&
+            graph.definitions.at(2).boundary.has_out_of_region_readers, "wrong input buffer boundary evidence");
+    require(emit_run(graph, original_plan(graph)) ==
+            "let runv0 = U3 (runin510)\n"
+            "let runv1 = U3 (runv0)\n"
+            "let runv2 = U32 (runv1)\n"
+            "let runv3 = U1 (0)\n"
+            "let runv4 = U1 (runin511)\n"
+            "let runv5 = U32 (runv4)\n"
+            "let runv6 = U1 (runv4)\n", "wrong input buffer emission");
+    std::cout << "PASS cc_input_buffer same width, zero, U3/U1 widening, and shared settled reads\n";
+
+    auto bad_bindings = bindings;
+    bad_bindings.output_boundaries.front().readers.complete = false;
+    expect_rejected(request, bad_bindings, "unknown input buffer boundary readers at record 80");
+    bad_bindings = bindings;
+    bad_bindings.external_input_nets.push_back(610);
+    expect_rejected(request, bad_bindings, "external input net overlaps a local driver");
+
+    auto bad = request;
+    bad.ports.at(4).net = 0;
+    expect_rejected(bad, bindings, "invalid input buffer disconnected port at record 82");
+    bad = request;
+    bad.ports.at(4).bits = 1;
+    expect_rejected(bad, bindings, "invalid input buffer disconnected port at record 82");
+    bad = request;
+    bad.ports.at(3).bits = 8;
+    expect_rejected(bad, bindings, "unsupported input buffer widths at record 81");
+    bad = request;
+    std::swap(bad.actions.at(0), bad.actions.at(1));
+    expect_rejected(bad, bindings, "net read before final driver");
+}
 }  // namespace
 
 int main() {
@@ -220,6 +274,7 @@ int main() {
         check_build_run_graph();
         check_bit_gate_truth_tables();
         check_bit_gate_rejections();
+        check_cc_input_buffer();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAIL run templates: " << error.what() << '\n';

@@ -91,6 +91,11 @@ void test_negatives(const SemanticGraph& graph, const ExecutionPlan& demand) {
     external.definitions[increment.index].boundary.readers = {late};
     reject(external, demand, "known external reader", "external boundary reader");
 
+    auto outside = graph;
+    outside.definitions[increment.index].boundary.has_out_of_region_readers = true;
+    (void)emit_run(outside, original_plan(outside));
+    reject(outside, demand, "known reader outside the region", "external boundary reader");
+
     auto wrong_state = graph;
     wrong_state.definitions.push_back({{6}, late, Width::u8, StateRead{{state, {0}}}, {}});
     wrong_state.original_order.insert(wrong_state.original_order.end() - 1, ValueId{6});

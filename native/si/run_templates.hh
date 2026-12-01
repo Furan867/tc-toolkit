@@ -43,6 +43,8 @@ struct RunTemplateBindings {
     // Boundary nets for a slice region. The retained SI supplies runin<net>.
     std::vector<std::uint32_t> static_indexer_external_nets = {};
     std::vector<SavedStaticIndexerBinding> saved_static_indexers = {};
+    // The adapter must establish that runin<net> supplies the settled value at every local read.
+    std::vector<std::uint32_t> external_input_nets = {};
 };
 
 // An omitted output binding leaves its external readers unknown. For a shared net,

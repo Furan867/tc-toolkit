@@ -21,6 +21,7 @@ void check(bool condition, const char* diagnostic) {
 const char* si_type(Width width) {
     switch (width) {
     case Width::u1: return "U1";
+    case Width::u3: return "U3";
     case Width::u8: return "U8";
     case Width::u12: return "U12";
     case Width::u16: return "U16";
@@ -192,9 +193,7 @@ struct CheckedGraph {
                             check(width != Width::u1 || constant.value <= 1, "U1 constant out of range");
                         },
                         [&](const Input& input) { inputs.add(input.index, width); },
-                        [&](const ExternalInput&) {
-                            check(width == Width::u32 || width == Width::u64, "unsupported external input width");
-                        },
+                        [](const ExternalInput&) {},
                         [&](const LevelInput& input) {
                             check(width == level_input_binding(input.field).width, "level input width mismatch");
                         },
@@ -316,7 +315,7 @@ bool is_movable(const ValueOp& op) {
 void check_movable_producer(const Definition& producer) {
     check(is_movable(producer.op), "branch-local producer is not a supported pure operation");
     check(producer.boundary.complete, "branch-local producer has unknown boundary readers");
-    check(producer.boundary.readers.empty(), "branch-local producer has an external boundary reader");
+    check(producer.boundary.closed(), "branch-local producer has an external boundary reader");
 }
 
 struct PlanBlocks {

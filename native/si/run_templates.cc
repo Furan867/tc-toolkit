@@ -19,7 +19,7 @@ enum class Kind : std::uint32_t {
     equal_word = 26, less_unsigned_word = 27, less_signed_word = 28,
     neg_word = 29, div_word = 32, lsl_word = 33, lsr_word = 34, asr_word = 37,
     mux = 42, delay_line_word = 55,
-    level_input_1_pin = 60, level_input_word = 61, level_output_word = 69,
+    level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, cc_input_buffer = 80,
     static_indexer = 101, mod_word = 108, static_indexer_config = 117,
 };
 
@@ -104,6 +104,10 @@ public:
         for (const auto net : bindings_.static_indexer_external_nets) {
             require(external_inputs_.insert(net).second, "duplicate static indexer external net");
         }
+        for (const auto net : bindings_.external_input_nets) {
+            require(net > unconnected_net && external_inputs_.insert(net).second,
+                    "invalid or duplicate external input net " + std::to_string(net));
+        }
         for (const auto& port : graph_.request.ports) {
             require(pins_.contains(port.record_index), "port references unknown record");
             require(port.direction == PortDirection::input || port.direction == PortDirection::output,
@@ -112,10 +116,15 @@ public:
             const bool output = port.direction == PortDirection::output;
             auto& pin_map = output ? pins.out : pins.in;
             require(pin_map.emplace(port.pin, &port).second, "duplicate port binding");
+            const auto port_kind = kind(port.record_index);
             // Kind 117's in1/in2 describe a shape even when wired to another record.
-            if (!output && (port.pin == 1 || port.pin == 2) &&
-                kind(port.record_index) == Kind::static_indexer_config) continue;
-            require(port.bits == 1 || port.bits == 8 || port.bits == 32 || port.bits == 64 ||
+            if (!output && (port.pin == 1 || port.pin == 2) && port_kind == Kind::static_indexer_config) continue;
+            if (port_kind == Kind::cc_input_buffer && (port.net <= unconnected_net || port.bits == 0)) {
+                require(!output && port.pin == 0 && port.net == unconnected_net && port.bits == 0,
+                        "invalid input buffer disconnected port at record " + std::to_string(port.record_index));
+                continue;
+            }
+            require(port.bits == 1 || port.bits == 3 || port.bits == 8 || port.bits == 32 || port.bits == 64 ||
                     static_indexer_truncation_width(port.bits), "unsupported net width");
             auto& net = nets_[port.net];
             if (net.bits == 0) net.bits = port.bits;
@@ -123,19 +132,32 @@ public:
             auto& endpoints = output ? net.drivers : net.readers;
             endpoints.push_back(port.record_index);
         }
+        for (const auto id : bindings_.static_indexer_external_nets) {
+            const auto found = nets_.find(id);
+            require(found != nets_.end(), "unknown static indexer external net");
+            const auto& net = found->second;
+            require(net.drivers.empty() && !net.readers.empty() &&
+                    std::ranges::all_of(net.readers, [&](auto reader) {
+                        return is_static_indexer(kind(reader));
+                    }), "invalid static indexer external net");
+        }
         for (const auto& [id, net] : nets_) {
             if (external_inputs_.contains(id)) {
-                require(net.drivers.empty() && !net.readers.empty() &&
-                        std::ranges::all_of(net.readers, [&](auto reader) {
-                            return is_static_indexer(kind(reader));
-                        }), "invalid static indexer external net");
+                require(net.drivers.empty() && !net.readers.empty(),
+                        "external input net overlaps a local driver or lacks a reader: " + std::to_string(id));
                 continue;
             }
             bool external_output = false;
-            if (net.drivers.size() == 1 && is_static_indexer(kind(net.drivers.front()))) {
-                const auto bound = output_boundaries_.find({net.drivers.front(), 0});
-                external_output = bound != output_boundaries_.end() &&
-                    (!bound->second.complete || !bound->second.readers.empty());
+            if (net.drivers.size() == 1) {
+                const auto driver = net.drivers.front();
+                const auto bound = output_boundaries_.find({driver, 0});
+                if (kind(driver) == Kind::cc_input_buffer) {
+                    require(bound != output_boundaries_.end() && bound->second.complete,
+                            "unknown input buffer boundary readers at record " + std::to_string(driver));
+                    external_output = true;
+                } else if (is_static_indexer(kind(driver))) {
+                    external_output = bound != output_boundaries_.end() && !bound->second.closed();
+                }
             }
             require(!net.drivers.empty() && (!net.readers.empty() || external_output),
                     "net missing driver or reader");
@@ -145,8 +167,8 @@ public:
                 }), "unverified shared net drivers");
             }
         }
-        for (auto net : external_inputs_) {
-            require(nets_.contains(net), "unknown static indexer external net");
+        for (auto net : bindings_.external_input_nets) {
+            require(nets_.contains(net), "unknown external input net " + std::to_string(net));
         }
     }
 
@@ -230,11 +252,15 @@ private:
         return *inputs.at(pin);
     }
 
-    ValueId read_pin(std::uint32_t pin, Width width) const {
-        const auto& net = nets_.at(input_port(pin).net);
+    ValueId read_pin(std::uint32_t pin, Width width) {
+        const auto input_net = input_port(pin).net;
+        auto& net = nets_.at(input_net);
+        require(net.bits == static_cast<std::uint32_t>(width), "template input width mismatch");
+        if (external_inputs_.contains(input_net) && !net.value) {
+            net.value = define(width, ExternalInput{input_net});
+        }
         require(net.value.has_value() && net.emitted_drivers == net.drivers.size(),
                 "net read before final driver");
-        require(net.bits == static_cast<std::uint32_t>(width), "template input width mismatch");
         return *net.value;
     }
 
@@ -287,13 +313,22 @@ private:
         return define(Width::u1, Binary{op, read_pin(0, Width::u1), read_pin(1, Width::u1)});
     }
 
-    ValueId read_static_indexer_input(Width width) {
-        const auto input_net = input_port(0).net;
-        auto& net = nets_.at(input_net);
-        if (external_inputs_.contains(input_net) && !net.value) {
-            net.value = define(width, ExternalInput{input_net});
+    void emit_cc_input_buffer() {
+        arity(1, 1);
+        const auto& input = input_port(0);
+        const auto output_bits = nets_.at(output_net(0)).bits;
+        const auto width = static_cast<Width>(output_bits);
+        const auto diagnostic = "unsupported input buffer widths at record " + std::to_string(action_.record_index);
+        if (input.net == unconnected_net) {
+            require(output_bits == 1 || output_bits == 32, diagnostic);
+            publish(0, define(width, Constant{0}));
+            return;
         }
-        return read_pin(0, width);
+        const bool same_width = input.bits == output_bits &&
+            (input.bits == 1 || input.bits == 3 || input.bits == 8 || input.bits == 32);
+        const bool widen = output_bits == 32 && (input.bits == 1 || input.bits == 3);
+        require(same_width || widen, diagnostic);
+        publish(0, define(width, Convert{read_pin(0, static_cast<Width>(input.bits))}));
     }
 
     void emit_saved_static_indexer(const ComponentRecord& component) {
@@ -310,7 +345,7 @@ private:
                 nets_.at(out_net).bits == fields->output_bits, "unsupported saved static indexer shape");
         require(offset->second >= 0 && offset->second <= 32 - fields->output_bits,
                 "unsupported saved static indexer offset");
-        const auto input = read_static_indexer_input(Width::u32);
+        const auto input = read_pin(0, Width::u32);
         const auto lsb = static_cast<std::uint8_t>(offset->second);
         if (fields->output_bits == 1) {
             publish(0, define(Width::u1, ExtractBit{input, lsb}));
@@ -340,7 +375,7 @@ private:
                              offset.net != width_pin.net && offset.bits >= 2 && offset.bits <= 4;
         require(extract || (data.bits == 64 && truncation && offset.net == unconnected_net && offset.bits == 0),
                 "unsupported static indexer shape");
-        const auto input = read_static_indexer_input(extract ? Width::u32 : Width::u64);
+        const auto input = read_pin(0, extract ? Width::u32 : Width::u64);
         if (extract) {
             publish(0, define(Width::u1, ExtractBit{input, static_cast<std::uint8_t>(offset.bits)}));
         } else {
@@ -412,6 +447,9 @@ private:
             }
             return;
         }
+        case Kind::cc_input_buffer:
+            emit_cc_input_buffer();
+            return;
         case Kind::static_indexer:
             emit_saved_static_indexer(this->record(record));
             return;

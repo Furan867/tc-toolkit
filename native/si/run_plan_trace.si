@@ -1,0 +1,12 @@
+const #RUN_INPUT = #TEST_BASE
+const #SIMULATION_STATE = #TEST_BASE + 16
+const #RUN_OUTPUT = #TEST_BASE + 32
+const #TRACE = #TEST_BASE + 48
+
+def record_event(kind: U8, value: U8) None {
+    let count = load(<U8>, #TRACE)
+    let event = #TRACE + 1 + (Int count) * 2
+    store(event, kind)
+    store(event + 1, value)
+    store(#TRACE, U8 (count + 1))
+}

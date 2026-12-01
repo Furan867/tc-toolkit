@@ -1,0 +1,156 @@
+#ifndef TC_SI_RUN_PLAN_HH
+#define TC_SI_RUN_PLAN_HH
+
+#include <compare>
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace tc::si {
+
+struct ValueId { std::uint32_t index; auto operator<=>(const ValueId&) const = default; };
+struct EffectId { std::uint32_t index; auto operator<=>(const EffectId&) const = default; };
+struct BlockId { std::uint32_t index; auto operator<=>(const BlockId&) const = default; };
+struct StateSlotId { std::uint32_t index; auto operator<=>(const StateSlotId&) const = default; };
+struct StateVersion { std::uint32_t index; auto operator<=>(const StateVersion&) const = default; };
+
+enum class Width { u1, u8 };
+enum class Phase { early, late };
+enum class PortDirection { input, output };
+enum class ActionOrderEvidence { observed_region, captured_index_array };
+
+struct RequestIdentity {
+    std::string build;
+    std::string board;
+    std::string session;
+    std::uint32_t pid;
+    std::uint32_t request_index;
+    std::string source_sha256;
+    bool operator==(const RequestIdentity&) const = default;
+};
+
+struct Action {
+    std::uint32_t record_index;
+    Phase phase;
+    auto operator<=>(const Action&) const = default;
+};
+
+struct ComponentRecord {
+    std::uint32_t index;
+    std::uint32_t kind;
+    std::uint64_t permanent_id;
+};
+
+struct Port {
+    std::uint32_t record_index;
+    PortDirection direction;
+    std::uint32_t pin;
+    std::uint32_t net;
+    std::uint32_t bits;
+};
+
+struct StateSlot {
+    StateSlotId id;
+    Width width;
+    std::uint64_t byte_offset;
+};
+
+struct PreparedRequest {
+    RequestIdentity identity;
+    std::vector<ComponentRecord> records;
+    std::vector<Port> ports;
+    std::vector<StateSlot> state_slots;
+    std::vector<Action> actions;
+    ActionOrderEvidence action_order_evidence;
+};
+
+struct SlotVersion {
+    StateSlotId slot;
+    StateVersion version;
+};
+
+struct Constant { std::uint8_t value; };
+struct Input { std::uint32_t index; };
+struct Convert { ValueId operand; };
+enum class BitOp { add, bit_and, bit_or, bit_xor };
+struct Binary { BitOp op; ValueId lhs; ValueId rhs; };
+struct StateRead { SlotVersion source; };
+struct Select { ValueId condition; ValueId when_true; ValueId when_false; };
+using ValueOp = std::variant<Constant, Input, Convert, Binary, StateRead, Select>;
+
+struct BoundaryReaders {
+    bool complete = false;
+    std::vector<Action> readers;
+};
+
+struct Definition {
+    ValueId id;
+    Action origin;
+    Width width;
+    ValueOp op;
+    BoundaryReaders boundary;
+};
+
+struct CacheWrite { SlotVersion result; ValueId value; };
+struct StateWrite { SlotVersion result; ValueId value; };
+struct Output { std::uint32_t index; ValueId value; };
+using EffectOp = std::variant<CacheWrite, StateWrite, Output>;
+
+struct Effect {
+    EffectId id;
+    Action origin;
+    std::optional<ValueId> guard;
+    EffectOp op;
+};
+
+using Step = std::variant<ValueId, EffectId>;
+
+struct SemanticGraph {
+    PreparedRequest request;
+    std::vector<Definition> definitions;
+    std::vector<Effect> effects;
+    std::vector<Step> original_order;
+};
+
+struct Branch {
+    ValueId condition;
+    BlockId when_true;
+    BlockId when_false;
+    BlockId join;
+};
+
+struct Merge {
+    ValueId result;
+    ValueId from_true;
+    ValueId from_false;
+};
+
+struct Block {
+    BlockId id;
+    std::vector<Merge> merges;
+    std::vector<Step> steps;
+    std::optional<Branch> branch;
+};
+
+struct ExecutionPlan {
+    RequestIdentity request;
+    BlockId entry;
+    std::vector<Block> blocks;
+};
+
+class RunPlanError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+void validate_graph(const SemanticGraph& graph);
+ExecutionPlan original_plan(const SemanticGraph& graph);
+void validate_plan(const SemanticGraph& graph, const ExecutionPlan& plan);
+std::string emit_run(const SemanticGraph& graph, const ExecutionPlan& plan);
+
+}  // namespace tc::si
+
+#endif

@@ -1,0 +1,107 @@
+#include <windows.h>
+
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+extern "C" void tc_main();
+extern "C" void thread_exit() {}  // The compiled fixture returns to this host after one tick.
+
+namespace {
+
+using Byte = std::uint8_t;
+using Event = std::array<Byte, 2>;
+using FixturePage = std::array<Byte, 4096>;
+
+// These offsets match the bindings in run_plan_trace.si.
+constexpr std::size_t input_offset = 0;
+constexpr std::size_t state_offset = 16;
+constexpr std::size_t output_offset = 32;
+constexpr std::size_t trace_offset = 48;
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+struct Case {
+    Byte set;
+    Byte value;
+    Byte old;
+    Byte cache;
+    Byte committed;
+    Byte output;
+};
+
+void check_tick(FixturePage& page, bool demand, bool traced, const Case& tick) {
+    page.fill(Byte{0xca});
+    page[input_offset] = tick.set;
+    page[input_offset + 1] = tick.value;
+    page[state_offset] = tick.old;
+    page[trace_offset] = 0;
+    tc_main();
+
+    require(page[state_offset + 1] == tick.cache, "wrong old cache");
+    require(page[state_offset] == tick.committed, "wrong committed state");
+    require(page[output_offset] == tick.output, "wrong output");
+    require(page[input_offset] == tick.set && page[input_offset + 1] == tick.value, "input was overwritten");
+    std::cout << (demand ? "demand" : "original") << (traced ? " trace" : " plain")
+              << " Set=" << +tick.set << " Value=" << +tick.value << " old=" << +tick.old
+              << " -> cache=" << +page[state_offset + 1] << " committed=" << +page[state_offset]
+              << " output=" << +page[output_offset];
+
+    std::vector<Event> expected;
+    if (traced) {
+        expected.push_back({1, tick.cache});
+        if (!demand || tick.set == 0) expected.push_back({2, static_cast<Byte>(tick.old + 1)});
+        expected.push_back({3, tick.committed});
+        expected.push_back({4, tick.output});
+    }
+    require(page[trace_offset] == expected.size(), "wrong event count");
+    unsigned evaluations = 0;
+    constexpr std::array names{"", "cache", "increment", "commit", "output"};
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const Byte kind = page[trace_offset + 1 + i * 2];
+        const Byte value = page[trace_offset + 2 + i * 2];
+        require(Event{kind, value} == expected[i], "wrong event order or value");
+        if (kind == 2) ++evaluations;
+        std::cout << ' ' << names.at(kind) << ':' << +value;
+    }
+    if (traced) std::cout << " evaluations=" << evaluations;
+    std::cout << '\n';
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    int status = 1;
+    void* memory = nullptr;
+    try {
+        require(argc == 4, "usage: PROGRAM BASE original|demand plain|trace");
+        const std::string_view arm = argv[2];
+        const std::string_view mode = argv[3];
+        require((arm == "original" || arm == "demand") && (mode == "plain" || mode == "trace"),
+                "unknown test arm or mode");
+        const auto address = static_cast<std::uintptr_t>(std::stoull(argv[1], nullptr, 0));
+        auto* const requested = reinterpret_cast<void*>(address);
+        memory = VirtualAlloc(requested, sizeof(FixturePage), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        require(memory == requested && memory != nullptr, "cannot allocate offline fixture page");
+        auto* const page = new (memory) FixturePage;
+        require(page->data() == memory, "fixture bytes are not at the SI base address");
+        for (const auto& tick : {Case{0, 9, 255, 255, 0, 255}, Case{1, 3, 127, 127, 3, 127}}) {
+            check_tick(*page, arm == "demand", mode == "trace", tick);
+        }
+        status = 0;
+    } catch (const std::exception& error) {
+        std::cerr << "FAIL " << error.what() << '\n';
+    }
+    if (memory && !VirtualFree(memory, 0, MEM_RELEASE)) {
+        std::cerr << "FAIL cannot free offline fixture page\n";
+        status = 1;
+    }
+    return status;
+}

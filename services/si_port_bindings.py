@@ -330,6 +330,35 @@ class PortBindings:
         except PortBindingRejected as error:
             raise PortBindingRejected(f'record #{record_index}: {error}') from error
 
+    def input(self, port: RunPort, *, identity: RequestIdentity
+              ) -> ConnectedInput | DisconnectedInput:
+        self._check_identity(identity)
+        _require(port.direction == 'in' and port in self._by_record.get(port.record_index, ()),
+                 'input pin is not part of the request')
+        return self._input(port)
+
+    def _input(self, port: RunPort, output: RunPort | None = None
+               ) -> ConnectedInput | DisconnectedInput:
+        kind = self._kinds[port.record_index]
+        if port.net == 1:
+            _require(kind == 80 and port.bits == 0
+                     and self._descriptors[port] == _Descriptor(0, (1, 256, 1)),
+                     'unsupported disconnected input')
+            return DisconnectedInput(port)
+        net = self.net(port.net, identity=self.identity)
+        readers = [reader for reader in net.boundary.readers if port in reader.ports]
+        _require(len(readers) == 1 and bool(readers[0].run_value_reads),
+                 f'net {net.net} has no observed input read')
+        reader = readers[0]
+        if output is None and net.settlement is not None:
+            first_read = min(action.line for action in reader.run_value_reads
+                             + reader.run_validity_reads)
+            _require(net.settlement.validity.line < first_read,
+                     f'net {net.net} read at line {first_read} before settlement '
+                     f'at line {net.settlement.validity.line}')
+        return ConnectedInput(port, net, reader,
+                              self._input_value_version(kind, net, reader, output))
+
     def _record(self, record_index: int) -> RecordPortBinding:
         _require(0 <= record_index < len(self._kinds), 'unknown record index')
         kind = self._kinds[record_index]
@@ -341,27 +370,14 @@ class PortBindings:
         _require([(port.direction, port.pin) for port in ports] == [('in', 0), ('out', 0)],
                  'unsupported input/output shape')
         input_port, output_port = ports
-        bound_input: ConnectedInput | DisconnectedInput
-        if input_port.net == 1:
-            _require(kind == 80 and input_port.bits == 0
-                     and self._descriptors[input_port] == _Descriptor(0, (1, 256, 1)),
-                     'unsupported disconnected input')
-            bound_input = DisconnectedInput(input_port)
-        else:
-            net = self.net(input_port.net, identity=self.identity)
-            readers = [reader for reader in net.boundary.readers if input_port in reader.ports]
-            _require(len(readers) == 1 and bool(readers[0].run_value_reads),
-                     f'net {net.net} has no observed input read')
-            reader = readers[0]
-            value_version = self._input_value_version(kind, net, reader, output_port)
-            bound_input = ConnectedInput(input_port, net, reader, value_version)
+        bound_input = self._input(input_port, output_port)
         output = self.net(output_port.net, identity=self.identity)
         _require(any(driver.port == output_port for driver in output.drivers),
                  f'net {output.net} has no observed value publication by this record')
         return RecordPortBinding(self.identity, record_index, kind, bound_input, output)
 
     def _input_value_version(self, kind: int, net: NetBinding, reader: Reader,
-                             output: RunPort) -> SourceAction:
+                             output: RunPort | None) -> SourceAction:
         producer = net.drivers[-1]
         if isinstance(producer, ValueDriver):
             return producer.run_definition
@@ -373,6 +389,8 @@ class PortBindings:
                  f'net {net.net} value read at line {first_read} before all contributions '
                  f'complete at line {version.line}')
         if first_read < settlement.validity.line:
+            _require(output is not None,
+                     f'net {net.net} has unsupported value read before settlement at line {first_read}')
             read = self._run_lines[first_read]
             owned = [statement.action for statement in self._run.statements
                      if statement.action.record_index == output.record_index]

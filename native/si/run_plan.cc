@@ -122,6 +122,7 @@ struct CheckedGraph {
         for (const auto& record : request.records) {
             check(records.insert(record.index).second, "duplicate request record");
         }
+        std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> output_widths;
         std::set<std::tuple<std::uint32_t, PortDirection, std::uint32_t>> pins;
         for (const auto& port : request.ports) {
             check(records.contains(port.record_index), "port references unknown record");
@@ -129,6 +130,9 @@ struct CheckedGraph {
                   "unsupported port direction");
             check(pins.emplace(port.record_index, port.direction, port.pin).second,
                   "duplicate request port");
+            if (port.direction == PortDirection::output) {
+                output_widths.emplace(std::pair{port.record_index, port.pin}, port.bits);
+            }
         }
         std::map<Action, std::size_t> actions;
         for (const Action& action : request.actions) {
@@ -156,6 +160,18 @@ struct CheckedGraph {
                 check(records.contains(reader.record_index) && valid_phase(reader.phase),
                       "unknown external reader origin");
             }
+        }
+        std::set<std::pair<std::uint32_t, std::uint32_t>> publications;
+        for (const auto& output : graph.published_outputs) {
+            const auto key = std::pair{output.action.record_index, output.pin};
+            const auto port = output_widths.find(key);
+            const auto value = values.find(output.value);
+            check(actions.contains(output.action) && port != output_widths.end() &&
+                  publications.insert(key).second, "invalid published output pin");
+            check(value != values.end() && value->second->origin == output.action &&
+                  static_cast<std::uint32_t>(value->second->width) == port->second &&
+                  !std::holds_alternative<ExternalInput>(value->second->op),
+                  "invalid published output value");
         }
         for (const auto& effect : graph.effects) {
             check(effects.emplace(effect.id, &effect).second, "duplicate effect id");

@@ -1,11 +1,13 @@
 #!python3
-"""Exercise RV32IM request 2's static-indexer and input-buffer run templates offline."""
+"""Run registered pure-template families against RV32IM request 2 offline."""
 
 import argparse
 from collections import defaultdict
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 import ctypes
 from dataclasses import dataclass, replace
+from importlib import import_module
 from pathlib import Path
 import random
 import re
@@ -18,7 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from services.circuit_graph import COMPONENT
 from services.si_archive import Rejected, RunArchive, RunPort, component, export_run_archive, sha
 from services.si_port_bindings import (
-    BusDriver, ConnectedInput, PortBindingRejected, PortBindings, RequestIdentity,
+    BusDriver, ConnectedInput, DisconnectedInput, NetBinding, PortBindingRejected, PortBindings,
+    RequestIdentity,
 )
 from services.si_saved_indexers import read_archived_saved_boards, saved_static_indexers
 
@@ -29,9 +32,9 @@ LLVM_SHA256 = '46a13915e925a41e18714c152896fe1ea2d4cee3a6def0865fddc6b5ac8a5d81'
 BASE = 0x18000000000
 PAGE_SIZE = 4096
 FLAGS = ['-std=c++20', '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-O2']
-SI_LABELS = {80: 'com_cc_input_buffer', 101: 'com_static_indexer'}
-SELECTIONS = {'legacy50': {101}, '80': {80}, '101': {101}, 'both': {80, 101}}
-EXPECTED_COUNTS = {'legacy50': 50, '80': 89, '101': 132, 'both': 221}
+LEGACY_SELECTIONS = {
+    'legacy50': ({101}, 50), '80': ({80}, 89), '101': ({101}, 132), 'both': ({80, 101}, 221),
+}
 
 
 @dataclass(frozen=True)
@@ -46,17 +49,37 @@ class FamilyRecord:
     index: int
     kind: int
     permanent_id: int
-    source: RunPort
-    output: RunPort
-    fields: tuple[int, int, int] | None
-    lsb_offset: int | None
+    phase: str
+    inputs: tuple[RunPort, ...]
+    outputs: tuple[RunPort, ...]
+    fields: tuple[int, int, int] | None = None
+    lsb_offset: int | None = None
+
+
+@dataclass(frozen=True)
+class FamilySpec:
+    label: str
+    evaluate: Callable[[FamilyRecord, Mapping[int, int]], Mapping[int, int]]
+    check_reference: Callable[[FamilyRecord, list[str]], None]
+    observed_outputs: Callable[[FamilyRecord], tuple[RunPort, ...]] | None = None
+
+
+@dataclass(frozen=True)
+class RecordBindings:
+    inputs: tuple[ConnectedInput | DisconnectedInput, ...]
+    outputs: tuple[NetBinding, ...]
 
 
 @dataclass(frozen=True)
 class Selection:
     records: tuple[FamilyRecord, ...]
     external: dict[int, int]
-    outside_readers: dict[int, bool]
+    outside_readers: dict[tuple[int, int], bool]
+
+    @property
+    def output_ports(self) -> tuple[RunPort, ...]:
+        return tuple(port for record in self.records for port in record.outputs
+                     if (port.record_index, port.pin) in self.outside_readers)
 
 
 def require(condition: bool, reason: str) -> None:
@@ -64,7 +87,8 @@ def require(condition: bool, reason: str) -> None:
         raise Rejected(reason)
 
 
-def observed_order(archive: RunArchive) -> tuple[ObservedAction, ...]:
+def observed_order(archive: RunArchive, families: Mapping[int, FamilySpec]
+                   ) -> tuple[ObservedAction, ...]:
     lines = archive.source[slice(*archive.run_span)].decode('utf-8').splitlines()
     order = []
     seen = set()
@@ -76,8 +100,8 @@ def observed_order(archive: RunArchive) -> tuple[ObservedAction, ...]:
         require(0 <= index < len(archive.records) and index not in seen,
                 f'#{index}: invalid observed action index')
         kind, permanent_id = component(archive.records[index])
-        require(permanent_id == int(match[4])
-                and SI_LABELS.get(kind, match[2]) == match[2],
+        spec = families.get(kind)
+        require(permanent_id == int(match[4]) and (spec is None or spec.label == match[2]),
                 f'#{index}: observed action identity mismatch')
         phase = 'late' if line[match.end(3):match.start(4)].strip() == 'LATE' else 'early'
         order.append(ObservedAction(index, phase, line_number))
@@ -94,47 +118,42 @@ def ports_by(archive: RunArchive, key: str) -> dict[int, list[RunPort]]:
     return ports
 
 
-def read_selection(archive, order, run_dir, name):
+def read_selection(archive, order, run_dir, kinds, expected_count, *, legacy50=False):
     by_record = ports_by(archive, 'record_index')
     by_net = ports_by(archive, 'net')
-    indices = {row.index for row in order
-               if component(archive.records[row.index])[0] in SELECTIONS[name]}
-    if name == 'legacy50':
+    indices = {row.index for row in order if component(archive.records[row.index])[0] in kinds}
+    slice_indices = {index for index in indices if component(archive.records[index])[0] == 101}
+    saved = (saved_static_indexers(read_archived_saved_boards(run_dir, archive, PLAN_SHA256),
+                                  archive.records, slice_indices) if slice_indices else {})
+    if legacy50:
         # Recover the legacy cohort by its original gate over the saved offset and raw ports.
-        candidates = saved_static_indexers(read_archived_saved_boards(run_dir, archive, PLAN_SHA256),
-                                           archive.records, indices)
         indices = {index for index in indices
-                   if legacy_shape(index, by_record, by_net, candidates[index].lsb_offset)}
-        saved = {index: candidates[index] for index in indices}
-    else:
-        slice_indices = {index for index in indices if component(archive.records[index])[0] == 101}
-        saved = (saved_static_indexers(read_archived_saved_boards(run_dir, archive, PLAN_SHA256),
-                                       archive.records, slice_indices) if slice_indices else {})
-    require(len(indices) == EXPECTED_COUNTS[name], f'wrong fixed cohort size for {name}')
+                   if legacy_shape(index, by_record, by_net, saved[index].lsb_offset)}
+    require(len(indices) == expected_count,
+            f'wrong cohort size for kinds {sorted(kinds)}: {len(indices)} != {expected_count}')
     records = []
-    denied = {}
     for action in order:
         index = action.index
         if index not in indices:
             continue
-        ports = {(port.direction, port.pin): port for port in by_record[index]}
-        if action.phase != 'early' or len(by_record[index]) != 2 or ports.keys() != {
-                ('in', 0), ('out', 0)}:
-            denied[index] = 'unsupported action phase or family port arity'
-            continue
+        ports = by_record[index]
+        inputs = tuple(sorted((port for port in ports if port.direction == 'in'),
+                              key=lambda port: port.pin))
+        outputs = tuple(sorted((port for port in ports if port.direction == 'out'),
+                               key=lambda port: port.pin))
         raw = archive.records[index]
         kind, permanent_id = component(raw)
         fields = None
         offset = None
-        if kind == 101:
+        if index in saved:
             fields = (struct.unpack_from('<q', raw, 0xe0)[0],
                       *struct.unpack_from('<QQ', raw, 0xa8))
             config = saved[index]
             require(permanent_id == config.permanent_id, f'#{index}: save binding identity mismatch')
             offset = config.lsb_offset
-        records.append(FamilyRecord(index, kind, permanent_id, ports['in', 0],
-                                    ports['out', 0], fields, offset))
-    return indices, tuple(records), denied
+        records.append(FamilyRecord(index, kind, permanent_id, action.phase, inputs, outputs,
+                                    fields, offset))
+    return indices, tuple(records)
 
 
 def legacy_shape(index, by_record, by_net, offset):
@@ -152,55 +171,71 @@ def legacy_shape(index, by_record, by_net, offset):
                for port in (source, output))
 
 
-def bind_ports(archive, run_dir, records, denied):
+def bind_ports(archive, run_dir, records, denied, families):
     ports = PortBindings(run_dir / 'request', board=archive.board,
                          request_index=archive.request_index)
     identity = RequestIdentity.from_archive(archive)
     result = {}
     for row in records:
+        select_outputs = families[row.kind].observed_outputs
+        observed = row.outputs if select_outputs is None else select_outputs(row)
+        require(len(set(observed)) == len(observed) and set(observed) <= set(row.outputs),
+                f'#{row.index}: observed outputs must be distinct original output ports')
         try:
-            bound = ports.record(row.index, identity=identity)
-            require(bound.input.port == row.source, f'#{row.index}: input binding mismatch')
-            if len(bound.output.drivers) != 1 or bound.output.settlement is not None:
-                raise PortBindingRejected(f'net {bound.output.net}: unsupported family output bus')
-            require(bound.output.drivers[0].port == row.output,
-                    f'#{row.index}: output binding mismatch')
+            if row.kind in LEGACY_FAMILIES:
+                bound = ports.record(row.index, identity=identity)
+                require((bound.input.port,) == row.inputs,
+                        f'#{row.index}: input binding mismatch')
+                inputs = (bound.input,)
+                outputs = (bound.output,)
+            else:
+                inputs = tuple(ports.input(port, identity=identity) for port in row.inputs)
+                outputs = tuple(ports.net(port.net, identity=identity) for port in observed)
+            for port, net in zip(observed, outputs, strict=True):
+                if len(net.drivers) != 1 or net.settlement is not None:
+                    raise PortBindingRejected(f'net {net.net}: unsupported family output bus')
+                if net.drivers[0].port != port or not net.boundary.complete:
+                    raise PortBindingRejected(f'net {net.net}: unproven output pin or readers')
         except PortBindingRejected as error:
-            denied[row.index] = str(error)
+            prefix = '' if row.kind in LEGACY_FAMILIES else f'record #{row.index}: '
+            denied[row.index] = prefix + str(error)
             continue
-        result[row.index] = bound
+        result[row.index] = RecordBindings(inputs, outputs)
     return result
 
 
-def input_drivers(binding):
-    if not isinstance(binding.input, ConnectedInput):
-        return ()
-    return tuple(driver.port.record_index for driver in binding.input.net.drivers)
+def input_drivers(binding: ConnectedInput) -> tuple[int, ...]:
+    return tuple(driver.port.record_index for driver in binding.net.drivers)
 
 
 def project(records, indices, bindings, denied):
     for row in records:
         if row.index in denied:
             continue
-        drivers = input_drivers(bindings[row.index])
-        blocked = [index for index in drivers if index in indices and index in denied]
-        if blocked:
-            denied[row.index] = f'input net {row.source.net} depends on rejected records {blocked}'
+        for pin in bindings[row.index].inputs:
+            if isinstance(pin, DisconnectedInput):
+                continue
+            blocked = [index for index in input_drivers(pin) if index in indices and index in denied]
+            if blocked:
+                denied[row.index] = f'input net {pin.port.net} depends on rejected records {blocked}'
+                break
     accepted = tuple(row for row in records if row.index not in denied)
     selected = {row.index for row in accepted}
     external = {}
     outside_readers = {}
     for row in accepted:
         binding = bindings[row.index]
-        drivers = input_drivers(binding)
-        if drivers and not any(index in selected for index in drivers):
-            external[row.source.net] = row.source.bits
-        outside_readers[row.index] = any(
-            reader.refresh_loads or any(action.record_index not in selected
-                                       for action in reader.run_value_reads
-                                       + reader.run_validity_reads)
-            for reader in binding.output.boundary.readers
-        )
+        for pin in binding.inputs:
+            if isinstance(pin, ConnectedInput) and not selected.intersection(input_drivers(pin)):
+                external[pin.port.net] = pin.port.bits
+        for net in binding.outputs:
+            port = net.drivers[0].port
+            outside_readers[row.index, port.pin] = any(
+                reader.refresh_loads or any(action.record_index not in selected
+                                           for action in reader.run_value_reads
+                                           + reader.run_validity_reads)
+                for reader in net.boundary.readers
+            )
     return Selection(accepted, dict(sorted(external.items())), outside_readers)
 
 
@@ -211,18 +246,19 @@ def prepared_text(archive, selection):
     rows = [('prepared_run', 1), ('identity', *identity), ('observed_region',),
             ('records', len(records))]
     rows.extend((row.index, row.kind, row.permanent_id) for row in records)
-    rows.append(('ports', 2 * len(records)))
-    rows.extend((port.record_index, port.direction, port.pin, port.net, port.bits)
-                for row in records for port in (row.source, row.output))
+    ports = [port for row in records for port in (*row.inputs, *row.outputs)]
+    rows.append(('ports', len(ports)))
+    rows.extend((port.record_index, port.direction, port.pin, port.net, port.bits) for port in ports)
     rows.extend([('slots', 0), ('actions', len(records))])
-    rows.extend((row.index, 'early') for row in records)
-    rows.extend(('saved_static_indexer', *row.fields, row.index, row.permanent_id, row.lsb_offset)
-                for row in records if row.fields is not None)
+    rows.extend((row.index, row.phase) for row in records)
+    saved = [row for row in records if row.fields is not None]
+    rows.append(('saved_static_indexers', len(saved)))
+    rows.extend((*row.fields, row.index, row.permanent_id, row.lsb_offset) for row in saved)
     rows.append(('external_input_nets', len(selection.external)))
     rows.extend((net,) for net in selection.external)
-    rows.append(('output_boundaries', len(records)))
-    rows.extend((row.index, row.output.pin, 1, int(selection.outside_readers[row.index]))
-                for row in records)
+    rows.append(('output_boundaries', len(selection.outside_readers)))
+    rows.extend((record, pin, 1, int(outside))
+                for (record, pin), outside in selection.outside_readers.items())
     rows.append(('end',))
     return ''.join(' '.join(map(str, row)) + '\n' for row in rows)
 
@@ -257,13 +293,16 @@ def emit_candidate(archive, driver, work, records, indices, bindings, denied):
 def emitted_region(stdout, selection):
     lines = stdout.splitlines()
     mapping = []
-    for line in lines[:len(selection.records)]:
-        match = re.fullmatch(r'RESULT (\d+) (\d+)', line)
-        require(match, f'invalid native output mapping: {line}')
+    for line in lines[:len(selection.output_ports)]:
+        match = re.fullmatch(r'RESULT (\d+) (\d+) (\d+)', line)
+        require(match is not None, f'invalid native output mapping: {line}')
         mapping.append(tuple(map(int, match.groups())))
-    require([index for index, _ in mapping] == [row.index for row in selection.records],
-            'native graph changed observed action order or output identity')
-    return lines[len(mapping):], [value for _, value in mapping]
+    require([(index, pin) for index, pin, _ in mapping] == [
+        (port.record_index, port.pin) for port in selection.output_ports
+    ], 'native graph changed observed output identity or order')
+    region = lines[len(mapping):]
+    require(not any(line.startswith('RESULT ') for line in region), 'extra native output mapping')
+    return region, [value for _, _, value in mapping]
 
 
 def reference_body(archive, order):
@@ -274,8 +313,9 @@ def reference_body(archive, order):
                                     strict=True)}
 
 
-def reference_check(row, body):
-    src, dst = row.source, row.output
+def legacy_reference_check(row, body):
+    src, = row.inputs
+    dst, = row.outputs
     if row.kind == 101:
         offset = max(-64, min(64, row.lsb_offset))
         inp = f'(U{src.bits} vid{src.net})'
@@ -314,20 +354,42 @@ def mask(width):
     return (1 << width) - 1
 
 
-def expected_outputs(selection, values):
+def legacy_evaluate(row, inputs):
+    source, = row.inputs
+    output, = row.outputs
+    value = inputs[source.pin]
+    if row.kind == 101:
+        offset = max(-64, min(64, row.lsb_offset))
+        # Assemble the expected value from matching bit positions independently of SI casts.
+        value = sum(1 << bit for bit in range(output.bits)
+                    if 0 <= bit + offset < source.bits and value & (1 << (bit + offset)))
+    else:
+        value &= mask(output.bits)
+    return {output.pin: value}
+
+
+LEGACY_FAMILIES = {
+    80: FamilySpec('com_cc_input_buffer', legacy_evaluate, legacy_reference_check),
+    101: FamilySpec('com_static_indexer', legacy_evaluate, legacy_reference_check),
+}
+
+
+def expected_outputs(selection, values, families):
     nets = dict(zip(selection.external, values, strict=True))
     results = []
     for row in selection.records:
-        value = nets[row.source.net] if row.source.net > 1 else 0
-        if row.kind == 101:
-            offset = max(-64, min(64, row.lsb_offset))
-            # Assemble the expected value from matching bit positions independently of SI casts.
-            value = sum(1 << bit for bit in range(row.output.bits)
-                        if 0 <= bit + offset < row.source.bits and value & (1 << (bit + offset)))
-        else:
-            value &= mask(row.output.bits)
-        nets[row.output.net] = value
-        results.append(value)
+        inputs = {port.pin: nets[port.net] if port.net > 1 else 0 for port in row.inputs}
+        outputs = families[row.kind].evaluate(row, inputs)
+        observed = tuple(port for port in row.outputs
+                         if (row.index, port.pin) in selection.outside_readers)
+        require(outputs.keys() == {port.pin for port in observed},
+                f'#{row.index}: numerical oracle returned wrong output pins')
+        for port in observed:
+            value = outputs[port.pin]
+            require(isinstance(value, int) and 0 <= value <= mask(port.bits),
+                    f'#{row.index} pin {port.pin}: numerical oracle value does not fit U{port.bits}')
+            nets[port.net] = value
+            results.append(value)
     return results
 
 
@@ -348,7 +410,11 @@ def compile_fixture(work, cli, name, source):
     si.write_text(source, encoding='ascii', newline='\n')
     subprocess.run([cli, '--src', si, '--obj-out', obj, '--timing'], check=True, timeout=30)
     subprocess.run(['g++', *FLAGS, '-shared', '-Wl,--export-all-symbols',
-                    'native/si/run_u32_divmod_host.cc', obj, '-o', dll], check=True, timeout=30)
+                    'native/si/run_family_host.cc', obj, '-o', dll], check=True, timeout=30)
+    return dll
+
+
+def fixture_tick(dll):
     tick = ctypes.CDLL(str(dll)).tc_main
     tick.argtypes = ()
     tick.restype = None
@@ -356,13 +422,13 @@ def compile_fixture(work, cli, name, source):
 
 
 @contextmanager
-def fixture_page():
+def fixture_page(size):
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.VirtualAlloc.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong, ctypes.c_ulong)
     kernel.VirtualAlloc.restype = ctypes.c_void_p
     kernel.VirtualFree.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong)
     kernel.VirtualFree.restype = ctypes.c_int
-    address = kernel.VirtualAlloc(BASE, PAGE_SIZE, 0x3000, 0x04)
+    address = kernel.VirtualAlloc(BASE, size, 0x3000, 0x04)
     try:
         require(address == BASE, f'cannot allocate fixture page: Win32 {ctypes.get_last_error()}')
         yield address
@@ -371,29 +437,35 @@ def fixture_page():
             require(kernel.VirtualFree(address, 0, 0x8000), 'cannot release offline fixture page')
 
 
-def build_and_run(work, cli, selection, name, source):
-    tick = compile_fixture(work, cli, name, source)
-    require(8 * (len(selection.external) + len(selection.records)) <= PAGE_SIZE,
-            'family fixture exceeds allocated page')
-    with fixture_page() as address:
+def build_and_run(work, cli, selection, name, source, families):
+    dll = compile_fixture(work, cli, name, source)
+    run_state_page(dll, selection, name, lambda values: expected_outputs(selection, values, families))
+
+
+def run_state_page(dll, selection, name, evaluate):
+    tick = fixture_tick(dll)
+    ports = selection.output_ports
+    output_base = 8 * len(selection.external)
+    used = output_base + 8 * len(ports)
+    size = PAGE_SIZE * max(1, (used + PAGE_SIZE - 1) // PAGE_SIZE)
+    with fixture_page(size) as address:
         vectors = 0
         for vector, values in input_vectors(selection.external):
-            page = bytearray([0xa5] * PAGE_SIZE)
+            page = bytearray([0xa5] * size)
             struct.pack_into(f'<{len(values)}Q', page, 0, *values)
-            ctypes.memmove(address, bytes(page), PAGE_SIZE)
+            expected = evaluate(values)
+            ctypes.memmove(address, bytes(page), size)
             tick()
-            actual = ctypes.string_at(address, PAGE_SIZE)
-            expected = expected_outputs(selection, values)
-            output_base = 8 * len(values)
-            for pos, row in enumerate(selection.records):
+            actual = ctypes.string_at(address, size)
+            for pos, (port, wanted) in enumerate(zip(ports, expected, strict=True)):
                 got, = struct.unpack_from('<Q', actual, output_base + 8 * pos)
-                require(got == expected[pos],
-                        f'{name} {vector} #{row.index}: {got:#x} != {expected[pos]:#x}')
+                require(got == wanted, f'{name} {vector} #{port.record_index} pin {port.pin}: '
+                        f'{got:#x} != {wanted:#x}')
             struct.pack_into(f'<{len(expected)}Q', page, output_base, *expected)
             require(actual == page, f'{name} {vector}: modified fixture bytes outside outputs')
             vectors += 1
-        print(f'PASS {name} {len(selection.records)} x {vectors} numerical outputs and whole pages',
-              flush=True)
+        print(f'PASS {name} {len(selection.records)} records, {len(ports)} outputs x {vectors} '
+              f'vectors and whole pages', flush=True)
 
 
 def execute(args):
@@ -403,12 +475,15 @@ def execute(args):
     cli = args.cli.resolve()
     for tool, digest in ((cli, CLI_SHA256), (cli.with_name('LLVM-C.dll'), LLVM_SHA256)):
         require(sha(tool.read_bytes()) == digest, f'{tool}: fixed simplexc/O2 tool digest mismatch')
+    families, kinds, expected_count, expected_rejections = configuration(args)
     run_dir = args.run.resolve()
     archive = export_run_archive(run_dir / 'request', board='rv32im', request_index=2)
-    order = observed_order(archive)
+    order = observed_order(archive, families)
     candidate_archive = replace(archive, source=b'')
-    indices, records, denied = read_selection(candidate_archive, order, run_dir, args.selection)
-    bindings = bind_ports(candidate_archive, run_dir, records, denied)
+    indices, records = read_selection(candidate_archive, order, run_dir, kinds, expected_count,
+                                      legacy50=args.registry is None and args.selection == 'legacy50')
+    denied = {}
+    bindings = bind_ports(candidate_archive, run_dir, records, denied, families)
     driver = work / 'run_family_test.exe'
     subprocess.run(['g++', *FLAGS, 'native/si/run_plan.cc', 'native/si/run_templates.cc',
                     'native/si/run_family_test.cc', '-o', driver], check=True, timeout=60)
@@ -417,37 +492,41 @@ def execute(args):
     raw_reference = reference_body(archive, order)
     reference = dict.fromkeys(indices, 'unverified port shape')
     for row in records:
-        reference_check(row, raw_reference[row.index])
+        families[row.kind].check_reference(row, raw_reference[row.index])
         reference[row.index] = 'matched'
     reference_counts = sum(status == 'matched' for status in reference.values())
     print(f'PASS indexed original bodies {reference_counts}/{len(indices)}', flush=True)
     write_report(work / 'records.tsv', selection.records, archive, indices, denied, reference)
     for index, reason in sorted(denied.items()):
         print(f'REJECT #{index}: {reason}')
-    if args.require_complete and denied:
-        raise Rejected(f'{len(denied)} selected records cannot be emitted; see records.tsv')
-    require(not denied and len(selection.records) == reference_counts == len(indices),
+    expected_rejections = {index: reason for index, reason in expected_rejections.items()
+                           if args.registry is not None or index in indices}
+    require(denied == expected_rejections and reference_counts == len(indices),
             'unexpected record coverage or rejection reason; see records.tsv')
-    check_negatives(archive, driver, work, selection, raw_reference)
+    check_negatives(archive, driver, work, selection, raw_reference, families)
+    check_effect_rejection(candidate_archive, driver, work)
     body = [line for row in selection.records for line in raw_reference[row.index]]
     for name, region, outputs, prefix in (
             ('candidate', candidate, [f'runv{value}' for value in values], 'runin'),
-            ('reference', body, [f'vid{row.output.net}' for row in selection.records], 'vid')):
-        build_and_run(work, cli, selection, name, program(selection, region, outputs, prefix))
-    if 208 in indices:
+            ('reference', body, [f'vid{port.net}' for port in selection.output_ports], 'vid')):
+        build_and_run(work, cli, selection, name, program(selection, region, outputs, prefix),
+                      families)
+    if args.registry is None and 208 in indices:
         check_bus_read_prefix(archive, driver, work, cli, selection, bindings, raw_reference)
-    if args.selection == 'both':
+    if args.registry is None and args.selection == 'both':
         check_isolated_shift(candidate_archive, driver, work, cli, selection, bindings, raw_reference)
-    internal_reads = sum(row.source.net > 1 and row.source.net not in selection.external
-                         for row in selection.records)
+    internal_reads = sum(port.net > 1 and port.net not in selection.external
+                         for row in selection.records for port in row.inputs)
     print(f'PASS {args.selection}: requested={len(indices)} executed={len(selection.records)} '
           f'rejected={len(denied)} external_nets={len(selection.external)} '
           f'internal_reads={internal_reads} elapsed={perf_counter() - start:.3f}s')
+    if args.require_complete and denied:
+        raise Rejected(f'{len(denied)} selected records cannot be emitted')
 
 
 def check_bus_read_prefix(archive, driver, work, cli, selection, bindings, reference):
     row, = (row for row in selection.records if row.index == 208)
-    bound = bindings[row.index].input
+    bound, = bindings[row.index].inputs
     require(isinstance(bound, ConnectedInput), '#208: expected connected bus input')
     net = bound.net
     tail = net.settlement
@@ -455,6 +534,7 @@ def check_bus_read_prefix(archive, driver, work, cli, selection, bindings, refer
             and tuple(d.port.record_index for d in net.drivers) == (197, 168),
             '#208: expected archived bus producers and parent tail')
     first, second = net.drivers
+    output_port, = row.outputs
     read, = bound.observed_reader.run_value_reads
     require(isinstance(first, BusDriver) and isinstance(second, BusDriver)
             and bound.value_version == second.contribution_end
@@ -481,12 +561,12 @@ def check_bus_read_prefix(archive, driver, work, cli, selection, bindings, refer
               'let vid1851 = load(<U32>, #TEST_BASE + 24)']
     for name, body, output in (
             ('candidate', [f'let runin{net.net} = vid{net.net}', *region], f'runv{value}'),
-            ('reference', reference[row.index], f'vid{row.output.net}')):
+            ('reference', reference[row.index], f'vid{output_port.net}')):
         source = '\n'.join([*header, *prefix, *body,
                             f'store(#TEST_BASE + 32, U64 ({output}))', *suffix,
                             f'store(#TEST_BASE + 40, U64 zid{net.net})', 'break', '}', ''])
-        tick = compile_fixture(work, cli, f'bus-208-{name}', source)
-        with fixture_page() as address:
+        tick = fixture_tick(compile_fixture(work, cli, f'bus-208-{name}', source))
+        with fixture_page(PAGE_SIZE) as address:
             vectors = 0
             for a, b in ((0, 0), (0, 1), (0x80000001, 0x80000001),
                          (0x80000000, 0x7fffffff), (0xffffffff, 0)):
@@ -514,38 +594,41 @@ def check_isolated_shift(archive, driver, work, cli, selection, bindings, refere
     row, = (row for row in selection.records if row.index == index)
     isolated = project((row,), {index}, bindings, {})
     opposite = replace(isolated, records=(replace(row, lsb_offset=-row.lsb_offset),))
-    distinguished = sum(expected_outputs(isolated, values) != expected_outputs(opposite, values)
+    distinguished = sum(expected_outputs(isolated, values, LEGACY_FAMILIES)
+                        != expected_outputs(opposite, values, LEGACY_FAMILIES)
                         for _, values in input_vectors(isolated.external))
     require(distinguished > 0, f'#{index}: isolated test does not distinguish shift direction')
     result = invoke(driver, work / f'isolated-{index}.prepared', prepared_text(archive, isolated))
     require(result.returncode == 0, f'#{index}: isolated graph rejected: {result.stderr.strip()}')
     region, (value,) = emitted_region(result.stdout, isolated)
+    output, = row.outputs
     for name, body, outputs, prefix in (
             ('candidate', region, [f'runv{value}'], 'runin'),
-            ('reference', reference[index], [f'vid{row.output.net}'], 'vid')):
+            ('reference', reference[index], [f'vid{output.net}'], 'vid')):
         source = program(isolated, body, outputs, prefix)
-        build_and_run(work, cli, isolated, f'isolated-{index}-{name}', source)
+        build_and_run(work, cli, isolated, f'isolated-{index}-{name}', source, LEGACY_FAMILIES)
     print(f'PASS isolated #{index}: {distinguished} vectors distinguish reversed shift direction')
 
 
-def check_negatives(archive, driver, work, selection, reference):
+def check_negatives(archive, driver, work, selection, reference, families):
     packet = prepared_text(archive, selection)
     tests = [('version', packet.replace('prepared_run 1\n', 'prepared_run 0\n', 1),
               'unsupported PreparedRequest format version')]
-    slices = [row for row in selection.records if row.kind == 101]
+    slices = [row for row in selection.records if row.fields is not None]
     if slices:
         row = slices[0]
-        line = ' '.join(map(str, ('saved_static_indexer', *row.fields, row.index,
-                                  row.permanent_id, row.lsb_offset)))
+        line = ' '.join(map(str, (*row.fields, row.index, row.permanent_id, row.lsb_offset)))
         wrong = line.rsplit(' ', 2)[0] + f' 0 {row.lsb_offset}'
         tests.append(('wrong-save', packet.replace(line, wrong, 1), 'binding identity mismatch'))
-    buffers = [row for row in selection.records if row.kind == 80]
-    if buffers:
-        row = buffers[0]
-        flag = int(selection.outside_readers[row.index])
-        line = f'\n{row.index} 0 1 {flag}\n'
-        tests.append(('unknown-boundary', packet.replace(line, f'\n{row.index} 0 0 {flag}\n', 1),
-                      'unknown input buffer boundary readers'))
+    if selection.output_ports:
+        port = selection.output_ports[0]
+        flag = int(selection.outside_readers[port.record_index, port.pin])
+        line = f'\n{port.record_index} {port.pin} 1 {flag}\n'
+        require(packet.count(line) == 1, 'ambiguous fixture boundary row')
+        tests.append(('unknown-boundary', packet.replace(
+            line, f'\n{port.record_index} {port.pin} 0 {flag}\n', 1), 'boundary'))
+        tests.append(('wrong-output-pin', packet.replace(
+            line, f'\n{port.record_index} 4294967295 1 {flag}\n', 1), 'FAIL family fixture:'))
     for name, text, diagnostic in tests:
         require(text != packet, f'{name}: negative packet mutation did not apply')
         result = invoke(driver, work / f'{name}.prepared', text)
@@ -557,23 +640,75 @@ def check_negatives(archive, driver, work, selection, reference):
             continue
         opposite = replace(row, lsb_offset=-row.lsb_offset)
         try:
-            reference_check(opposite, reference[row.index])
+            families[row.kind].check_reference(opposite, reference[row.index])
         except Rejected:
             print(f'PASS rejected opposite saved shift direction by original body at #{row.index}')
             break
         raise Rejected(f'#{row.index}: original body oracle accepted reversed shift direction')
 
 
+def check_effect_rejection(archive, driver, work):
+    # The shared switch net has a guarded halt once its last driver settles.
+    synthetic = replace(archive, board='family-effect-test', session_id='synthetic',
+                        source_sha256='synthetic')
+    switches = tuple(FamilyRecord(
+        index, 12, index, 'early', (RunPort(index, 'in', 0, 100, 1),
+                                    RunPort(index, 'in', 1, data, 1)),
+        (RunPort(index, 'out', 0, 103, 1),),
+    ) for index, data in ((1, 101), (2, 102)))
+    gate = FamilyRecord(3, 3, 3, 'early', (RunPort(3, 'in', 0, 103, 1),),
+                        (RunPort(3, 'out', 0, 104, 1),))
+    selection = Selection((*switches, gate), {100: 1, 101: 1, 102: 1},
+                          {(2, 0): False, (3, 0): True})
+    result = invoke(driver, work / 'guarded-halt.prepared', prepared_text(synthetic, selection))
+    require(result.returncode != 0 and not result.stdout
+            and 'family fixture cannot observe graph effects' in result.stderr,
+            f'guarded halt was not rejected as an effect: {result.stderr.strip()}')
+    print(f'PASS rejected guarded halt: {result.stderr.strip()}')
+
+
+def configuration(args):
+    if args.registry is None:
+        require(args.selection in LEGACY_SELECTIONS, 'unknown legacy selection')
+        require(args.expected_count is None and not args.expect_rejection,
+                'coverage overrides require a family registry')
+        kinds, count = LEGACY_SELECTIONS[args.selection]
+        return LEGACY_FAMILIES, kinds, count, {}
+    families = getattr(import_module(args.registry), 'FAMILIES', None)
+    require(isinstance(families, Mapping) and families, 'module must export a FAMILIES mapping')
+    kinds = {int(kind) for kind in args.selection.split(',')}
+    require(kinds <= families.keys(), 'selection contains unregistered kinds')
+    for kind in kinds:
+        spec = families[kind]
+        require(isinstance(spec.label, str) and spec.label.startswith('com_')
+                and callable(spec.evaluate) and callable(spec.check_reference),
+                f'kind {kind} has an invalid family registration')
+    require(args.expected_count is not None and args.expected_count > 0,
+            'a custom selection requires a positive --expected-count')
+    rejected = {}
+    for item in args.expect_rejection:
+        index, separator, reason = item.partition('=')
+        require(separator and reason and index.isdecimal() and int(index) not in rejected,
+                f'invalid expected rejection: {item}')
+        rejected[int(index)] = reason
+    return families, kinds, args.expected_count, rejected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('run', 'cli', 'work'):
         parser.add_argument(f'--{name}', type=Path, required=True)
-    parser.add_argument('--selection', choices=SELECTIONS, required=True)
+    parser.add_argument('--selection', required=True,
+                        help='legacy50, 101, 80, both, or registered kinds separated by commas')
+    parser.add_argument('--registry', help='Python module exporting FAMILIES')
+    parser.add_argument('--expected-count', type=int)
+    parser.add_argument('--expect-rejection', action='append', default=[], metavar='RECORD=REASON')
     parser.add_argument('--require-complete', action='store_true')
     args = parser.parse_args()
     try:
         execute(args)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+    except (AttributeError, ImportError, OSError, ValueError, RuntimeError,
+            subprocess.SubprocessError) as error:
         print(f'FAIL family fixture: {error}', file=sys.stderr)
         return 1
     return 0

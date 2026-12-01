@@ -207,12 +207,59 @@ void check_bit_gate_rejections() {
     std::erase_if(bad.ports, [](const Port& port) {
         return port.net == 120 && port.direction == PortDirection::input;
     });
-    expect_rejected(bad, bindings, "net missing driver or reader");
+    auto missing_boundary = bindings;
+    missing_boundary.output_boundaries.clear();
+    expect_rejected(bad, missing_boundary, "net missing driver or reader");
 
     bad = gate;
     bad.ports.push_back({10, PortDirection::output, 1, 120, 1});
     expect_rejected(bad, bindings, "unverified shared net drivers");
 }
+void check_projected_splitter_outputs() {
+    PreparedRequest request{
+        {"8875da0e88cc878cb0fce30cfb63d20c5500cae341608af4d786649b88c8eb21", "splitter",
+         "template-test", 10, 22, "synthetic-source"},
+        {{4, 0, 0}, {5, 17, 6}}, {{5, PortDirection::input, 0, 100, 8}},
+        {}, {{4, Phase::early}, {5, Phase::early}}, ActionOrderEvidence::observed_region,
+    };
+    RunTemplateBindings bindings{request.identity, {}, {}, {}, {}};
+    bindings.external_input_nets = {100};
+    for (std::uint32_t pin = 0; pin < 8; ++pin) {
+        request.ports.push_back({5, PortDirection::output, pin, 120 + pin, 1});
+        bindings.output_boundaries.push_back({5, pin, {true, {}, pin % 2 != 0}});
+    }
+    const auto graph = build_run_graph(request, bindings);
+    require(graph.published_outputs.size() == 8, "wrong publication count");
+    for (std::uint32_t pin = 0; pin < 8; ++pin) {
+        const auto& output = graph.published_outputs.at(pin);
+        const auto& definition = graph.definitions.at(output.value.index);
+        require(output.action == request.actions.back() && output.pin == pin &&
+                    std::get<ExtractBit>(definition.op).bit == pin &&
+                    definition.boundary.closed() == (pin % 2 == 0),
+                "publication lost its origin, pin or boundary readers");
+    }
+    std::cout << "PASS splitter publication map with explicit empty and external boundaries\n";
+
+    auto unknown = bindings;
+    unknown.output_boundaries.back().readers.complete = false;
+    expect_rejected(request, unknown, "unknown output boundary readers");
+    auto wrong_pin = bindings;
+    wrong_pin.output_boundaries.back().pin = 8;
+    expect_rejected(request, wrong_pin, "net missing driver or reader");
+
+    auto bad = graph;
+    bad.published_outputs.front().action = request.actions.front();
+    try {
+        validate_graph(bad);
+    } catch (const RunPlanError& error) {
+        require(std::string_view(error.what()).find("invalid published output pin") !=
+                    std::string_view::npos, error.what());
+        std::cout << "PASS rejected publication with another action origin\n";
+        return;
+    }
+    throw std::runtime_error("accepted publication with another action origin");
+}
+
 void check_cc_input_buffer() {
     constexpr auto in = PortDirection::input;
     constexpr auto out = PortDirection::output;
@@ -274,6 +321,7 @@ int main() {
         check_build_run_graph();
         check_bit_gate_truth_tables();
         check_bit_gate_rejections();
+        check_projected_splitter_outputs();
         check_cc_input_buffer();
         return 0;
     } catch (const std::exception& error) {

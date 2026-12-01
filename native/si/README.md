@@ -109,3 +109,7 @@ done
 每次使用新工作目录。`records.tsv` 记录逐记录发射结果和原版正文对照。组合选择要求发射并核对全部 221 条，两臂都比对独立数值期望和整页字节。另为 #417 提供非零输入，以区分移位方向。含 #208 的选择也执行独立的网 2880 夹具，两臂保留归档的两次守卫贡献与父件冲突收尾，并按数值、有效性与停机时读到的缓冲值核对整页。
 
 `services/si_saved_indexers.py` 提供归档电路的配置解析。以上命令只需归档计划、暂存电路以及请求目录。旧 `check_slice101.py` 的原始存档字节交换和历史向量复跑仍使用原取证脚本和夹具。
+
+其他纯组合族在自己的 Python 模块导出 `FAMILIES = {kind: FamilySpec(...)}`。`FamilySpec.label` 核对原版动作名，`check_reference(record, body)` 独立核对存档正文，`evaluate(record, inputs)` 接受输入 pin 到整数的映射，返回已发布输出 pin 到整数的映射。每条记录可以有零到多个输入和输出。`FamilyRecord.inputs` 与 `.outputs` 保留原始端口。如果端口中含配置针，`observed_outputs(record)` 返回有证发布的原始端口子集。共用驱动将该子集与图中实际发布逐 pin 比对。数值判据直接使用外部向量与原始网连接逐记录计算。
+
+将注册模块所在目录加入 `PYTHONPATH`。使用同一入口的 `--registry MODULE --selection KIND[,KIND...] --expected-count N`，已知拒因可用 `--expect-rejection RECORD=REASON` 固定。每个已观测输出要求同请求的发布与读者证据。段外 run 读者以及 refresh 读者保留在边界中。C++ 驱动拒绝有副作用的图。两路 O2 执行分别核对数值和整页字节。

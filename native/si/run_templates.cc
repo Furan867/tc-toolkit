@@ -184,19 +184,30 @@ public:
             bool external_output = false;
             if (net.drivers.size() == 1) {
                 const auto driver = net.drivers.front();
-                const auto bound = output_boundaries_.find({driver, 0});
+                const auto& pins = pins_.at(driver);
+                const auto port = std::ranges::find_if(pins.out, [id](const auto& entry) {
+                    return entry.second->net == id;
+                });
+                require(port != pins.out.end(), "single-driver net has no output pin");
+                const auto bound = output_boundaries_.find({driver, port->first});
+                external_output = bound != output_boundaries_.end() && bound->second.complete;
                 if (kind(driver) == Kind::cc_input_buffer) {
-                    require(bound != output_boundaries_.end() && bound->second.complete,
+                    require(external_output,
                             "unknown input buffer boundary readers at record " + std::to_string(driver));
-                    external_output = true;
-                } else if (is_constant_source(kind(driver)) && bound != output_boundaries_.end()) {
-                    external_output = bound->second.complete &&
-                                      (kind(driver) == Kind::static_value || bound->second.has_out_of_region_readers);
-                } else if (kind(driver) == Kind::static_indexer) {
-                    external_output = bound != output_boundaries_.end();
+                } else if (is_constant_source(kind(driver)) && external_output) {
+                    external_output = kind(driver) == Kind::static_value || bound->second.has_out_of_region_readers;
                 } else if (kind(driver) == Kind::static_indexer_config) {
                     external_output = bound != output_boundaries_.end() && !bound->second.closed();
                 }
+                // The legacy slice rewrite retains the original consumers and does not move definitions.
+                if (kind(driver) == Kind::static_indexer && bound != output_boundaries_.end()) {
+                    const auto data = pins.in.find(0);
+                    external_output |= data != pins.in.end() &&
+                        std::ranges::find(bindings_.static_indexer_external_nets, data->second->net) !=
+                            bindings_.static_indexer_external_nets.end();
+                }
+                require(!net.readers.empty() || bound == output_boundaries_.end() || external_output,
+                        "unknown output boundary readers");
             }
             if (net.shared_bus) continue;
             require(!net.drivers.empty() && (!net.readers.empty() || external_output),
@@ -376,6 +387,7 @@ private:
     }
 
     void bind_output_boundary(std::uint32_t pin, ValueId value) {
+        graph_.published_outputs.push_back({action_, pin, value});
         const auto node = output_boundaries_.extract({action_.record_index, pin});
         if (node) graph_.definitions.at(value.index).boundary = node.mapped();
     }

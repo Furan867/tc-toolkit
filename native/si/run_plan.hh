@@ -159,11 +159,18 @@ struct Effect {
 
 using Step = std::variant<ValueId, EffectId>;
 
+struct PublishedOutput {
+    Action action;
+    std::uint32_t pin;
+    ValueId value;
+};
+
 struct SemanticGraph {
     PreparedRequest request;
     std::vector<Definition> definitions;
     std::vector<Effect> effects;
     std::vector<Step> original_order;
+    std::vector<PublishedOutput> published_outputs = {};
 };
 
 struct DemandTerm {

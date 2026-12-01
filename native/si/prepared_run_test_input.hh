@@ -37,7 +37,8 @@ inline void finish(std::istream& in) {
     require(!(in >> extra) && in.eof(), "trailing PreparedRequest data");
 }
 
-inline PreparedRequest read_prepared_request(std::istream& in) {
+inline PreparedRequest read_prepared_request(std::istream& in, std::uint32_t record_limit = 256,
+                                             std::uint32_t port_limit = 2048) {
     expect(in, "prepared_run");
     std::string version;
     read(in, version);
@@ -48,9 +49,9 @@ inline PreparedRequest read_prepared_request(std::istream& in) {
     read(in, id.build, id.board, id.session, id.pid, id.request_index, id.source_sha256);
     expect(in, "observed_region");
     request.action_order_evidence = ActionOrderEvidence::observed_region;
-    request.records.resize(count(in, "records", 256));
+    request.records.resize(count(in, "records", record_limit));
     for (auto& record : request.records) read(in, record.index, record.kind, record.permanent_id);
-    request.ports.resize(count(in, "ports", 2048));
+    request.ports.resize(count(in, "ports", port_limit));
     for (auto& port : request.ports) {
         std::string direction;
         read(in, port.record_index, direction, port.pin, port.net, port.bits);
@@ -62,7 +63,7 @@ inline PreparedRequest read_prepared_request(std::istream& in) {
         read(in, slot.id.index, slot.byte_offset);
         slot.width = Width::u8;
     }
-    request.actions.resize(count(in, "actions", 256));
+    request.actions.resize(count(in, "actions", record_limit));
     for (auto& action : request.actions) {
         std::string phase;
         read(in, action.record_index, phase);

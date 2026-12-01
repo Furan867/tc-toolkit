@@ -36,21 +36,37 @@ bash native/si/check_run_plan.sh simplexc/build/simplexc_cli.exe tmp/shared-run/
 
 负例直接走 `emit_run`，分别核对错请求、额外无条件或守卫读者、外部读者未知或存在、陈旧状态版本、写后移动旧态读取、错误或不可用的汇合来源，以及效果遗漏、重复和错序。漏写用例先用仍写入原值的有效图发射，再删除对应效果并要求拒绝。
 
+## 共用模板入口
+
+`build_run_graph` 接收 `PreparedRequest` 和同请求的 `RunTemplateBindings`，返回已通过 `validate_graph` 的 `SemanticGraph`。入口按已核构建和 kind 分派。绑定提供关卡字段及回放槽、关卡输出记录、成对的状态与缓存槽，以及输出端口的外部读者证据。缺省边界证据为未知。多驱动网的读者证据绑定到末驱动的输出端口。首批仅支持 U1 开关共享网、一个可选的 U8 延迟对和固定低 `output_is_z` 的关卡字输出。[逐 kind 覆盖清单](run_templates_coverage.md)
+
+直接入口测试构造不同的板名、记录编号和端口拓扑，验证已知与未知的边界，拒绝错请求、未知构建、未支持 kind、无对应输出的边界及提前读取。复跑命令从仓库根执行。
+
+```sh
+work=tmp/shared-run/templates
+mkdir -p "$work"
+g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -O2 \
+    native/si/run_plan.cc native/si/run_templates.cc native/si/run_templates_test.cc \
+    -o "$work/run_templates_test.exe"
+"$work/run_templates_test.exe"
+```
+
 ## Counter request 4 归档复跑
 
-`check_counter_run_bridge.py` 复用 Counter 检查器的请求核验与 M2 解析，验证源和拓扑快照摘要，导出 `prepared_run 1` 文本。原始索引数组未采到。适配器逐项核对发射快照里的记录身份，按 `observed_region` 导出 53 条动作，包括有空块证据的记录 0。版本化文本是核验器与离线 C++ 入口之间的传输格式，归档校验由 Python 入口负责。C++ 按记录 kind、M2 引脚、状态与关卡绑定构图，对网按实际动作位置推进驱动版本。共享网最后一个驱动之后，先发冲突检查及 `Halt`，再定义有效性。
+`check_counter_run_bridge.py` 复用 Counter 检查器的请求核验与 M2 解析，验证源和拓扑快照摘要，导出 `prepared_run 1` 文本。原始索引数组未采到。适配器逐项核对发射快照里的记录身份，按 `observed_region` 导出 53 条动作，包括有空块证据的记录 0。归档校验由 Python 入口负责。C++ 离线桥适配共享入口的绑定，从返回的图核对归档动作顺序并提名按需打包值。
 
-检查器将两个 `emit_run` 结果分别拼入同样的归档外围，逐字节核对外围和 `refresh`，各自与归档原版作 simplexc/O2 比较。每个候选都跑原样最终提交和带探针 383 拍，逐拍核对 Set、Value、两个回放槽、输出、有效位和两个状态字节。另验错请求计划、外部读者缺证、额外无条件读者、陈旧状态版本、M2 缺读者与错传输版本。只有网 374 的记录 19 八位打包进入 `Set=0` 臂。O2 路径核对用日志指向的 `candidate.bin`，探针版产物用于逐拍校验。
+检查器将两个 `emit_run` 结果分别拼入同样的归档外围，逐字节核对外围和 `refresh`，各自与归档原版作 simplexc/O2 比较。每个候选都跑原样最终提交和带探针 383 拍，逐拍核对 Set、Value、两个回放槽、输出、有效位和两个状态字节。另验错请求计划、外部读者缺证、额外无条件读者、陈旧状态版本、M2 缺读者与错传输版本。变更板名后两臂的区域必须分别逐字节相同。只有网 374 的记录 19 八位打包进入 `Set=0` 臂。O2 路径核对用日志指向的 `candidate.bin`，探针版产物用于逐拍校验。
 
 ```sh
 main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
-work=tmp/shared-run/bridge
+work=tmp/shared-run/templates
 mkdir -p "$work"
 TC_LLVM_DIR="$main/simplexc/.deps/llvm" cmake -S simplexc -B simplexc/build/cmake -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchain-mingw-w64devkit.cmake
 cmake --build simplexc/build/cmake --target simplexc_cli objs -j 8
 g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -O2 \
-    native/si/run_plan.cc native/si/counter_run_bridge.cc -o "$work/counter_run_bridge.exe"
+    native/si/run_plan.cc native/si/run_templates.cc native/si/counter_run_bridge.cc \
+    -o "$work/counter_run_bridge.exe"
 PYTHONPATH="$main/tmp/pydeps" PYTHONUTF8=1 python -B native/si/check_counter_run_bridge.py \
     --archive "$main/tmp/si-feedback/counter-v6-02b/request" \
     --bridge "$work/counter_run_bridge.exe" --work "$work/check"

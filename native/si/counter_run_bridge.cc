@@ -1,46 +1,21 @@
-#include "run_plan.hh"
+#include "run_templates.hh"
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <map>
 #include <ranges>
-#include <set>
 #include <string_view>
 #include <utility>
 
 namespace tc::si {
 namespace {
 
-// These record kind codes are bound to the archive adapter's reviewed build.
-enum class Kind : std::uint32_t {
-    none = 0, on = 2, not_bit = 3, xor_bit = 10, switch_bit = 12,
-    maker_bit_8 = 16, splitter_bit_8 = 17, mux = 42, delay_line_word = 55,
-    level_input_1_pin = 60, level_input_word = 61, level_output_word = 69,
-};
-
-struct InputMapping {
-    std::uint32_t record;
-    LevelInputField field;
-    std::uint32_t replay;
-};
-
-struct DelayMapping {
-    std::uint32_t early_record;
-    std::uint32_t late_record;
-    StateSlotId state;
-    StateSlotId cache;
-};
-
-struct RunInput {
+struct CounterInput {
     PreparedRequest request;
-    std::array<InputMapping, 2> inputs;
-    std::uint32_t level_output_record;
-    DelayMapping delay;
+    RunTemplateBindings bindings;
     std::uint32_t pack_record;
-    bool pack_readers_known;
 };
 
 void require(bool condition, std::string_view message) {
@@ -66,12 +41,12 @@ std::uint32_t count(std::istream& in, std::string_view label, std::uint32_t limi
     return entries;
 }
 
-RunInput read_request(std::istream& in) {
+CounterInput read_request(std::istream& in) {
     expect(in, "prepared_run");
     std::string version;
     read(in, version);
     require(version == "1", "unsupported PreparedRequest format version");
-    RunInput input{};
+    CounterInput input{};
     auto& request = input.request;
     auto& id = request.identity;
     expect(in, "identity");
@@ -99,265 +74,96 @@ RunInput read_request(std::istream& in) {
         require(phase == "early" || phase == "late", "unsupported phase");
         action.phase = phase == "early" ? Phase::early : Phase::late;
     }
+    auto& bindings = input.bindings;
+    bindings.request = request.identity;
     expect(in, "level_set");
-    input.inputs[0].field = LevelInputField::set;
-    read(in, input.inputs[0].record, input.inputs[0].replay);
+    LevelInputBinding set{};
+    set.field = LevelInputField::set;
+    read(in, set.record_index, set.replay_index);
     expect(in, "level_value");
-    input.inputs[1].field = LevelInputField::value;
-    read(in, input.inputs[1].record, input.inputs[1].replay);
+    LevelInputBinding value{};
+    value.field = LevelInputField::value;
+    read(in, value.record_index, value.replay_index);
+    bindings.level_inputs = {set, value};
     expect(in, "level_output");
-    read(in, input.level_output_record);
+    read(in, bindings.level_output.emplace().record_index);
     expect(in, "delay");
-    read(in, input.delay.early_record, input.delay.late_record,
-         input.delay.state.index, input.delay.cache.index);
+    auto& delay = bindings.delay.emplace();
+    read(in, delay.early_record, delay.late_record, delay.state.index, delay.cache.index);
     expect(in, "demand_pack");
-    read(in, input.pack_record, input.pack_readers_known);
+    bool pack_readers_known;
+    read(in, input.pack_record, pack_readers_known);
+    bindings.output_boundaries.push_back({input.pack_record, 0, {pack_readers_known, {}}});
     expect(in, "end");
     std::string extra;
     require(!(in >> extra) && in.eof(), "trailing PreparedRequest data");
     return input;
 }
 
-struct Net {
-    std::uint32_t bits = 0;
-    std::vector<std::uint32_t> drivers;
-    std::vector<std::uint32_t> readers;
-    std::size_t emitted_drivers = 0;
-    std::optional<ValueId> value;
-    std::optional<ValueId> and_value;
-};
+std::uint32_t counter_output_net(const PreparedRequest& request, Action origin) {
+    const auto port = std::ranges::find_if(request.ports, [&](const Port& port) {
+        return port.record_index == origin.record_index && port.direction == PortDirection::output && port.pin == 0;
+    });
+    require(port != request.ports.end(), "Counter audit missing output pin");
+    return port->net;
+}
 
-struct Pins {
-    std::map<std::uint32_t, std::uint32_t> in;
-    std::map<std::uint32_t, std::uint32_t> out;
-};
-
-class RunTemplates {
-public:
-    explicit RunTemplates(RunInput input) : input_(std::move(input)) {
-        graph_.request = std::move(input_.request);
-        for (const auto& record : graph_.request.records) {
-            require(records_.emplace(record.index, record).second, "duplicate record");
-            pins_.try_emplace(record.index);
-        }
-        const auto& delay = input_.delay;
-        const auto& early = records_.at(delay.early_record);
-        const auto& late = records_.at(delay.late_record);
-        require(early.kind == late.kind && early.kind == static_cast<std::uint32_t>(Kind::delay_line_word) &&
-                early.permanent_id > 0 && late.permanent_id == -early.permanent_id &&
-                delay.state != delay.cache && graph_.request.state_slots.size() == 2,
-                "unpaired delay records or aliased slots");
-        require(input_.inputs[0].record != input_.inputs[1].record &&
-                input_.inputs[0].replay != input_.inputs[1].replay, "aliased level input binding");
-        for (const auto& port : graph_.request.ports) {
-            auto& pins = pins_.at(port.record_index);
-            auto& net = nets_[port.net];
-            require(port.bits == 1 || port.bits == 8, "unsupported net width");
-            if (net.bits == 0) net.bits = port.bits;
-            require(net.bits == port.bits, "inconsistent net width");
-            const bool output = port.direction == PortDirection::output;
-            auto& endpoints = output ? net.drivers : net.readers;
-            auto& pin_map = output ? pins.out : pins.in;
-            require(pin_map.emplace(port.pin, port.net).second, "duplicate port binding");
-            endpoints.push_back(port.record_index);
-        }
-        for (const auto& [id, net] : nets_) {
-            require(!net.drivers.empty() && !net.readers.empty(), "net missing driver or reader");
-            if (net.drivers.size() > 1) {
-                require(net.bits == 1 && std::ranges::all_of(net.drivers, [&](auto record) {
-                    return kind(record) == Kind::switch_bit;
-                }), "unverified shared net drivers");
+ValueId audit_counter_graph(const SemanticGraph& graph, std::uint32_t pack_record) {
+    std::optional<ValueId> pack;
+    const auto& steps = graph.original_order;
+    std::size_t index = 0;
+    for (const Action& action : graph.request.actions) {
+        const auto start = index;
+        const auto record = action.record_index;
+        for (; index < steps.size(); ++index) {
+            const auto* id = std::get_if<ValueId>(&steps[index]);
+            if (id) {
+                const auto& def = graph.definitions.at(id->index);
+                if (def.origin != action) break;
+                if (record == pack_record && std::holds_alternative<PackByte>(def.op)) {
+                    require(!pack, "ambiguous Counter pack nomination");
+                    pack = *id;
+                    std::cout << "PACK " << record << ' ' << counter_output_net(graph.request, action)
+                              << ' ' << id->index << '\n';
+                }
+                continue;
             }
-        }
-    }
-
-    SemanticGraph build() {
-        std::set<std::uint32_t> observed;
-        for (const Action& action : graph_.request.actions) {
-            require(observed.insert(action.record_index).second, "unexpected repeated observed action");
-            require(action.phase == (action.record_index == input_.delay.late_record ? Phase::late : Phase::early),
-                    "unsupported action phase");
-            action_ = action;
-            const auto start = graph_.original_order.size();
-            emit_action();
-            if (start == graph_.original_order.size()) std::cout << "EMPTY " << action.record_index << '\n';
-        }
-        require(observed.size() == records_.size(), "observed actions do not cover records");
-        for (const auto& [id, net] : nets_) {
-            require(net.emitted_drivers == net.drivers.size(), "unemitted net driver");
-        }
-        require(pack_.has_value(), "demand pack binding did not resolve");
-        return std::move(graph_);
-    }
-
-    ValueId pack() const { return pack_.value(); }
-
-private:
-    Kind kind(std::uint32_t record) const { return static_cast<Kind>(records_.at(record).kind); }
-
-    void arity(std::size_t inputs, std::size_t outputs) const {
-        const auto& pins = pins_.at(action_.record_index);
-        require(pins.in.size() == inputs && pins.out.size() == outputs,
-                "unsupported port arity at record " + std::to_string(action_.record_index));
-    }
-
-    ValueId define(Width width, ValueOp op, BoundaryReaders boundary = {}) {
-        const ValueId id{static_cast<std::uint32_t>(graph_.definitions.size())};
-        graph_.definitions.push_back({id, action_, width, std::move(op), std::move(boundary)});
-        graph_.original_order.push_back(id);
-        return id;
-    }
-
-    void effect(EffectOp op, std::optional<ValueId> guard = {}) {
-        const EffectId id{static_cast<std::uint32_t>(graph_.effects.size())};
-        graph_.effects.push_back({id, action_, guard, std::move(op)});
-        graph_.original_order.push_back(id);
-    }
-
-    ValueId read_pin(std::uint32_t pin, Width width) const {
-        const auto& net = nets_.at(pins_.at(action_.record_index).in.at(pin));
-        require(net.value.has_value() && net.emitted_drivers == net.drivers.size(),
-                "net read before final driver");
-        require(net.bits == (width == Width::u1 ? 1u : 8u), "template input width mismatch");
-        return *net.value;
-    }
-
-    std::uint32_t output_net(std::uint32_t pin) const {
-        return pins_.at(action_.record_index).out.at(pin);
-    }
-
-    void publish(std::uint32_t pin, ValueId value) {
-        auto& net = nets_.at(output_net(pin));
-        require(net.drivers.size() == 1 && net.emitted_drivers == 0, "unexpected shared output net");
-        require(net.bits == (graph_.definitions.at(value.index).width == Width::u1 ? 1u : 8u),
-                "template output width mismatch");
-        net.value = value;
-        ++net.emitted_drivers;
-    }
-
-    void emit_switch() {
-        arity(2, 1);
-        const auto enable = read_pin(0, Width::u1);
-        const auto data = read_pin(1, Width::u1);
-        const auto id = output_net(0);
-        auto& net = nets_.at(id);
-        require(net.drivers.size() > 1 && net.emitted_drivers < net.drivers.size(),
-                "unverified switch topology");
-        if (net.emitted_drivers == 0) {
-            net.value = define(Width::u1, Constant{0});
-            net.and_value = define(Width::u1, Constant{1});
-        }
-        const auto update_or = define(Width::u1, Binary{BitOp::bit_or, *net.value, data});
-        net.value = define(Width::u1, Select{enable, update_or, *net.value});
-        const auto update_and = define(Width::u1, Binary{BitOp::bit_and, *net.and_value, data});
-        net.and_value = define(Width::u1, Select{enable, update_and, *net.and_value});
-        if (++net.emitted_drivers == net.drivers.size()) {
-            const auto conflict = define(Width::u1, UnsignedCompare{
-                UnsignedRelation::greater, *net.value, *net.and_value});
-            effect(Halt{}, conflict);
-            define(Width::u1, UnsignedCompare{UnsignedRelation::greater_equal, *net.value, *net.and_value});
-            std::cout << "BUS " << action_.record_index << ' ' << id << '\n';
-        }
-    }
-
-    void emit_action() {
-        const auto record = action_.record_index;
-        const auto& delay = input_.delay;
-        switch (kind(record)) {
-        case Kind::none:
-            arity(0, 0);
-            require(records_.at(record).permanent_id == 0, "unsupported empty record");
-            return;
-        case Kind::on:
-            arity(0, 1);
-            publish(0, define(Width::u1, Constant{1}));
-            return;
-        case Kind::not_bit:
-            arity(1, 1);
-            publish(0, define(Width::u1, BitNot{read_pin(0, Width::u1)}));
-            return;
-        case Kind::xor_bit:
-            arity(2, 1);
-            publish(0, define(Width::u1, Binary{
-                BitOp::bit_xor, read_pin(0, Width::u1), read_pin(1, Width::u1)}));
-            return;
-        case Kind::switch_bit:
-            emit_switch();
-            return;
-        case Kind::maker_bit_8: {
-            arity(8, 1);
-            PackByte pack{};
-            for (std::uint32_t pin = 0; pin < pack.bits.size(); ++pin) {
-                pack.bits[pin] = read_pin(pin, Width::u1);
-            }
-            const bool demand = record == input_.pack_record;
-            const auto value = define(Width::u8, pack, {demand && input_.pack_readers_known, {}});
-            publish(0, value);
-            if (demand) {
-                pack_ = value;
-                std::cout << "PACK " << record << ' ' << output_net(0) << ' ' << value.index << '\n';
-            }
-            return;
-        }
-        case Kind::splitter_bit_8: {
-            arity(1, 8);
-            const auto byte = read_pin(0, Width::u8);
-            for (std::uint8_t bit = 0; bit < 8; ++bit) {
-                publish(bit, define(Width::u1, ExtractBit{byte, bit}));
-            }
-            return;
-        }
-        case Kind::mux:
-            arity(3, 1);
-            publish(0, define(Width::u8, Select{read_pin(0, Width::u1), read_pin(2, Width::u8),
-                                               read_pin(1, Width::u8)}));
-            return;
-        case Kind::delay_line_word:
-            if (record == delay.early_record) {
-                arity(0, 1);
-                const auto old = define(Width::u8, StateRead{{delay.state, {0}}});
-                effect(CacheWrite{{delay.cache, {1}}, old});
-                publish(0, old);
+            const auto& effect = graph.effects.at(std::get<EffectId>(steps[index]).index);
+            if (effect.origin != action) break;
+            if (const auto* replay = std::get_if<ReplayWrite>(&effect.op)) {
+                std::cout << "REPLAY " << record << ' ' << replay->index << '\n';
+            } else if (const auto* cache = std::get_if<CacheWrite>(&effect.op)) {
+                require(index > start && steps[index - 1] == Step{cache->value} &&
+                        std::holds_alternative<StateRead>(graph.definitions.at(cache->value.index).op),
+                        "Counter audit missing state read immediately before cache write");
                 std::cout << "DELAY " << record << " read cache\n";
-            } else {
-                require(record == delay.late_record, "unbound delay record");
-                arity(1, 0);
-                effect(StateWrite{{delay.state, {1}}, read_pin(0, Width::u8)});
+            } else if (std::holds_alternative<StateWrite>(effect.op)) {
                 std::cout << "DELAY " << record << " commit\n";
+            } else if (std::holds_alternative<LevelOutput>(effect.op)) {
+                std::cout << "OUTPUT " << record << '\n';
+            } else if (std::holds_alternative<Halt>(effect.op)) {
+                require(effect.guard && index > start && steps[index - 1] == Step{*effect.guard} &&
+                        index + 1 < steps.size() && std::holds_alternative<ValueId>(steps[index + 1]),
+                        "Counter audit missing conflict/validity sequence");
+                const auto& conflict_def = graph.definitions.at(effect.guard->index);
+                const auto& valid_def = graph.definitions.at(std::get<ValueId>(steps[index + 1]).index);
+                const auto* conflict = std::get_if<UnsignedCompare>(&conflict_def.op);
+                const auto* valid = std::get_if<UnsignedCompare>(&valid_def.op);
+                require(valid_def.origin == action && conflict && valid &&
+                        conflict->relation == UnsignedRelation::greater &&
+                        valid->relation == UnsignedRelation::greater_equal &&
+                        conflict->lhs == valid->lhs && conflict->rhs == valid->rhs,
+                        "Counter audit conflict/validity operands differ");
+                std::cout << "BUS " << record << ' ' << counter_output_net(graph.request, action) << '\n';
             }
-            return;
-        case Kind::level_input_1_pin:
-        case Kind::level_input_word: {
-            arity(0, 1);
-            const bool is_set = kind(record) == Kind::level_input_1_pin;
-            const auto binding = input_.inputs[is_set ? 0 : 1];
-            require(binding.record == record, "unbound level input record");
-            const auto value = define(is_set ? Width::u1 : Width::u8, LevelInput{binding.field});
-            publish(0, value);
-            effect(ReplayWrite{binding.replay, value});
-            std::cout << "REPLAY " << record << ' ' << binding.replay << '\n';
-            return;
         }
-        case Kind::level_output_word:
-            require(record == input_.level_output_record, "unbound level output record");
-            arity(1, 0);
-            effect(LevelOutput{read_pin(0, Width::u8), define(Width::u1, Constant{0})});
-            std::cout << "OUTPUT " << record << '\n';
-            return;
-        }
-        throw RunPlanError("unsupported record kind at record " + std::to_string(record));
+        if (index == start) std::cout << "EMPTY " << record << '\n';
     }
+    require(pack.has_value(), "Counter pack nomination did not resolve");
+    return *pack;
+}
 
-    RunInput input_;
-    SemanticGraph graph_;
-    std::map<std::uint32_t, ComponentRecord> records_;
-    std::map<std::uint32_t, Pins> pins_;
-    std::map<std::uint32_t, Net> nets_;
-    Action action_{};
-    std::optional<ValueId> pack_;
-};
-
-ExecutionPlan demand_plan(const SemanticGraph& graph, ValueId pack) {
+ExecutionPlan counter_demand_plan(const SemanticGraph& graph, ValueId pack) {
     const auto split = std::ranges::find_if(graph.original_order, [&](const Step& step) {
         const auto* id = std::get_if<ValueId>(&step);
         const auto* select = id ? std::get_if<Select>(&graph.definitions.at(id->index).op) : nullptr;
@@ -427,11 +233,11 @@ int main(int argc, char** argv) {
     try {
         require(argc == 4, "usage: counter_run_bridge PREPARED ORIGINAL_REGION DEMAND_REGION");
         std::ifstream input(argv[1]);
-        RunTemplates templates(read_request(input));
-        const auto graph = templates.build();
-        const auto pack = templates.pack();
+        auto prepared = read_request(input);
+        const auto graph = build_run_graph(std::move(prepared.request), prepared.bindings);
+        const auto pack = audit_counter_graph(graph, prepared.pack_record);
         const auto original = original_plan(graph);
-        const auto demand = demand_plan(graph, pack);
+        const auto demand = counter_demand_plan(graph, pack);
         const auto original_region = emit_run(graph, original);
         const auto demand_region = emit_run(graph, demand);
         check_rejections(graph, demand, pack);

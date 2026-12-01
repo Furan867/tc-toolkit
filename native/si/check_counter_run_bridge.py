@@ -137,6 +137,27 @@ def check_bad_packet(bridge: Path, work: Path, packet: str, diagnostic: str) -> 
     print(f'PASS rejected bad packet: {result.stderr.strip()}')
 
 
+def check_board_label(
+    bridge: Path, work: Path, packet: str, original: bytes, demand: bytes,
+) -> None:
+    prepared = work / 'alternate-board-prepared.txt'
+    original_region = work / 'alternate-board-original-region.si'
+    demand_region = work / 'alternate-board-demand-region.si'
+    alternate = packet.replace(' counter ', ' alternate_board ', 1)
+    require(alternate != packet, 'missing board label in prepared packet')
+    prepared.write_text(alternate, encoding='ascii', newline='\n')
+    result = subprocess.run(
+        [bridge, prepared, original_region, demand_region],
+        capture_output=True, text=True, timeout=20,
+    )
+    require(result.returncode == 0,
+            f'alternate board label failed: {result.stderr}')
+    require(original_region.read_bytes() == original
+            and demand_region.read_bytes() == demand,
+            'board label changed an emitted region')
+    print('PASS alternate board label produced byte-identical regions')
+
+
 def check_bridge(archive_path: Path, work: Path, bridge: Path) -> None:
     archive = archive_input(archive_path)
     packet, audit = prepare(archive)
@@ -163,6 +184,7 @@ def check_bridge(archive_path: Path, work: Path, bridge: Path) -> None:
     original = original_region.read_bytes()
     demand = demand_region.read_bytes()
     check_pack_region(original, demand, pack_value.encode('ascii'))
+    check_board_label(bridge, work, packet, original, demand)
     check_bad_packet(bridge, work, packet.replace('prepared_run 1\n', 'prepared_run 0\n', 1),
                      'unsupported PreparedRequest format version')
     missing_readers = packet.replace(f'ports {len(archive.ports)}\n',
@@ -177,6 +199,7 @@ def check_bridge(archive_path: Path, work: Path, bridge: Path) -> None:
         candidate.write_bytes(archive.source[:archive.start] + region + archive.source[archive.stop:])
         print(f'CHECK CANDIDATE {arm} {candidate}', flush=True)
         check_archive(archive_path, work / f'{arm}-o2', candidate, 'simplexc')
+        print(f'PASS {arm} preserved every byte outside the run region')
     for arm in ('original', 'demand'):
         path = work / f'{arm}-o2' / 'candidate.bin'
         print(f'PLAIN O2 {arm} sha256={hashlib.sha256(path.read_bytes()).hexdigest()} path={path}')

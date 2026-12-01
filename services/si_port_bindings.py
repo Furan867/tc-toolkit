@@ -193,11 +193,13 @@ def _descriptors(root: Path, archive: RunArchive) -> dict[RunPort, _Descriptor]:
 def _port_descriptors(blob: bytes, records: tuple[bytes, ...], ports: tuple[RunPort, ...]
                       ) -> dict[RunPort, _Descriptor]:
     offset = 96 + len(records) * si_archive.STRIDE
+    _require(blob[96:offset] == b''.join(records), 'generate_enter record bytes mismatch')
     pins = iter(ports)
     descriptors = {}
     # Both callers validate full block coverage and bounds before reading descriptors.
     while offset < len(blob):
-        index, side, _, length = struct.unpack_from('<IBBH', blob, offset)
+        index, side, state, length = struct.unpack_from('<IBBH', blob, offset)
+        _require(state == 0, 'generate_enter port block not captured')
         offset += 12
         for pin in range(length):
             port = next(pins)
@@ -588,3 +590,111 @@ class PortBindings:
                 raise PortBindingRejected(f'unknown reader boundary at #{index}')
             passive.extend(PassiveInput(port, role) for port in ports)
         return ReaderBoundary(tuple(readers), tuple(passive))
+
+
+@dataclass(frozen=True)
+class SharedBusEvidence:
+    owner: RunPort
+    contributors: tuple[RunPort, ...]
+
+
+@dataclass(frozen=True)
+class SharedActionEvidence:
+    record_index: int
+    permanent_id: int
+    role: Literal['empty', 'parent_alias', 'parent_tail', 'unknown']
+    aliases: tuple[ParentOutputAlias, ...] = ()
+    buses: tuple[SharedBusEvidence, ...] = ()
+    tagged_alias_pins: frozenset[int] = frozenset()
+    diagnostic: str = ''
+
+
+_CUSTOM = 78
+_BIT_PROBE = 84
+_NO_ALLOC = _Descriptor(0, (1, 256, 1))
+
+
+def classify_shared_actions(
+    root: Path, archive: RunArchive, order: tuple[int, ...],
+    *, late: frozenset[int] = frozenset(),
+) -> tuple[SharedActionEvidence, ...]:
+    """Use the full request's generation records, descriptors and action order."""
+    _require(archive.exe_sha256 == si_archive.EXE_SHA, 'unknown shared action build')
+    _require(len(order) == len(archive.records) and set(order) == set(range(len(order))),
+             'shared action classification needs the complete request order')
+    descriptors = _descriptors(root, archive)
+    ancestry = _ancestors(archive)
+    places = {index: position for position, index in enumerate(order)}
+    by_record: dict[int, list[RunPort]] = defaultdict(list)
+    by_net: dict[int, list[RunPort]] = defaultdict(list)
+    kinds = tuple(raw[0] for raw in archive.records)
+    for port in archive.ports:
+        by_record[port.record_index].append(port)
+        if port.direction == 'out':
+            by_net[port.net].append(port)
+
+    def connected(port: RunPort) -> bool:
+        return port.net > 1 and 1 <= port.bits <= 64 and descriptors[port].tag in (0, 1)
+
+    def switch_writer(port: RunPort, width: int) -> bool:
+        pins = by_record[port.record_index]
+        ins = sorted((p.pin, p.bits) for p in pins if p.direction == 'in')
+        outs = [p for p in pins if p.direction == 'out']
+        return (port.record_index not in late and port.pin == 0 and outs == [port]
+                and width in (1, 32) and kinds[port.record_index] == (12 if width == 1 else 25)
+                and ins == [(0, 1), (1, width)]
+                and all(connected(p) for p in pins))
+
+    result = []
+    for index in order:
+        kind, permanent_id = si_archive.component(archive.records[index])
+        if kind not in (0, _BIT_PROBE, _CUSTOM):
+            continue
+        ports = by_record[index]
+        try:
+            _require(index not in late, 'unsupported late shared action')
+            if kind == 0:
+                _require(permanent_id == 0 and not ports, 'unsupported empty sentinel')
+            elif kind == _BIT_PROBE:
+                _require(len(ports) == 1 and connected(ports[0]) and ports[0].direction == 'in'
+                         and ports[0].pin == 0 and ports[0].bits == 1, 'unsupported bit probe pins')
+            aliases = []
+            buses = []
+            tagged_alias_pins = set()
+            if kind == _CUSTOM:
+                for port in sorted(ports, key=lambda p: p.pin):
+                    descriptor = descriptors[port]
+                    if descriptor == _NO_ALLOC and port.bits == 0:
+                        continue
+                    _require(connected(port), f'unknown descriptor at {port.direction}{port.pin}')
+                    if port.direction == 'in':
+                        continue
+                    peers = sorted(by_net[port.net], key=lambda p: (places[p.record_index], p.pin))
+                    _require(all(p.bits == port.bits and descriptors[p] == descriptor for p in peers),
+                             f'inconsistent output descriptors on net {port.net}')
+                    writers = tuple(p for p in peers if kinds[p.record_index] != _CUSTOM)
+                    descendants = tuple(p for p in writers if index in ancestry[p.record_index])
+                    _require(bool(descendants), f'no descendant output for pin {port.pin} net {port.net}')
+                    aliases.append(ParentOutputAlias(port, descendants))
+                    if descriptor.tag == 0:
+                        _require(len(writers) == 1, f'unknown direct publishers for net {port.net}')
+                    else:
+                        tagged_alias_pins.add(port.pin)
+                        owner = peers[-1]
+                        # Earlier visits only decrement the count, even if the final
+                        # publication state cannot be modeled yet.
+                        known_bus = (owner.record_index not in late and
+                                     all(switch_writer(p, port.bits) for p in writers))
+                        if known_bus:
+                            buses.append(SharedBusEvidence(owner, writers))
+                        else:
+                            _require(owner != port, f'unknown publication state for tagged net {port.net}')
+            if any(bus.owner.record_index == index for bus in buses):
+                role = 'parent_tail'
+            else:
+                role = 'parent_alias' if aliases else 'empty'
+            result.append(SharedActionEvidence(index, permanent_id, role, tuple(aliases), tuple(buses),
+                                               frozenset(tagged_alias_pins)))
+        except PortBindingRejected as error:
+            result.append(SharedActionEvidence(index, permanent_id, 'unknown', diagnostic=str(error)))
+    return tuple(result)

@@ -16,10 +16,11 @@ enum class Kind : std::uint32_t {
     none = 0, off = 1, on = 2, not_bit = 3, and_bit = 4, or_bit = 7, or_3_bit = 8,
     nor_bit = 9, xor_bit = 10, switch_bit = 12,
     maker_bit_8 = 16, splitter_bit_8 = 17, not_word = 18, or_word = 19, and_word = 20, xor_word = 23,
-    equal_word = 26, less_unsigned_word = 27, less_signed_word = 28,
+    switch_word = 25, equal_word = 26, less_unsigned_word = 27, less_signed_word = 28,
     neg_word = 29, div_word = 32, lsl_word = 33, lsr_word = 34, asr_word = 37,
     mux = 42, delay_line_word = 55,
-    level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, cc_input_buffer = 80,
+    level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, custom = 78,
+    cc_input_buffer = 80, probe_wire_bit = 84,
     static_indexer = 101, mod_word = 108, static_indexer_config = 117,
 };
 
@@ -34,6 +35,8 @@ struct Net {
     std::size_t emitted_drivers = 0;
     std::optional<ValueId> value;
     std::optional<ValueId> and_value;
+    const SharedBusBinding* shared_bus = nullptr;
+    bool settled = false;
 };
 
 constexpr std::uint32_t unconnected_net = 1;
@@ -75,6 +78,13 @@ public:
             pins_.try_emplace(record.index);
         }
         bind_delays();
+        for (const auto& binding : bindings_.parent_actions) {
+            require(kind(binding.record_index) == Kind::custom &&
+                    record(binding.record_index).permanent_id == binding.permanent_id,
+                    "parent action binding identity mismatch");
+            require(parents_.emplace(binding.record_index, &binding).second,
+                    "duplicate parent action binding");
+        }
         for (const auto& binding : bindings_.saved_static_indexers) {
             const auto& component = record(binding.record_index);
             require(kind(binding.record_index) == Kind::static_indexer &&
@@ -117,6 +127,7 @@ public:
             auto& pin_map = output ? pins.out : pins.in;
             require(pin_map.emplace(port.pin, &port).second, "duplicate port binding");
             const auto port_kind = kind(port.record_index);
+            if (port_kind == Kind::custom || port_kind == Kind::probe_wire_bit) continue;
             // Kind 117's in1/in2 describe a shape even when wired to another record.
             if (!output && (port.pin == 1 || port.pin == 2) && port_kind == Kind::static_indexer_config) continue;
             if (port_kind == Kind::cc_input_buffer && (port.net <= unconnected_net || port.bits == 0)) {
@@ -130,6 +141,16 @@ public:
             require(net.bits == port.bits, "inconsistent net width");
             auto& endpoints = output ? net.drivers : net.readers;
             endpoints.push_back(port.record_index);
+        }
+        bind_shared_buses();
+        for (const auto& binding : bindings_.parent_actions) {
+            for (const auto& alias : binding.aliases) {
+                const auto net = nets_.find(alias.net);
+                if (alias.owns_bus_tail) {
+                    require(net != nets_.end() && net->second.shared_bus,
+                            "missing parent bus tail binding for net " + std::to_string(alias.net));
+                }
+            }
         }
         for (const auto id : bindings_.static_indexer_external_nets) {
             const auto found = nets_.find(id);
@@ -160,6 +181,7 @@ public:
                     external_output = bound != output_boundaries_.end() && !bound->second.closed();
                 }
             }
+            if (net.shared_bus) continue;
             require(!net.drivers.empty() && (!net.readers.empty() || external_output),
                     "net missing driver or reader");
             if (net.drivers.size() > 1) {
@@ -189,6 +211,7 @@ public:
         require(observed.size() == records_.size(), "actions do not cover records");
         for (const auto& [id, net] : nets_) {
             require(net.emitted_drivers == net.drivers.size(), "unemitted net driver");
+            require(!net.shared_bus || net.settled, "unemitted shared bus tail for net " + std::to_string(id));
         }
         require(output_boundaries_.empty(), "boundary binding did not resolve to a settled output");
         validate_graph(graph_);
@@ -228,6 +251,69 @@ private:
         require(unbound_slots.empty(), "unbound state slots");
     }
 
+    void bind_shared_buses() {
+        for (const auto& bus : bindings_.shared_buses) {
+            const auto found = nets_.find(bus.net);
+            require(found != nets_.end() && !external_inputs_.contains(bus.net),
+                    "shared bus has no local contributors for net " + std::to_string(bus.net));
+            auto& net = found->second;
+            require(!net.shared_bus, "duplicate shared bus binding");
+            auto contributors = bus.contributors;
+            auto local_drivers = net.drivers;
+            std::ranges::sort(contributors);
+            std::ranges::sort(local_drivers);
+            require(contributors == local_drivers && !contributors.empty() &&
+                    std::ranges::adjacent_find(contributors) == contributors.end(),
+                    "shared bus contributor set mismatch for net " + std::to_string(bus.net));
+            require((net.bits == 1 || net.bits == 32) &&
+                    std::ranges::all_of(contributors, [&](auto driver) {
+                        return kind(driver) == (net.bits == 1 ? Kind::switch_bit : Kind::switch_word);
+                    }), "unsupported shared bus contributor shape for net " + std::to_string(bus.net));
+            const auto& tail_outputs = pins_.at(record(bus.tail_record).index).out;
+            require(tail_outputs.contains(bus.tail_pin) && tail_outputs.at(bus.tail_pin)->net == bus.net &&
+                    tail_outputs.at(bus.tail_pin)->bits == net.bits,
+                    "shared bus owner pin mismatch for net " + std::to_string(bus.net));
+            require(kind(bus.tail_record) == Kind::custom ||
+                    (bus.tail_record == bus.contributors.back() && bus.tail_pin == 0),
+                    "shared bus owner is not its last contributor or parent alias");
+            net.shared_bus = &bus;
+        }
+    }
+
+    void emit_parent() {
+        const auto index = action_.record_index;
+        const auto binding = parents_.find(index);
+        require(binding != parents_.end(), "unknown parent action at record " + std::to_string(index));
+        const auto& pins = pins_.at(index);
+        for (const auto& [pin, port] : pins.in) {
+            const bool disconnected = port->net == unconnected_net && port->bits == 0;
+            require(disconnected || (port->net > unconnected_net && port->bits >= 1 && port->bits <= 64),
+                    "unknown parent input at record " + std::to_string(index) + " pin " + std::to_string(pin));
+        }
+        const auto& outputs = pins.out;
+        std::map<std::uint32_t, const ParentOutputAliasBinding*> aliases;
+        for (const auto& alias : binding->second->aliases) {
+            require(alias.net > unconnected_net && outputs.contains(alias.pin) &&
+                    outputs.at(alias.pin)->net == alias.net && aliases.emplace(alias.pin, &alias).second,
+                    "invalid parent alias at record " + std::to_string(index));
+        }
+        for (const auto& [pin, port] : outputs) {
+            if (port->net == unconnected_net && port->bits == 0) continue;
+            require(port->bits >= 1 && port->bits <= 64 && aliases.contains(pin),
+                    "unknown parent output at record " + std::to_string(index) + " pin " + std::to_string(pin));
+            const auto& alias = *aliases.at(pin);
+            const auto net = nets_.find(alias.net);
+            const bool local = net != nets_.end() && !external_inputs_.contains(alias.net);
+            const auto* bus = local ? net->second.shared_bus : nullptr;
+            require(!local || net->second.bits == port->bits, "parent alias width mismatch");
+            require(!local || alias.tagged == (bus != nullptr), "unknown tagged parent alias bus");
+            const bool owns_tail = bus && bus->tail_record == index && bus->tail_pin == pin;
+            require(alias.owns_bus_tail == owns_tail && (!owns_tail || alias.tagged),
+                    "parent tail ownership mismatch for net " + std::to_string(alias.net));
+            if (owns_tail) settle_bus(pin, net->second);
+        }
+    }
+
     void arity(std::size_t inputs, std::size_t outputs) const {
         const auto& pins = pins_.at(action_.record_index);
         require(pins.in.size() == inputs && pins.out.size() == outputs,
@@ -262,6 +348,7 @@ private:
         }
         require(net.value.has_value() && net.emitted_drivers == net.drivers.size(),
                 "net read before final driver");
+        require(!net.shared_bus || net.settled, "net read before shared bus settlement");
         return *net.value;
     }
 
@@ -286,27 +373,45 @@ private:
         bind_output_boundary(pin, value);
     }
 
-    void emit_switch() {
+    void settle_bus(std::uint32_t pin, Net& net) {
+        require(!net.settled && net.value && net.and_value && net.emitted_drivers == net.drivers.size(),
+                "shared bus tail before all contributions for net " + std::to_string(output_net(pin)));
+        const auto conflict = define(Width::u1, UnsignedCompare{
+            UnsignedRelation::greater, *net.value, *net.and_value});
+        effect(Halt{}, conflict);
+        define(Width::u1, UnsignedCompare{UnsignedRelation::greater_equal, *net.value, *net.and_value});
+        bind_output_boundary(pin, *net.value);
+        net.settled = true;
+    }
+
+    void emit_switch(Width width) {
         arity(2, 1);
         const auto enable = read_pin(0, Width::u1);
-        const auto data = read_pin(1, Width::u1);
+        const auto data = read_pin(1, width);
         auto& net = nets_.at(output_net(0));
-        require(net.drivers.size() > 1 && net.emitted_drivers < net.drivers.size(),
-                "unverified switch topology");
-        if (net.emitted_drivers == 0) {
-            net.value = define(Width::u1, Constant{0});
-            net.and_value = define(Width::u1, Constant{1});
+        require(net.bits == static_cast<std::uint32_t>(width) &&
+                (net.shared_bus || (width == Width::u1 && net.drivers.size() > 1)) &&
+                net.emitted_drivers < net.drivers.size(), "unverified switch topology");
+        if (net.shared_bus) {
+            require(net.shared_bus->contributors.at(net.emitted_drivers) == action_.record_index,
+                    "shared bus contributor order mismatch");
         }
-        const auto update_or = define(Width::u1, Binary{BitOp::bit_or, *net.value, data});
-        net.value = define(Width::u1, Select{enable, update_or, *net.value});
-        const auto update_and = define(Width::u1, Binary{BitOp::bit_and, *net.and_value, data});
-        net.and_value = define(Width::u1, Select{enable, update_and, *net.and_value});
-        if (++net.emitted_drivers == net.drivers.size()) {
-            const auto conflict = define(Width::u1, UnsignedCompare{
-                UnsignedRelation::greater, *net.value, *net.and_value});
-            effect(Halt{}, conflict);
-            define(Width::u1, UnsignedCompare{UnsignedRelation::greater_equal, *net.value, *net.and_value});
-            bind_output_boundary(0, *net.value);
+        if (net.emitted_drivers == 0) {
+            net.value = define(width, Constant{0});
+            if (width == Width::u1) {
+                net.and_value = define(width, Constant{1});
+            } else {
+                net.and_value = define(width, BitNot{*net.value});
+            }
+        }
+        const auto update_or = define(width, Binary{BitOp::bit_or, *net.value, data});
+        net.value = define(width, Select{enable, update_or, *net.value});
+        const auto update_and = define(width, Binary{BitOp::bit_and, *net.and_value, data});
+        net.and_value = define(width, Select{enable, update_and, *net.and_value});
+        ++net.emitted_drivers;
+        if (net.shared_bus ? (net.shared_bus->tail_record == action_.record_index)
+                           : (net.emitted_drivers == net.drivers.size())) {
+            settle_bus(0, net);
         }
     }
 
@@ -431,7 +536,18 @@ private:
                 BitOp::bit_xor, read_pin(0, Width::u1), read_pin(1, Width::u1)}));
             return;
         case Kind::switch_bit:
-            emit_switch();
+        case Kind::switch_word:
+            emit_switch(kind(record) == Kind::switch_bit ? Width::u1 : Width::u32);
+            return;
+        case Kind::probe_wire_bit: {
+            arity(1, 0);
+            const auto& input = input_port(0);
+            require(input.net > unconnected_net && input.bits == 1,
+                    "unknown bit probe input at record " + std::to_string(record));
+            return;
+        }
+        case Kind::custom:
+            emit_parent();
             return;
         case Kind::maker_bit_8: {
             arity(8, 1);
@@ -557,6 +673,7 @@ private:
     std::map<std::uint32_t, BoundDelay> delays_;
     std::map<std::uint32_t, LevelInputBinding> level_inputs_;
     std::map<std::uint32_t, std::int64_t> saved_static_indexers_;
+    std::map<std::uint32_t, const ParentActionBinding*> parents_;
     std::map<std::pair<std::uint32_t, std::uint32_t>, BoundaryReaders> output_boundaries_;
     SemanticGraph graph_;
     std::map<std::uint32_t, ComponentRecord> records_;

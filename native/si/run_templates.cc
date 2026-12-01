@@ -387,9 +387,11 @@ private:
     }
 
     void bind_output_boundary(std::uint32_t pin, ValueId value) {
-        graph_.published_outputs.push_back({action_, pin, value});
         const auto node = output_boundaries_.extract({action_.record_index, pin});
-        if (node) graph_.definitions.at(value.index).boundary = node.mapped();
+        auto& definition = graph_.definitions.at(value.index);
+        // A parent tail settles the child value without publishing a new pin value.
+        if (definition.origin == action_) graph_.published_outputs.push_back({action_, pin, value});
+        if (node) definition.boundary = node.mapped();
     }
 
     void publish(std::uint32_t pin, ValueId value) {

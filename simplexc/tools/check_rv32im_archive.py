@@ -35,6 +35,7 @@ NEXT_PC_OFFSET = 3271
 PC_MASK = 0x07FFFFFF
 GAME_EXE = Path('game/Turing Complete.exe')
 HOST_DLL = Path('game/compile_real.dll')
+COMMIT_TARGETS = {'archive': 262143, 'diagnostic': 17}
 
 # ADDI x8,x0,0; AUIPC x2,0xa5; ADDI x2,x2,-4; JAL x1,+0x85d8; ADDI x2,x2,-16.
 # Target 0 commits the instruction at cycle -1.
@@ -130,7 +131,49 @@ def hex_words(words) -> list[str]:
     return [f'0x{word:08x}' for word in words]
 
 
-def replay(work: Path, game: Path, name: str, omit_program: bool) -> None:
+def diagnostic_rom() -> tuple[bytes, tuple[int, ...]]:
+    def addi(rd, value):
+        return ((value & 0xfff) << 20) | (rd << 7) | 0x13
+
+    def reg_op(rd, rs1, rs2, funct3, funct7=1):
+        return ((funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12)
+                | (rd << 7) | 0x33)
+
+    words = (addi(1, 13), addi(2, 5), addi(3, 3), reg_op(4, 1, 2, 4),
+             reg_op(5, 1, 2, 6), reg_op(6, 1, 3, 0, 0), reg_op(7, 1, 3, 4),
+             reg_op(8, 1, 3, 6), addi(9, -13), reg_op(10, 9, 3, 4),
+             reg_op(11, 9, 3, 6), reg_op(12, 9, 3, 5), reg_op(13, 9, 3, 7),
+             reg_op(14, 9, 0, 4), reg_op(15, 9, 0, 6), reg_op(16, 1, 3, 4),
+             reg_op(17, 1, 3, 6), 0x0000006f)
+    mask = 0xffffffff
+    expected = (2, 3, 16, 4, 1, -13, -4, -1, (mask - 12) // 3, (mask - 12) % 3,
+                -1, -13, 4, 1)
+    return struct.pack(f'<{len(words)}I', *words), tuple(value & mask for value in expected)
+
+
+def replay_commit(sim, window, state, registers):
+    target = COMMIT_TARGETS[window]
+    snap = sim.tick(target)
+    require(snap['reason'] == 'ok' and snap['alive'] and snap['stabilized']
+            and snap['sim_cycle'] == snap['sim_target_cycle'] == target
+            and snap['sim_last_command_id'] == 1
+            and snap['sim_running'] == snap['sim_test_result'] == 0,
+            f'{window} 在目标拍 {target} 未提交')
+    observed = [read32(state + offset) for offset in (PC_OFFSET, FETCH_OFFSET, NEXT_PC_OFFSET)]
+    regs = struct.unpack('<32I', ctypes.string_at(registers, 128))[::-1]
+    regions = snap['regions']
+    require(regions is not None and len(regions) == 7, f'{window} 的映射区摘要数不符')
+    if window == 'diagnostic':
+        _, expected = diagnostic_rom()
+        require(regs[4:18] == expected, f'诊断 ROM 商余及寄存器不符：{regs}')
+        require(observed == [0x80000044, 0x0000006f, 0x80000044],
+                f'诊断 ROM 未提交到最后一条 JAL：{hex_words(observed)}')
+    emit('commit', target=target, command=1, pc_fetch_next=hex_words(observed))
+    emit('outputs', regs=regs, region_sha256=regions)
+
+
+def replay(work: Path, game: Path, name: str, omit_program: bool,
+           commit_window: str | None = None) -> None:
     program = work / f'{name}.si'
     source_sha = file_sha(program)
     blob_path = work / f'{name}.bin'
@@ -161,7 +204,12 @@ def replay(work: Path, game: Path, name: str, omit_program: bool) -> None:
         require(any(image) and si_archive.sha(image) == IMAGE_SHA[ident],
                 f'播种镜像与已核资产不符：{ident}')
 
-    sim = host.Host(spec, blob, entry, budget=8, stub_path=stubs)
+    image_sha = dict(IMAGE_SHA)
+    if commit_window == 'diagnostic':
+        program_rom, _ = diagnostic_rom()
+        images[PROGRAM_ID] = program_rom
+        image_sha[PROGRAM_ID] = si_archive.sha(program_rom)
+    sim = host.Host(spec, blob, entry, budget=15 if commit_window else 8, stub_path=stubs)
 
     def mapped(address: int, size: int) -> bool:
         return any(lo <= address and address + size <= lo + span for lo, span in sim.regions)
@@ -181,64 +229,75 @@ def replay(work: Path, game: Path, name: str, omit_program: bool) -> None:
     host.install_veh(lambda: sim.code_alloc, lambda: sim.dll_base)
     sim.setup()
     try:
-        wait_reset(sim, host)
-        require(sim.cmd_id == 0, 'RAM 核验前宿主已发送命令')
-        for ident, image in images.items():
-            active_address = addresses[f'DATA_{ident}']
-            require(mapped(active_address, len(image)), f'镜像超出活动区映射：{ident}')
-            reset = ctypes.string_at(addresses[f'RESET_DATA_{ident}'], len(image))
-            active = ctypes.string_at(active_address, len(image))
-            emit('ram', memory_id=ident, size=len(image), expected=IMAGE_SHA[ident],
-                 reset=si_archive.sha(reset), active=si_archive.sha(active), commands=sim.cmd_id)
-            require(reset == image and active == image,
-                    f'首条 run 前 RAM 身份不符：{ident}')
-        halt_count = ctypes.c_uint16.from_address(addresses[f'SETTINGS_{DEVICE_ID}']).value
-        require(halt_count == 0, '设备 halt 表非空')
-        state = addresses['SIMULATION_STATE']
-        registers = addresses[f'DATA_{REGISTER_ID}']
-        ra_address, sp_address = registers + 120, registers + 116
-        initial = (read32(state + PC_OFFSET), read32(state + NEXT_PC_OFFSET),
-                   read32(ra_address), read32(sp_address))
-        require(initial == (0, 0, 0, 0), '复位后 PC 或寄存器初值不符')
-        emit('ready', cycle=-1, halt_count=halt_count, seeded=sorted(images),
-             unbound=sorted(IMAGE_SHA.keys() - images.keys()), initial_pc_next_ra_sp=hex_words(initial),
-             speed=host.rd_u64(sim.cmd_block + sim.CTL['ctl_cycle_speed_ms'] * 8))
-
-        for target, expected in enumerate(EXPECTED_TICKS):
-            pc, instruction, *_ = expected
-            image_word = struct.unpack_from('<I', images[PROGRAM_ID], pc & PC_MASK)[0]
-            require(image_word == instruction, f'已核程序在 {pc:#x} 的指令字不符')
-            snap = sim.tick(target)
-            observed = tuple(read32(state + offset) for offset in
-                             (PC_OFFSET, FETCH_OFFSET, NEXT_PC_OFFSET))
-            observed += (read32(ra_address), read32(sp_address))
-            emit('tick', target=target, cycle=snap['sim_cycle'],
-                 target_cycle=snap['sim_target_cycle'], command=snap['sim_last_command_id'],
-                 running=snap['sim_running'], result=snap['sim_test_result'], alive=snap['alive'],
-                 stabilized=snap['stabilized'], reason=snap['reason'],
-                 pc_fetch_next=hex_words(observed[:3]), ra_sp=hex_words(observed[3:]),
-                 extern=snap['extern'])
-            require(snap['reason'] == 'ok' and snap['alive'] and snap['stabilized']
-                    and snap['sim_cycle'] == snap['sim_target_cycle'] == target
-                    and snap['sim_last_command_id'] == target + 1
-                    and snap['sim_running'] == snap['sim_test_result'] == 0,
-                    f'第 {target} 拍的 run 未提交')
-            require(observed == expected,
-                    f'第 {target} 拍状态不符，期望 {hex_words(expected)}，实测 {hex_words(observed)}')
-            require(not snap['extern'], f'第 {target} 拍出现意外外部回调')
+        run_checks(sim, host, addresses, images, image_sha, mapped, commit_window)
     finally:
         closed = sim.close()
         emit('close', result=closed)
     require(closed == 'exited_clean', '离线线程未正常退出')
 
 
-def run_arm(work: Path, game: Path, name: str, omit_program: bool) -> list[dict]:
+def run_checks(sim, host, addresses, images, image_sha, mapped, commit_window):
+    wait_reset(sim, host)
+    require(sim.cmd_id == 0, 'RAM 核验前宿主已发送命令')
+    for ident, image in images.items():
+        active_address = addresses[f'DATA_{ident}']
+        require(mapped(active_address, len(image)), f'镜像超出活动区映射：{ident}')
+        reset = ctypes.string_at(addresses[f'RESET_DATA_{ident}'], len(image))
+        active = ctypes.string_at(active_address, len(image))
+        emit('ram', memory_id=ident, size=len(image), expected=image_sha[ident],
+             reset=si_archive.sha(reset), active=si_archive.sha(active), commands=sim.cmd_id)
+        require(reset == image and active == image,
+                f'首条 run 前 RAM 身份不符：{ident}')
+    halt_count = ctypes.c_uint16.from_address(addresses[f'SETTINGS_{DEVICE_ID}']).value
+    require(halt_count == 0, '设备 halt 表非空')
+    state = addresses['SIMULATION_STATE']
+    registers = addresses[f'DATA_{REGISTER_ID}']
+    ra_address, sp_address = registers + 120, registers + 116
+    initial = (read32(state + PC_OFFSET), read32(state + NEXT_PC_OFFSET),
+               read32(ra_address), read32(sp_address))
+    require(initial == (0, 0, 0, 0), '复位后 PC 或寄存器初值不符')
+    emit('ready', cycle=-1, halt_count=halt_count, seeded=sorted(images),
+         unbound=sorted(IMAGE_SHA.keys() - images.keys()), initial_pc_next_ra_sp=hex_words(initial),
+         speed=host.rd_u64(sim.cmd_block + sim.CTL['ctl_cycle_speed_ms'] * 8))
+
+    if commit_window:
+        require(ctypes.string_at(registers, 128) == bytes(128), '复位后寄存器初值不符')
+        replay_commit(sim, commit_window, state, registers)
+        return
+    for target, expected in enumerate(EXPECTED_TICKS):
+        pc, instruction, *_ = expected
+        image_word = struct.unpack_from('<I', images[PROGRAM_ID], pc & PC_MASK)[0]
+        require(image_word == instruction, f'已核程序在 {pc:#x} 的指令字不符')
+        snap = sim.tick(target)
+        observed = tuple(read32(state + offset) for offset in
+                         (PC_OFFSET, FETCH_OFFSET, NEXT_PC_OFFSET))
+        observed += (read32(ra_address), read32(sp_address))
+        emit('tick', target=target, cycle=snap['sim_cycle'],
+             target_cycle=snap['sim_target_cycle'], command=snap['sim_last_command_id'],
+             running=snap['sim_running'], result=snap['sim_test_result'], alive=snap['alive'],
+             stabilized=snap['stabilized'], reason=snap['reason'],
+             pc_fetch_next=hex_words(observed[:3]), ra_sp=hex_words(observed[3:]),
+             extern=snap['extern'])
+        require(snap['reason'] == 'ok' and snap['alive'] and snap['stabilized']
+                and snap['sim_cycle'] == snap['sim_target_cycle'] == target
+                and snap['sim_last_command_id'] == target + 1
+                and snap['sim_running'] == snap['sim_test_result'] == 0,
+                f'第 {target} 拍的 run 未提交')
+        require(observed == expected,
+                f'第 {target} 拍状态不符，期望 {hex_words(expected)}，实测 {hex_words(observed)}')
+        require(not snap['extern'], f'第 {target} 拍出现意外外部回调')
+
+
+def run_arm(work: Path, game: Path, name: str, omit_program: bool,
+            commit_window: str | None = None) -> list[dict]:
     transcript = work / f'{name}.jsonl'
     error_log = work / f'{name}.host.log'
     command = [sys.executable, '-B', '-u', Path(__file__).resolve(),
                '--work', work, '--execute', game, name]
     if omit_program:
         command.append('--omit-program')
+    if commit_window:
+        command.extend(('--commit-window', commit_window))
     with transcript.open('w', encoding='utf-8') as output:
         with error_log.open('w', encoding='utf-8') as errors:
             result = subprocess.run(command, cwd=work, stdout=output, stderr=errors, timeout=90,
@@ -246,13 +305,21 @@ def run_arm(work: Path, game: Path, name: str, omit_program: bool) -> list[dict]
     require(result.returncode == 0,
             f'{name} 退出 {result.returncode}，见 {transcript}、{error_log} 和编译日志')
     rows = [json.loads(line) for line in transcript.read_text(encoding='utf-8').splitlines()]
+    if commit_window:
+        visible = [row for row in rows if row['phase'] in ('commit', 'outputs')]
+        require([row['phase'] for row in visible] == ['commit', 'outputs'],
+                f'{name} 的长窗记录不完整')
+        return visible
     ticks = [row for row in rows if row['phase'] == 'tick']
     require(len(ticks) == len(EXPECTED_TICKS), f'{name} 的逐拍记录数不符')
     return ticks
 
 
 def check_archive(asset_root: Path, archive_path: Path, work: Path, candidate: Path | None,
-                  omit_program: bool) -> None:
+                  omit_program: bool, commit_window: str | None = None) -> None:
+    if commit_window:
+        require(candidate is not None and not omit_program,
+                '--commit-window 需要 --candidate，不能与 --omit-program 同用')
     require(not any(work.is_relative_to(path) for path in (asset_root, archive_path)),
             '输出目录须位于只读资产及归档目录之外')
     archive = si_archive.export_run_archive(archive_path, board='rv32im', request_index=2)
@@ -272,20 +339,26 @@ def check_archive(asset_root: Path, archive_path: Path, work: Path, candidate: P
         'host_dll_sha256': archive.compiler_sha256, 'board_sha256': BOARD_SHA,
         'refresh_span': archive.refresh_span, 'run_span': archive.run_span,
         'records': len(archive.records), 'pins': len(archive.ports), 'images': IMAGE_SHA,
+        'commit_window': commit_window,
         'candidate': str(candidate) if candidate is not None else None,
         'candidate_sha256': (si_archive.sha(candidate_source)
                              if candidate_source is not None else None),
     }
     (work / 'identity.json').write_text(json.dumps(identity, indent=2) + '\n', encoding='utf-8')
     game = asset_root / GAME_EXE.parent
-    original = run_arm(work, game, 'original', omit_program and candidate_source is None)
+    original = run_arm(work, game, 'original', omit_program and candidate_source is None,
+                       commit_window)
     if candidate_source is not None:
         (work / 'candidate.si').write_bytes(candidate_source)
-        actual = run_arm(work, game, 'candidate', omit_program)
-        for reference, observed in zip(original, actual):
-            require(observed == reference, f'候选与归档逐拍输出不符：{reference} != {observed}')
-        print('PASS 候选与归档的五拍输出一致')
-    print('PASS RV32IM request 2 前五拍均符合指令推导')
+        actual = run_arm(work, game, 'candidate', omit_program, commit_window)
+        for reference, observed in zip(original, actual, strict=True):
+            require(observed == reference, f'候选与归档输出不符：{reference} != {observed}')
+        if not commit_window:
+            print('PASS 候选与归档的五拍输出一致')
+    if commit_window:
+        print(f'PASS {commit_window} {COMMIT_TARGETS[commit_window] + 1} 拍，提交及状态对照一致')
+    else:
+        print('PASS RV32IM request 2 前五拍均符合指令推导')
 
 
 def main() -> int:
@@ -295,18 +368,21 @@ def main() -> int:
     parser.add_argument('--work', type=Path, required=True, help='新建的输出目录')
     parser.add_argument('--candidate', type=Path, help='完整候选 SI，仅 run 发射段可变')
     parser.add_argument('--omit-program', action='store_true', help='负例，省略主 RAM 播种')
+    parser.add_argument('--commit-window', choices=COMMIT_TARGETS, help='整板归档 RAM 或诊断 ROM 长窗')
     parser.add_argument('--execute', nargs=2, metavar=('GAME', 'ARM'), help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.commit_window and (args.omit_program or not (args.candidate or args.execute)):
+        parser.error('--commit-window 需要 --candidate，不能与 --omit-program 同用')
     try:
         work = args.work.resolve()
         if args.execute:
             game, arm = args.execute
             require(arm in ('original', 'candidate'), '无效回放臂')
-            replay(work, Path(game), arm, args.omit_program)
+            replay(work, Path(game), arm, args.omit_program, args.commit_window)
         elif args.asset_root is not None and args.archive is not None:
             candidate = args.candidate.resolve() if args.candidate is not None else None
             check_archive(args.asset_root.resolve(), args.archive.resolve(), work, candidate,
-                          args.omit_program)
+                          args.omit_program, args.commit_window)
         else:
             parser.error('需要 --asset-root 和 --archive')
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired) as exc:

@@ -26,10 +26,12 @@
 
 `NativePortBindings(identity=..., preorder_return=..., generate_enter=...)` 接收已校验请求窗口的两个完整事件。
 原生下标来自 `preorder_return` 的 `TCORDER1`，`generate_enter` 的全部端口块和摘要必须匹配。生产身份可以留空 `source_sha256`。
-`net(id, identity=...)` 返回主描述、驱动、别名、读者和动作位置，或返回带原因及相关端口的 `NativeBindingUnknown`。
+旧档可调用 `from_observed_order(..., observed_order=...)`，显式传入完整的观察排列，证据标为 `observed_region`。
+`action(index, identity=...)` 返回动作位置、阶段和逐 pin 的本地角色。
+`net(id, identity=...)` 返回主描述、驱动、别名、潜在读者和动作位置，或返回带首因及相关端口的 `NativeBindingUnknown`。
 `record(index, identity=...)` 要求输入、输出均在已核范围，缓冲的无连接输入允许使用原生哨兵。
-读者覆盖原生发射调用内的已核端口动作，调用方还须单独核定投影区外的读者和保留路径的效果。
-标签为 1 的网需要独立的总线结算证据。
+调用方还须单独核定投影区外的读者和保留路径的效果。标签为 1 的网需要独立的总线结算证据。
+逐网和逐动作复跑见[原生端口角色盘点](../docs/notes/2026-12-01-native-port-roles/README.md)。
 
 `PortBindings(root, board=..., request_index=...)` 读取并校验原始档案。适配器用
 `RequestIdentity.from_archive(archive)` 从自己的已验输入形成身份，再调用 `record(index, identity=...)`。

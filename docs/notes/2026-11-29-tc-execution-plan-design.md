@@ -15,7 +15,7 @@
 
 ### 共用模型与接口
 
-复用 M2 `graph.json` 的元件、端口、网络和请求身份作为离线拓扑输入，沿用归档校验与 HTML 查看工具。输入适配层补足发射顺序和状态布局。旧归档缺完整发射索引数组，样本验收须核定实际使用的顺序。[M2 契约](../../tmp/worktrees/circuit-graph/docs/specs/2026-11-28-circuit-graph-json.md) · [归档边界](2026-12-01-si-generation/TC-SI.md#L50)
+复用 M2 `graph.json` 的元件、端口、网络和请求身份作为离线拓扑输入，沿用归档校验与 HTML 查看工具。输入适配层补足发射顺序和状态布局。旧归档缺完整发射索引数组，样本验收须核定实际使用的顺序。[M2 契约](../specs/2026-11-28-circuit-graph-json.md) · [归档边界](2026-12-01-si-generation/TC-SI.md#L50)
 
 元件模板只定义一次语义，产出共用条件语义图。原序计划与优化计划共用计划表示和 SI 发射入口。输入适配契约明确请求身份和数据生命周期，语义图契约明确值版本、条件读者和效果顺序。S1 的 `Fixture → Plan → emit_region` 及其反例供接口验证复用。[S1 接口](../../tmp/worktrees/si-plan-s1/simplexc/tick_plan/plan.hh#L110)
 

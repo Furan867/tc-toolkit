@@ -19,5 +19,5 @@
 - **S1** `feat/si-plan-s1@9740087`，[隔离工作树](../tmp/worktrees/si-plan-s1/)、[验收日志](../tmp/si-exec-wave1/s1-final-kXdScY/check.log)。仅证离线固定夹具，未合并。
 - **M0** 原厂基线 `feat/bench-sim@9cef18d`，[原始档](../tmp/bench-sim/)。不是 simplexc A/B。
 - **M1** 同请求取证 build `25294874`：[RV32IM v6](../tmp/si-feedback/rv32im-v6-02/request/)、[Counter](../tmp/si-feedback/counter-v6-02b/request/)含完整端口；小反馈板 v4 缺正文。
-- **M2** `feat/circuit-graph@3e90764`，未合并；[验收证据](../tmp/si-generation/m2-circuit-graph-evidence.md)。
+- **M2** 已合入，`python tools/circuit_graph.py {report,inspect}` 供离线构图与查看。见[拓扑契约](specs/2026-11-28-circuit-graph-json.md)和[验收证据](../tmp/si-generation/m2-circuit-graph-evidence.md)。
 - **旧 M3** `feat/si-demand-emission@7acc3af` 未验生产，不合并、不报提速；[原型证据](../tmp/si-generation/m3-demand-emission/evidence.md)。

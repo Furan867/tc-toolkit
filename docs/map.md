@@ -18,8 +18,11 @@
 ```text
 libs/         被所有层依赖的 Python 库（环境发现 / 内存原语 / 终端 / hook.log / tmp 与 data 路径）
 services/     被 ≥2 个产品共用的 Python 能力（simctl）
+              circuit_graph.py / circuit_graph_html.py / circuit_graph_page.html / si_archive.py
+              = M2 的只读电路图：归档校验（M1 实证校验的 services 版）、归档转图、离线 HTML
 native/       C 侧：forward/（转发机制）+ hook/（inline hook 与记录环）+ compile/（服务）+ agent/（游戏内壳）+ loader/（注入方）+ backend/（编译器实现）
 tools/        用户敲的命令；实现去 libs/ 与 services/
+  circuit_graph.py  M2 入口：report（出 graph.json + index.html）/ inspect（按节点/网/行号查）
   perf_opt/     转发层用户入口（构建 / 部署 / 配置 / 编译后优化）
   freq/         主频测量包（watch_freq / read_freq / bench_rewrite 的实现）
   decompile/    反编译与 PE 解析脚本（零产品依赖）

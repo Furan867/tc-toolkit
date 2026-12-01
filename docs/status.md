@@ -1,29 +1,29 @@
 <!-- 整体重写，禁止追加。UTF-8 字符数不超过 3000。 -->
 # 状态
 
-先读[战略](strategy.md)、[技术设计](notes/2026-11-29-tc-execution-plan-design.md)、[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)、[共用接口](superpowers/plans/2026-12-01-shared-run-interface.md)。顶层负责盲答与自验。待决冲突才上提。
+从[战略](strategy.md)、[技术设计](notes/2026-11-29-tc-execution-plan-design.md)、[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)和[共用接口](superpowers/plans/2026-12-01-shared-run-interface.md)恢复。用户给定的两小时目标为 15:17 至 17:17 UTC。按共用发射、族规则和统一组合验收推进，保持既定架构与行为契约。[路线复查](notes/2026-12-01-emitter-route-audit.md)
 
-## 全族试点与当前执行
+## 当前任务
 
-2026-12-01 15:17 UTC 开始两小时开发目标，到 17:17 UTC。用户已批准切片和缓冲先贯通同一套公共发射与验收设施，按实际每批集成记录数、公共阻塞和工时调整粒度，再向其他族推广。真实除法按需计算并行。完整 run、原行为、整请求回退和实机收益沿用里程碑。用户已授权自行进行正式吞吐测量。私有实机由 `e153ded0-a15f-4a87-a3dd-6eb2685024ba` 独占控制。本批到 16:05 UTC，先冻结负载与身份并测四对 A/A，再对已验候选按里程碑测 AB/BA。检查点在该工作树 `tmp/shared-run/formal-aa/checkpoint.md`。[路线复查](notes/2026-12-01-emitter-route-audit.md)
+用户授权自行正式测量。唯一实机控制者 `e153ded0-a15f-4a87-a3dd-6eb2685024ba` 使用私有副本。run-04/05 的身份和同窗端点闭合，末十点波幅 12.49%/9.48%，超预注册 2% 阈值。已安排 **15:44–15:56 UTC** 独占安静窗，其他工作者只进行轻量源码读写；控制者先跑四对 A/A。首批截止 16:05 UTC。按两读数各自噪声带决定 AB/BA。候选须提供真实采用、归档和非 CPU 回归证据。
 
-`#99` 工作流 `78042040-2a83-4b7b-b99b-455719769dea`，六个独占工作树在 `../.wt/tc-toolkit/pi-worktree-<运行ID>-s0-0/`。已核模型均为 `openai-api/gpt-6.2-sol:xhigh`。每树第5分钟交 `tmp/shared-run/pilot/checkpoint.md`，第20分钟先留可验提交，此批原截止 15:47 UTC。收单后独立复跑，合并通过部分，保持原截止和验收范围。
+`#99` 全族试点 `78042040-2a83-4b7b-b99b-455719769dea` 六份交付均到。主程在 `../.wt/tc-toolkit/lead-family-review` 的 `c998da2` 集成输入缓冲、切片、共享端口服务、组合驱动与顺序验证器，保留已合入的字运算和 HIR 广播。**安静窗后先在该树复跑**，通过后合入 `main`。族入口 `native/si/check_run_families.py --selection both`，配旧切片、U32 字运算、Counter 两臂、原生计划及 `tools.test_si_port_bindings` 和 `tools.test_si_emission_order`。主程 221 个原版表达式 ×96 组及 #417 隔离反例的记录在[独立基准](../tmp/shared-run/lead-family-review/cohort.log)。
 
-| 运行 ID | 工作范围 |
+试点交付报告切片 132/132、缓冲 88/89、组合 220×84 组整页对照。#208 读取总线 2880 时部分驱动已贡献，父件稍后收尾。现有端口绑定使用归档 SI 观察角色和位置，独立原生导入仍需额外覆盖。旧档没有 53/692 个原生下标。顺序捕获补丁和读取器已有离线交付。除法两份提交 `4f456c6`、`0656400` 的回执记录 262144 次目标除法降至零，诊断 ROM 18→11、无条件读者 18→18。候选默认关闭。集成后重验并与实机控制者交接。
+
+## 进行中的新批次
+
+工作流 `8087a9cb-7249-4f1e-8650-27c8b32371b9` 从 15:42 UTC 开始，前五项以 `c998da2` 为集成基底，除法在含已验广播的主线上接入。原截止 16:13 UTC。两个单独任务同步补公共接缝。各工作树 `../.wt/tc-toolkit/pi-worktree-<完整ID>-s0-0/`，第5分钟检查点在树内 `tmp/shared-run/wave2/checkpoint.md`。各自提交证据，主程复跑或抽查、合并，按实收阻塞继续下一批。
+
+| 运行 ID | 任务 |
 |---|---|
-| `d05ea406-e346-49e2-938e-2d7ea5e037b8` | 同请求全族导入、共用图入口、组合 O2 运行与逐记录反例 |
-| `c2c89f6c-0798-4987-9a38-8e774f87390e` | 132 条切片的宽度和有符号位号规则 |
-| `87a32a38-1f44-486d-a061-a7b87417fd00` | 89 条层级输入缓冲及公共 external_input_nets、read_pin、U3 |
-| `49dd3baa-3cd3-490c-9440-fe256270f73f` | 两族共用的端口别名、真实驱动、读者及收尾证据 |
-| `b2486528-0826-4ffc-9741-2fd2e697e117` | 共享商余的通用按需实验、真实 RAM 与诊断 ROM 配对 |
-| `8bd8ded9-d478-4cb5-97a3-bf46ad29d8ce` | 整板顺序的离线恢复或下一次捕获所需读写契约 |
+| `11323ce8-deac-4f93-a677-2f6611eda231` | #208 与结算前读取的总线值版本 |
+| `896444cd-e3c5-46ef-823d-f2c2198937c4` | 常量、静态值、开关常量族 |
+| `0bb79fa8-146a-43f6-b8b9-2dd2664c064c` | 比较、MUX、逻辑门公共位宽与读者 |
+| `44620218-d0d3-45d6-8eb5-58da0f0eac95` | 打包、拆分和拼接 |
+| `54bb32a7-a823-4385-8b4f-9dc2050bed63` | 层级别名、空动作和父件收尾归属 |
+| `80c450e1-b4db-4ece-9395-192bf99cc04f` | 已含广播规约的 CLI 集成除法，生成实验 A/B 身份 |
+| `9420e36a-c62c-4a86-bd7e-5f29c9203202` | 源码无关的原生端口绑定，截止 16:15 UTC |
+| `70f93a65-dbb4-44f9-bf93-f7a4df00fede` | 多端口族注册与按引脚取输出，截止 16:16 UTC |
 
-当前接口决定：缓冲任务负责公共外部输入和宽度，端口适配器确认每一外部多驱动值在消费位置已经结算。投影区域内读者、明确存在的段外读者、已知为空和未知须可区分。`BoundaryReaders.has_out_of_region_readers` 显式阻止影响外部读者的移动，图验证与手工计划同样受限。夹具和两族走同一入口。仅注释动作不能推断为无效果。
-
-## 合入与复跑依据
-
-`#98` 五项已收并复核。切片 `270cbab`、U32 比较移位 `6459af9`、默认关闭 HIR 广播 `a3c3f35` 已集成到本地 main。顶层在 `../.wt/tc-toolkit/lead-family-review` 解决两处冲突并重建。切片首批 50×35、设置互换，字运算 17×10、错误符号/ASR 和 399→400，Counter 两臂各 383 拍及区域旧字节，117 三臂各 39 组、需求规划、专门化与搜索均已过。[主程记录](../tmp/shared-run/lead-family-review/) · [HIR 原样/候选五拍及六组反例](../../.wt/tc-toolkit/lead-family-review/tmp/shared-run/hir-broadcast/lead.log)
-
-顶层从逐拍原始数据复算跨拍取证。原 RAM 的 262144 拍均无商余需求，独立 ROM 缓存 6/11 命中，局部指令 110→217。主程从原始配对表复算同直方图商运算的周期/打乱差值 −0.785/+0.767 ns/拍。正式吞吐待实机 A/A、AB/BA 身份及噪声判据。[复算](../tmp/shared-run/lead-family-review/pure.log) · [计时表](../tmp/shared-run/lead-family-review/cost.md)
-
-RV32IM 归档为 692 条记录，完整原顺序仍缺事件 14 的下标正文。build `25294874`，保留原 refresh，整板默认 100 MHz 为检查点，另验代表性非 CPU。旧 M3 `feat/si-demand-emission@7acc3af` 保持隔离。[归档](../tmp/si-feedback/rv32im-v6-02/request/) · [覆盖](../native/si/run_templates_coverage.md)
+目标 build `25294874`；完整独立 `mode_run` 需要原生顺序、全族组合正确性、整请求回退和实际采纳。RV32IM-11-19 默认 100 MHz 是阶段检查点，另验代表性非 CPU。`#98` 验收基线在 `main@a3c3f35`，复跑含 Counter 两臂各383拍、U32字运算、117、需求规划和 HIR 五拍。[主程记录](../tmp/shared-run/lead-family-review/) · [覆盖表](../native/si/run_templates_coverage.md)

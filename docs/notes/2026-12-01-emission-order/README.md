@@ -9,7 +9,7 @@
 
 两份文件在元件记录表末尾结束。两个 `preorder_enter` 正文都只有 216 字节，包括第三参地址、`{len,payload}` 和预清零的第八参输出块。第三参长度为 173/321，指针解引用所需的字节未保存。固定 EXE 在 `0x140180d2d–3a` 还读取其他入口实参，`0x140180e57–94` 复制工作输入。`0x1401847b4` 调用 `handle_cluster`，`0x14018573b/769` 排序两个待办数组，`0x1401857dc/825` 拼接，`0x1401858b1–cd` 复制结果。现有档案没有这些待办数组，也没有能直接重放该函数的全部入口参数及指向对象。板存档和已准备的端口表不足以验证前驱选取、分层和并列项的原生处理，故预拓扑重建的候选保持拒绝。
 
-`rv32im-v5-01` 和 `rv32im-v6-01` 都有规范化源码命中同板的请求 2，其 `preorder_return` 与 v6-02 一样在 393272 字节处结束。早期 `archive-01/02/03`、`red-01` 只有 192/232 字节的 preorder 快照。`tmp/route-validation/live/fixture/capture.graph-rv/{graph_02.tsv,source_02.si}` 同次生成配对，源码规范化命中 RV32IM。其 `graph_probe.c:save_graph` 从 `i=0` 按 `data+8+i*0x238` 依次读表，保存的是表槽号。旧 `tmp/rep_preorder.cc` 的设施捕获只保存 8 个机器参数槽。具体事件尺寸、请求身份和候选板摘要的扫描见本树 `tmp/shared-run/pilot/inspect.log`。
+`rv32im-v5-01` 和 `rv32im-v6-01` 都有规范化源码命中同板的请求 2，其 `preorder_return` 与 v6-02 一样在 393272 字节处结束。早期 `archive-01/02/03`、`red-01` 只有 192/232 字节的 preorder 快照。`tmp/route-validation/live/fixture/capture.graph-rv/{graph_02.tsv,source_02.si}` 同次生成配对，源码规范化命中 RV32IM。其 `graph_probe.c:save_graph` 从 `i=0` 按 `data+8+i*0x238` 依次读表。旧 `tmp/rep_preorder.cc` 的设施捕获只保存 8 个机器参数槽。两份主样本的原生序列地址区间与采到的记录表及端口内存区间均无重叠。扫描和区间检查保存在本树 `tmp/shared-run/pilot/{inspect,capture-ranges}.log`。
 
 同板的 refresh/run 注释顺序完全相同。每个注释的永久 ID 与同请求记录表匹配，连无语句记录也有注释。例如 Counter 的 `com_none`（下标 0）在两模式都是第 51 个位置（从 0 计）。RV32IM 的 `com_none`（下标 0）都在第 691 个位置。历史漏计的十条来自负位宽注释。范围以 `emit_*_before/after` 为界，无语句的判定忽略空白和注释。观察工具逐条报告这些位置，只有读到原生数组并核对成功后才报告 `native_position`。
 
@@ -34,12 +34,13 @@ done
 
 仍用 `TCSTRM04` 的事件头、阶段、SHA-256 和请求窗口。在 `preorder_return` 的记录表之后追加 `TCORDER1` 和 `len × i64le`。数据取第八个机器实参所指对象的 `+0/+8` 序列头，从 Nim payload `+8` 读；读取失败走现有会话失效路径。`0x1401858b1–cd` 输出这个序列，`process_request` 在 `0x140260e8c–0x140260f1e` 转交给 `generate_source` 第五实参。`0x140251f36–45` 将它深拷到 `ctx+0x50/+0x58`，两次发射经 `0x140226e43/0x140226ea6` 取长度和下标。新增尾段只需要在生产者返回时读取一次。旧检查器继续认原有记录区和发射正文。固定旧档离线发射接口仍按已有事件摘要核准。
 
-补丁适用于主树 `tmp/si-generation/stream_capture_v6.h`，原 CRLF 文件的 SHA-256 为 `997de7cc6a1254442b8b4ce4ea3e655d041b04e727980e458a5411a73bd1ba7d`。只在隔离树将复制件转 LF 后打补丁。夹具用本进程栈构造四个下标，含表中下标 0 的非首位置，并验证空序列、不可读指针和超大长度。C 写入后 Python 从经校验的流中原样读回 `[3,0,2,1]`。测试另拒绝无尾段、标记错误、截断、多余、重复和越界。补丁应用和两次编译都已复验，夹具运行约 0.14 秒，52 个 Python 测试约 3.72 秒。
+补丁适用于主树 `tmp/si-generation/stream_capture_v6.h`，原 CRLF 文件的 SHA-256 为 `997de7cc6a1254442b8b4ce4ea3e655d041b04e727980e458a5411a73bd1ba7d`。只在隔离树将复制件转 LF 后打补丁。夹具用本进程栈构造四个下标，含表中下标 0 的非首位置，并验证空序列、不可读指针和超大长度。C 写入后 Python 从经校验的流中原样读回 `[3,0,2,1]`。测试另拒绝无尾段、标记错误、截断、多余、重复、越界及与 SI 对照不符的排列。补丁应用和两次编译都已复验，夹具运行约 0.14 秒。
 
 ```bash
 set -e
 tc_root=../../../tc-toolkit
 notes=docs/notes/2026-12-01-emission-order
+mkdir -p tmp/shared-run/pilot
 work=$(mktemp -d tmp/shared-run/pilot/recheck-XXXXXX)
 mkdir "$work/fixture-stream"
 sed 's/\r$//' "$tc_root/tmp/si-generation/stream_capture_v6.h" > "$work/stream_capture_v6.h"

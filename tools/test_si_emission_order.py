@@ -1,7 +1,9 @@
 """The native order parser is independent of SI, including no-code actions."""
 
 import os
+import shutil
 import struct
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -15,7 +17,8 @@ from services.si_archive import (
     parse_preorder_order,
     validate_stream,
 )
-from tools.check_si_emission_order import observe_mode
+from tools.check_si_emission_order import check_order, observe_mode
+from tools.test_si_archive import COUNTER, RV32IM, replace_payload
 
 
 def preorder_body(indices: tuple[int, ...]) -> bytes:
@@ -92,6 +95,48 @@ class PreorderOrderTest(unittest.TestCase):
         self.assertEqual(parse_preorder_order(preorder, record_count=4), (3, 0, 2, 1))
         empty = events[windows[2]['preorder_return'].seq][HEADER.size:]
         self.assertEqual(parse_preorder_order(empty, record_count=0), ())
+
+
+class EmissionOrderArchiveTest(unittest.TestCase):
+    def test_both_historical_windows_preserve_no_code_positions(self):
+        cases = (
+            (COUNTER, 'counter', 4, 53, 3, 1, 51, 0),
+            (RV32IM, 'rv32im', 2, 692, 113, 96, 691, 10),
+        )
+        for root, board, request, records, refresh_empty, run_empty, none_at, negative in cases:
+            with self.subTest(board=board):
+                if not root.is_dir():
+                    self.skipTest(f'missing capture: {root}')
+                receipt = root / 'collect.json'
+                observed = check_order(root, receipt, board, request, observe_only=True)
+                self.assertEqual(observed['verdict'], 'observations_only')
+                self.assertEqual(observed['order_trailer_bytes'], 0)
+                self.assertNotIn('native_indices', observed)
+                modes = observed['mode_observations']
+                self.assertEqual(modes['refresh']['annotation_order_sha256'],
+                                 modes['run']['annotation_order_sha256'])
+                for role, count in (('refresh', refresh_empty), ('run', run_empty)):
+                    mode = modes[role]
+                    self.assertEqual(mode['annotation_count'], records)
+                    self.assertEqual(mode['without_annotation'], [])
+                    self.assertEqual(len(mode['no_code']), count)
+                    self.assertEqual(len(mode['negative_width']), negative)
+                    self.assertIn({'annotation_position': none_at, 'record_index': 0},
+                                  mode['no_code'])
+                with self.assertRaisesRegex(Rejected, '缺下标正文'):
+                    check_order(root, receipt, board, request, observe_only=False)
+
+    def test_rehashed_permutation_is_rejected_when_observations_disagree(self):
+        if not COUNTER.is_dir():
+            self.skipTest(f'missing capture: {COUNTER}')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'counter'
+            shutil.copytree(COUNTER, root)
+            preorder = (root / 'e-36.bin').read_bytes()
+            alternate = b'TCORDER1' + struct.pack('<53q', *range(53))
+            replace_payload(root, 36, preorder + alternate)
+            with self.assertRaisesRegex(Rejected, '与 refresh 注释顺序不符'):
+                check_order(root, root / 'collect.json', 'counter', 4, observe_only=False)
 
 
 if __name__ == '__main__':

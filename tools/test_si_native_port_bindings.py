@@ -22,6 +22,7 @@ from services.si_port_bindings import (
     PortBindings,
     RequestIdentity,
     ValueDriver,
+    classify_shared_actions,
     _phase,
 )
 from tools.check_si_native_port_bindings import load_observed_bindings
@@ -443,6 +444,41 @@ class NativePortBindingsArchiveTest(unittest.TestCase):
         self.assertEqual(aliased.aliases[0].port.record_index, 16)
         self.check_net(aliased, self.oracle.net(2875, identity=self.identity))
 
+    def test_direct_binding_leaves_state_versions_to_the_archived_state_binding(self):
+        for net, early, late, reader in ((918, 216, 691, 217), (930, 211, 690, 214)):
+            with self.subTest(net=net):
+                result = self.bindings.net(net, identity=self.identity)
+                self.assertIsInstance(result, NativeBindingUnknown)
+                self.assertEqual(result.reason, UnknownReason.UNKNOWN_DRIVER)
+                self.assertEqual(result.ports[0].record_index, early)
+                commit = self.bindings.action(late, identity=self.identity)
+                self.assertEqual(commit.phase, 'late')
+                self.assertIsNone(commit.family)
+                observed = self.oracle.net(net, identity=self.identity)
+                driver, = observed.drivers
+                self.assertIsInstance(driver, ValueDriver)
+                self.assertEqual(driver.port, result.ports[0])
+                self.assertIsNotNone(driver.cache)
+                self.assertEqual({read.record_index for row in observed.boundary.readers
+                                  for read in row.run_value_reads}, {reader})
+
+    def test_parent_tail_pins_remain_aliases_and_require_settlement(self):
+        run = _phase(self.archive, 'run')
+        actions = classify_shared_actions(RV32IM, self.archive, tuple(run.comments), late=run.late)
+        tails = {bus.owner for action in actions if action.role == 'parent_tail'
+                 for bus in action.buses if bus.owner.record_index == action.record_index}
+        self.assertEqual(tails, {RunPort(14, 'out', 0, 1648, 1),
+                                RunPort(16, 'out', 1, 2880, 32),
+                                RunPort(16, 'out', 2, 2730, 32),
+                                RunPort(16, 'out', 3, 1726, 1)})
+        for port in tails:
+            with self.subTest(net=port.net):
+                action = self.bindings.action(port.record_index, identity=self.identity)
+                self.assertEqual(dict(action.pins)[port], NativePortRole.PARENT_ALIAS)
+                result = self.bindings.net(port.net, identity=self.identity)
+                self.assertIsInstance(result, NativeBindingUnknown)
+                self.assertEqual(result.reason, UnknownReason.TAGGED_NET)
+
     def test_real_multidriver_nets_require_settlement(self):
         for net, drivers in ((2880, {197, 168}), (2154, {54, 56, 55, 28, 3})):
             with self.subTest(net=net):
@@ -518,6 +554,15 @@ class NativePortBindingsCounterArchiveTest(unittest.TestCase):
         bindings = load_observed_bindings(COUNTER_ARCHIVE, archive)
         counts = verify_archived_action_roles(self, archive, bindings)
         self.assertEqual(sum(counts.values()), 53)
+        events = dict(archive.events)
+        preorder = COUNTER_ARCHIVE / f'e-{events["preorder_return"]}.bin'
+        generate = COUNTER_ARCHIVE / f'e-{events["generate_enter"]}.bin'
+        with self.assertRaisesRegex(si_archive.Rejected, '缺下标正文'):
+            NativePortBindings(
+                identity=bindings.identity,
+                preorder_return=si_archive.read_file(preorder, si_archive.FILE_LIMIT),
+                generate_enter=si_archive.read_file(generate, si_archive.FILE_LIMIT),
+            )
 
 
 if __name__ == '__main__':

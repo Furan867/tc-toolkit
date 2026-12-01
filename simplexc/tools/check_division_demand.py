@@ -96,6 +96,9 @@ def compile_shapes(work):
     source = ('def unknown() None {\n'
               '    store(Ptr 0x18000000008, U32 1)\n'
               '}\n'
+              'def bump($value: U32) None {\n'
+              '    value += 1\n'
+              '}\n'
               'run_sim: while true {\n'
               '    var selector = load(<U8>, Ptr 0x18000000000) != 0\n'
               '    let numer = load(<U32>, Ptr 0x18000000010)\n'
@@ -120,12 +123,32 @@ def compile_shapes(work):
         'unknown-call': ('unknown()', '',
                          'unknown effect or control in reader region'),
     }
-    for name, (between, before_read, diagnostic) in cases.items():
+    shapes = {
+        name: (source.replace('@between@', between)
+               .replace('@before_read@', before_read), diagnostic)
+        for name, (between, before_read, diagnostic) in cases.items()
+    }
+    # Put the by-reference write before both divisions so a reader-region
+    # barrier cannot hide a mistaken merge of the two snapshots.
+    snapshots = shapes['pure'][0].replace(
+        '    let quotient = numer / denom\n',
+        '    let before = U32 denom\n'
+        '    bump(denom)\n'
+        '    let after = U32 denom\n'
+        '    let quotient = numer / before\n',
+    )
+    shapes['distinct-reference-snapshots'] = (
+        snapshots.replace('alias % denom', 'alias % after'),
+        'no matching stable U32',
+    )
+    shapes['shared-reference-snapshot'] = (
+        snapshots.replace('alias % denom', 'alias % before'),
+        'gated shared U32 division',
+    )
+    for name, (text, diagnostic) in shapes.items():
         out = work / f'shape-{name}'
         si = out.with_suffix('.si')
-        text = source.replace('@between@', between)
-        si.write_text(text.replace('@before_read@', before_read),
-                      encoding='ascii')
+        si.write_text(text, encoding='ascii')
         for enabled in (False, True):
             mode = 'demand' if enabled else 'original'
             blob = out.with_suffix(f'.{mode}.bin')
@@ -138,11 +161,14 @@ def compile_shapes(work):
         demand_log = out.with_suffix('.demand.compile.log')
         message = demand_log.read_text(encoding='utf-8')
         require(diagnostic in message, f'{name}: {message}')
-        if name != 'pure':
-            baseline = out.with_suffix('.original.bin')
-            fallback = out.with_suffix('.demand.bin')
-            require(sha(baseline) == sha(fallback),
-                    f'{name}: fallback binary differs')
+        if diagnostic != 'gated shared U32 division':
+            require('gated shared U32 division' not in message,
+                    f'{name}: unexpectedly adopted a pair')
+            for suffix in ('bin', 'bin.entry'):
+                baseline = out.with_suffix(f'.original.{suffix}')
+                fallback = out.with_suffix(f'.demand.{suffix}')
+                require(sha(baseline) == sha(fallback),
+                        f'{name}: fallback {suffix} differs')
         print(f'shape {name}: {diagnostic}', flush=True)
 
 

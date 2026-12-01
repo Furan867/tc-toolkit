@@ -15,7 +15,7 @@ struct LevelOutputBinding {
     std::uint32_t record_index;
 };
 
-struct DelayBinding {
+struct StatePairBinding {
     std::uint32_t early_record;
     std::uint32_t late_record;
     StateSlotId state;
@@ -47,11 +47,25 @@ struct ParentActionBinding {
     std::vector<ParentOutputAliasBinding> aliases;
 };
 
+struct BusValueReadBinding {
+    std::uint32_t record_index;
+    std::uint32_t pin;
+};
+
 struct SharedBusBinding {
     std::uint32_t net;
     std::uint32_t tail_record;
     std::uint32_t tail_pin;
     std::vector<std::uint32_t> contributors;
+    // These readers consume the completed value before the tail publishes validity.
+    std::vector<BusValueReadBinding> early_value_readers = {};
+};
+
+struct ProjectedGuardedDriveBinding {
+    std::uint32_t record_index;
+    std::int64_t permanent_id;
+    std::uint32_t data_input_offset;
+    StateSlotId cache;
 };
 
 struct SavedConstantBinding {
@@ -64,7 +78,7 @@ struct RunTemplateBindings {
     RequestIdentity request;
     std::vector<LevelInputBinding> level_inputs;
     std::optional<LevelOutputBinding> level_output;
-    std::vector<DelayBinding> delays;
+    std::vector<StatePairBinding> state_pairs;
     std::vector<OutputBoundaryBinding> output_boundaries;
     // Boundary nets for a slice region. The retained SI supplies runin<net>.
     std::vector<std::uint32_t> static_indexer_external_nets = {};
@@ -75,6 +89,9 @@ struct RunTemplateBindings {
     // A projected bus includes the complete contributor set in native emission order.
     std::vector<SharedBusBinding> shared_buses = {};
     std::vector<SavedConstantBinding> saved_constants = {};
+    // The offline RAM boundary supplies an already evaluated load result via #RUN_INPUT.
+    std::vector<ProjectedGuardedDriveBinding> projected_guarded_drives = {};
+    bool enable_extended_state_pairs = false;
 };
 
 // An omitted output binding leaves its external readers unknown. For a shared net,

@@ -172,7 +172,7 @@ void check_local_driver(Fixture fixture) {
     request.actions.insert(request.actions.begin(), early);
     request.actions.push_back(late);
     request.state_slots = {{{0}, Width::u32, 0}, {{1}, Width::u32, 4}};
-    bindings.delays = {{247, 700, {0}, {1}}};
+    bindings.state_pairs = {{247, 700, {0}, {1}}};
     expect_rejected([&] { (void)build_run_graph(request, bindings); }, "invalid static indexer external net");
     std::erase(bindings.static_indexer_external_nets, 2074u);
     const auto graph = build_run_graph(request, bindings);

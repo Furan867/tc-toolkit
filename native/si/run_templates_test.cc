@@ -346,6 +346,42 @@ void check_cc_input_buffer() {
     std::swap(bad.actions.at(0), bad.actions.at(1));
     expect_rejected(bad, bindings, "net read before final driver");
 }
+
+void check_guarded_drive_widths() {
+    using enum PortDirection;
+    const PreparedRequest request{
+        {"8875da0e88cc878cb0fce30cfb63d20c5500cae341608af4d786649b88c8eb21", "guarded_word",
+         "template-test", 10, 22, "synthetic-source"},
+        {{4, 25, 7}}, {{4, input, 0, 8, 1}, {4, input, 1, 9, 24}, {4, output, 0, 10, 64}},
+        {}, {{4, Phase::early}}, ActionOrderEvidence::captured_index_array,
+    };
+    RunTemplateBindings bindings{request.identity, {}, {}, {}, {{4, 0, {true, {}, true}}}};
+    bindings.external_input_nets = {8, 9};
+    bindings.shared_buses = {{10, 4, 0, {4}}};
+    const auto graph = build_run_graph(request, bindings);
+    const auto& halt = graph.effects.at(0);
+    const auto& conflict = std::get<UnsignedCompare>(graph.definitions.at(halt.guard.value().index).op);
+    const auto& value = graph.definitions.at(conflict.lhs.index);
+    const auto& intersection = graph.definitions.at(conflict.rhs.index);
+    require(graph.effects.size() == 1 && std::holds_alternative<Halt>(halt.op) &&
+            value.width == Width::u64 && value.boundary.complete && intersection.width == Width::u64,
+            "singleton U64 switch did not settle a U64 value and intersection");
+    const auto& accumulation = std::get<Select>(intersection.op);
+    const auto& initial = graph.definitions.at(accumulation.when_false.index);
+    require(initial.width == Width::u64 && std::holds_alternative<BitNot>(initial.op),
+            "wide intersection must start with the full-width complement of zero");
+    require(std::ranges::any_of(graph.definitions, [&](const Definition& def) {
+        const auto* convert = std::get_if<Convert>(&def.op);
+        return def.width == Width::u64 && convert &&
+               graph.definitions.at(convert->operand.index).width == Width::u24;
+    }), "switch did not convert its U24 data pin to its U64 output width");
+    (void)emit_run(graph, original_plan(graph));
+    std::cout << "PASS singleton word switch converts U24 to U64 and initializes all 64 AND bits\n";
+
+    auto wrong_width = request;
+    wrong_width.records.front().kind = 12;
+    expect_rejected(wrong_width, bindings, "switch width disagrees with kind");
+}
 }  // namespace
 
 int main() {
@@ -356,6 +392,7 @@ int main() {
         check_unread_u2_equality_output();
         check_projected_splitter_outputs();
         check_cc_input_buffer();
+        check_guarded_drive_widths();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAIL run templates: " << error.what() << '\n';

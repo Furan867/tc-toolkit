@@ -12,6 +12,9 @@ from services.circuit_graph import COMPONENT, WIRE_VAR, WIRE_WRITE
 from services.si_archive import RunArchive, RunPort
 
 
+STATE_PAIR_NAMES = {13: 'delay_line_bit', 39: 'register_word', 55: 'delay_line_word'}
+
+
 class PortBindingRejected(si_archive.Rejected):
     """The requested binding is outside the available evidence."""
 
@@ -54,6 +57,7 @@ class ValueDriver:
     port: RunPort
     run_definition: SourceAction
     refresh_stores: tuple[SourceAction, ...]
+    cache: OutputCache | None = None
 
 
 @dataclass(frozen=True)
@@ -281,6 +285,7 @@ class PortBindings:
     def __init__(self, root: Path, *, board: str, request_index: int):
         archive = si_archive.export_run_archive(root, board=board, request_index=request_index)
         self._identity = RequestIdentity.from_archive(archive)
+        self._records = archive.records
         self._kinds = tuple(raw[0] for raw in archive.records)
         self._descriptors = _descriptors(root, archive)
         self._ancestors = _ancestors(archive.records)
@@ -443,9 +448,8 @@ class PortBindings:
                      'direct definition depends on its own net')
             port = self._writer_port(outputs, definition)
             stores = self._driver_stores(net, port)
-            _require(not self._run_cache[port.record_index], 'unknown direct driver cache timing')
             drivers: tuple[ValueDriver | BusDriver, ...] = (
-                ValueDriver(port, definition.action, stores),
+                ValueDriver(port, definition.action, stores, self._direct_state_cache(port, definition)),
             )
             settlement = None
             internal = {definition.action}
@@ -557,6 +561,35 @@ class PortBindings:
                                    owner, conflict.action, halt.action, validity.action)
         return tuple(drivers), settlement, internal
 
+    def _direct_state_cache(self, port: RunPort, definition: _Statement) -> OutputCache | None:
+        index = port.record_index
+        statements = self._run_cache[index]
+        name = STATE_PAIR_NAMES.get(self._kinds[index])
+        if name is None:
+            _require(not statements, 'unknown direct driver cache timing')
+            return None
+        _require(self._run.names[index] == f'com_{name}', f'wrong state output kind at #{index}')
+        value = f'value_{index}'
+        _require(definition.text == f'var vid{port.net} = U{port.bits} {value}',
+                 f'state output #{index} does not publish the early value')
+        # Only the early record carries the runtime state and refresh-cache offsets.
+        state = struct.unpack_from('<Q', self._records[index], 0x58)[0]
+        cache = struct.unpack_from('<Q', self._records[index], 0x70)[0]
+        _require(state != cache, f'state output #{index} aliases its refresh cache')
+        cache_store = rf'store\(#SIMULATION_STATE \+ {cache}, {value}\) // Output cache'
+        write = self._neighbor(definition, -1, cache_store)
+        _require(statements == [write], f'missing or ambiguous cache at state output #{index}')
+        self._neighbor(definition, -2, rf'let {value} = load\(<U{port.bits}>, #SIMULATION_STATE \+ {state}\)')
+        return self._output_cache(port, write, cache)
+
+    def _output_cache(self, port: RunPort, write: _Statement, slot: int) -> OutputCache:
+        index = port.record_index
+        loads = tuple(s.action for s in self._refresh_loads[slot]
+                      if s.action.record_index == index
+                      and f'load(<U{port.bits}>, #SIMULATION_STATE + {slot})' in s.text)
+        _require(len(loads) == 1, f'no unique refresh replay of output #{index} cache')
+        return OutputCache(slot, write.action, loads[0])
+
     def _cache(self, port: RunPort, update: _Statement, conflict: _Statement) -> OutputCache | None:
         index = port.record_index
         statements = self._run_cache[index]
@@ -573,11 +606,7 @@ class PortBindings:
         _require(write.indent == update.indent - 4
                  and update.action.line + 2 < write.action.line < conflict.action.line,
                  f'output cache timing differs at load #{index}')
-        loads = tuple(s.action for s in self._refresh_loads[slot]
-                      if s.action.record_index == index
-                      and f'load(<U{port.bits}>, #SIMULATION_STATE + {slot})' in s.text)
-        _require(len(loads) == 1, f'no unique refresh replay of load #{index} cache')
-        return OutputCache(slot, write.action, loads[0])
+        return self._output_cache(port, write, slot)
 
     def _boundary(self, net: int, inputs: list[RunPort], internal: set[SourceAction],
                   ready: int, settlement: BusSettlement | None) -> ReaderBoundary:
@@ -639,7 +668,101 @@ class SharedActionEvidence:
 
 _CUSTOM = 78
 _BIT_PROBE = 84
+_SWITCH_BIT = 12
+_SWITCH_WORD = 25
+_LOAD_PORT = 54
 _NO_ALLOC = _Descriptor(0, (1, 256, 1))
+
+
+@dataclass(frozen=True)
+class GuardedDriveEvidence:
+    output: RunPort
+    enable: RunPort
+    data: RunPort | None
+    cache_offset: int | None = None
+
+
+@dataclass(frozen=True)
+class GuardedDriveBindings:
+    identity: RequestIdentity
+    drives: tuple[GuardedDriveEvidence, ...]
+    buses: tuple[SharedBusEvidence, ...]
+
+
+def _switch_drive(kind: int, ports: list[RunPort]) -> GuardedDriveEvidence:
+    pins = {(port.direction, port.pin): port for port in ports}
+    _require(pins.keys() == {('in', 0), ('in', 1), ('out', 0)},
+             'unreviewed switch pins')
+    enable, data, output = (pins[key] for key in (('in', 0), ('in', 1), ('out', 0)))
+    _require(all(pin.net > 1 for pin in pins.values()) and enable.bits == 1
+             and (kind == _SWITCH_BIT and data.bits == output.bits == 1
+                  or kind == _SWITCH_WORD and 1 <= data.bits <= 64 and 2 <= output.bits <= 64),
+             'unreviewed switch widths')
+    return GuardedDriveEvidence(output, enable, data)
+
+
+def _load_port_drive(raw: bytes, ports: list[RunPort]) -> GuardedDriveEvidence:
+    pins = {(port.direction, port.pin): port for port in ports}
+    _require(pins.keys() == {('in', 0), ('in', 1), ('in', 2), ('out', 0), ('out', 1)},
+             'unreviewed projected load port pins')
+    enable, address, unused, output, auxiliary = (pins[key] for key in (
+        ('in', 0), ('in', 1), ('in', 2), ('out', 0), ('out', 1)))
+    cache_offset, cache_size = struct.unpack_from('<QQ', raw, 0x70)
+    _require(enable.net > 1 and address.net > 1 and output.net > 1 and auxiliary.net > 1
+             and (enable.bits, address.bits, unused.net, unused.bits, output.bits, auxiliary.bits)
+             == (1, 32, 1, 0, 32, 8) and cache_size == 4 and cache_offset > 0,
+             'unreviewed projected load port shape')
+    return GuardedDriveEvidence(output, enable, None, cache_offset)
+
+
+def bind_guarded_drives(
+    root: Path, archive: RunArchive, order: tuple[int, ...],
+) -> GuardedDriveBindings:
+    """Bind complete switch-driven buses from native output visits and descriptors."""
+    _require((archive.exe_sha256, archive.compiler_sha256)
+             == (si_archive.EXE_SHA, si_archive.COMPILER_SHA), 'unreviewed switch build')
+    _require(len(order) == len(archive.records) and set(order) == set(range(len(order))),
+             'guarded drive binding needs the complete request order')
+    descriptors = _descriptors(root, archive)
+    ancestry = _ancestors(archive.records)
+    ports: dict[int, list[RunPort]] = defaultdict(list)
+    for port in archive.ports:
+        ports[port.record_index].append(port)
+    by_net: dict[int, list[RunPort]] = defaultdict(list)
+    drives = {}
+    for index in order:
+        raw = archive.records[index]
+        kind = raw[0]
+        if kind in (_SWITCH_BIT, _SWITCH_WORD):
+            _require(raw[0x20] == 0, 'unreviewed late switch action')
+            drives[index] = _switch_drive(kind, ports[index])
+        for port in sorted(ports[index], key=lambda port: port.pin):
+            if port.direction == 'out':
+                by_net[port.net].append(port)
+    switch_nets = {drive.output.net for drive in drives.values()}
+    buses = []
+    for net in sorted(switch_nets):
+        visits = by_net[net]
+        descriptor = descriptors[visits[0]]
+        _require(descriptor.tag == 1 and all(port.bits == visits[0].bits
+                 and descriptors[port] == descriptor for port in visits),
+                 f'net {net}: unreviewed switch output descriptor')
+        writers = tuple(port for port in visits if archive.records[port.record_index][0] != _CUSTOM)
+        for port in visits:
+            index = port.record_index
+            raw = archive.records[index]
+            _require(raw[0x20] == 0, f'net {net}: unreviewed late output visit')
+            if raw[0] == _CUSTOM:
+                _require(any(index in ancestry[writer.record_index] for writer in writers),
+                         f'net {net}: unknown parent output visit #{index}')
+                continue
+            if raw[0] == _LOAD_PORT and index not in drives:
+                drives[index] = _load_port_drive(raw, ports[index])
+            _require(index in drives and drives[index].output == port,
+                     f'net {net}: unreviewed output visit #{index}:{port.pin}')
+        buses.append(SharedBusEvidence(visits[-1], writers))
+    return GuardedDriveBindings(RequestIdentity.from_archive(archive),
+                                tuple(drives[i] for i in order if i in drives), tuple(buses))
 
 
 def classify_shared_actions(
@@ -664,14 +787,16 @@ def classify_shared_actions(
     def connected(port: RunPort) -> bool:
         return port.net > 1 and 1 <= port.bits <= 64 and descriptors[port].tag in (0, 1)
 
-    def switch_writer(port: RunPort, width: int) -> bool:
-        pins = by_record[port.record_index]
-        ins = sorted((p.pin, p.bits) for p in pins if p.direction == 'in')
-        outs = [p for p in pins if p.direction == 'out']
-        return (port.record_index not in late and port.pin == 0 and outs == [port]
-                and width in (1, 32) and kinds[port.record_index] == (12 if width == 1 else 25)
-                and ins == [(0, 1), (1, width)]
-                and all(connected(p) for p in pins))
+    def switch_writer(port: RunPort) -> bool:
+        index = port.record_index
+        kind = kinds[index]
+        if index in late or kind not in (_SWITCH_BIT, _SWITCH_WORD):
+            return False
+        try:
+            return (_switch_drive(kind, by_record[index]).output == port
+                    and all(connected(p) for p in by_record[index]))
+        except PortBindingRejected:
+            return False
 
     result = []
     for index in order:
@@ -712,7 +837,7 @@ def classify_shared_actions(
                         # Earlier visits only decrement the count, even if the final
                         # publication state cannot be modeled yet.
                         known_bus = (owner.record_index not in late and
-                                     all(switch_writer(p, port.bits) for p in writers))
+                                     all(map(switch_writer, writers)))
                         if known_bus:
                             buses.append(SharedBusEvidence(owner, writers))
                         else:

@@ -91,6 +91,37 @@ PYTHONPATH="$main/tmp/pydeps" PYTHONUTF8=1 python -B native/si/check_counter_run
 
 关卡对照使用现有 Win64 离线宿主及检查器要求的原厂 DLL 只读副本。`--work` 必须是新目录。
 
+## 整请求事务复跑
+
+`run_transaction.hh` 提供 `transact_run_request`。适配器核定整段边界并传入同请求的外围字节、准备记录和绑定。接口先独立发射整段，再将完整候选交给编译回调。调用方可发布返回值中的完整源码和已校验产物。覆盖拒绝或可恢复的候选编译失败调用一次整请求回调。原请求回调失败时不返回发布值。
+
+```sh
+main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+work=tmp/shared-run/transaction
+mkdir -p "$work"
+g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -O2 \
+    native/si/run_plan.cc native/si/run_templates.cc native/si/run_transaction.cc \
+    native/si/run_transaction_test.cc -o "$work/run_transaction_test.exe"
+PYTHONPATH="$main/tmp/pydeps" python -X utf8 -B native/si/check_run_transaction.py \
+    --toolkit "$main" --work "$work/acceptance" --bridge "$work/run_transaction_test.exe"
+```
+
+`--toolkit` 提供固定的两份归档、原厂 DLL 只读副本和 simplexc 构建依赖。`--work` 必须是新目录。每次调用的回退、源码、产物和入口都可从该目录复核。[生产缺口及判据](../../docs/notes/2026-12-01-run-request-transaction.md)
+
+## RV32IM request 2 状态对离线复跑
+
+`RunTemplateBindings.enable_extended_state_pairs` 默认关闭，开启后可绑定 `delay_line_bit`（U1）和受使能 `register_word`（U32）。`delay_line_word`（U8/U32）沿用原入口。状态对使用 `StateRead`、`CacheWrite` 和 `StateWrite`。输出网发布早段读取的版本，寄存器的晚动作从 in0 读取使能、从 in1 读取写入值。`PortBindings.net` 返回同请求的早态发布、缓存写入、refresh 读缓存和网读者证据。
+
+```sh
+tc_main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+python -X utf8 -B native/si/check_state_pairs.py \
+    --archive "$tc_main/tmp/si-feedback/rv32im-v6-02/request" \
+    --cli "$tc_main/simplexc/build/simplexc_cli.exe" \
+    --work tmp/shared-run/states/check
+```
+
+`pairs.tsv` 枚举四对。候选由原始记录、端口、状态偏移和已核顺序构图，独立参考执行对应的归档 run 和 refresh 正文。两臂使用相同的参数化外围输入，并保留 #214、#217、#219 的图内连接。整页对照核验关闭使能、refresh 回放、`#217` 在晚动作之后读取早态，以及停机拍在 `Halt` 后继续提交。`COST` 报告夹具的 O2 `.text` 和反汇编指令条数。[状态对覆盖](run_templates_coverage.md#rv32im-状态对)
+
 ## RV32IM request 2 两族离线复跑
 
 `check_run_families.py` 从固定请求选择 `legacy50`、`101`、`80` 或 `both`。配置从计划摘要绑定的暂存电路中恢复，端口和段外读者取自 `PortBindings`。观察顺序记为 `observed_region`。两族复用 `prepared_run` 请求头和 `run_family_test.cc`，通过 `build_run_graph`、`original_plan` 和 `emit_run` 发射。原版正文逐记录独立核对。发射成功的投影与原版各用固定 simplexc/O2 执行，按独立数值期望核对整页。
@@ -145,3 +176,16 @@ python -X utf8 -B native/si/check_packing_families.py \
 ```
 
 使用新工作目录。`records.tsv` 给出每条记录的构图结果、拒因、实际执行的原版 O2 向量和错误规则的结果。`--require-complete` 将记录级拒绝变成非零退出。
+
+## 开关与合流的归档复跑
+
+```sh
+tc_main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+python -X utf8 -B native/si/check_guarded_drives.py \
+    --counter "$tc_main/tmp/si-feedback/counter-v6-02b/request" \
+    --rv32im "$tc_main/tmp/si-feedback/rv32im-v6-02/request" \
+    --cli "$tc_main/simplexc/build/simplexc_cli.exe" \
+    --work tmp/shared-run/switch-family/check
+```
+
+两份归档的动作顺序标记为 `observed_region`，因为只保存了原生下标数组的长度。候选使用同请求端口描述、记录及类型化绑定。原版 run 正文进入独立对照。夹具提供投影外的上游值，以及 2154 两个 RAM 端口已求得的 U32 数据。`check_run_bus.sh` 用两次冲突验证 `halt` 结束后续拍，该拍仍完成输出和提交。[覆盖清单](run_templates_coverage.md#归档开关与合流)

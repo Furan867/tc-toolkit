@@ -42,7 +42,7 @@ inline PreparedRequest read_prepared_request(std::istream& in, std::uint32_t rec
     expect(in, "prepared_run");
     std::string version;
     read(in, version);
-    require(version == "1", "unsupported PreparedRequest format version");
+    require(version == "1" || version == "2", "unsupported PreparedRequest format version");
     PreparedRequest request{};
     auto& id = request.identity;
     expect(in, "identity");
@@ -58,10 +58,13 @@ inline PreparedRequest read_prepared_request(std::istream& in, std::uint32_t rec
         require(direction == "in" || direction == "out", "unsupported port direction");
         port.direction = direction == "in" ? PortDirection::input : PortDirection::output;
     }
-    request.state_slots.resize(count(in, "slots", 2));
+    request.state_slots.resize(count(in, "slots", version == "1" ? 2u : 256u));
     for (auto& slot : request.state_slots) {
         read(in, slot.id.index, slot.byte_offset);
-        slot.width = Width::u8;
+        std::uint32_t bits = static_cast<std::uint32_t>(Width::u8);
+        if (version == "2") read(in, bits);
+        require(is_unsigned_value_width(bits), "unsupported state slot width");
+        slot.width = static_cast<Width>(bits);
     }
     request.actions.resize(count(in, "actions", record_limit));
     for (auto& action : request.actions) {

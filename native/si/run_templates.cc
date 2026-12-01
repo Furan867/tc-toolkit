@@ -16,11 +16,11 @@ constexpr std::string_view reviewed_build =
 
 enum class Kind : std::uint32_t {
     none = 0, off = 1, on = 2, not_bit = 3, and_bit = 4, or_bit = 7, or_3_bit = 8,
-    nor_bit = 9, xor_bit = 10, switch_bit = 12,
+    nor_bit = 9, xor_bit = 10, switch_bit = 12, delay_line_bit = 13,
     maker_bit_8 = 16, splitter_bit_8 = 17, not_word = 18, or_word = 19, and_word = 20, xor_word = 23,
     switch_word = 25, equal_word = 26, less_unsigned_word = 27, less_signed_word = 28,
     neg_word = 29, div_word = 32, lsl_word = 33, lsr_word = 34, asr_word = 37,
-    mux = 42, constant = 46, splitter_word_2 = 47, delay_line_word = 55,
+    register_word = 39, mux = 42, constant = 46, splitter_word_2 = 47, load_port = 54, delay_line_word = 55,
     level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, custom = 78,
     cc_input_buffer = 80, probe_wire_bit = 84, static_value = 90,
     maker_word_4 = 97, maker_word_8 = 98, splitter_word_4 = 99,
@@ -142,8 +142,8 @@ struct Pins {
     std::map<std::uint32_t, const Port*> out;
 };
 
-struct BoundDelay {
-    const DelayBinding& binding;
+struct BoundStatePair {
+    const StatePairBinding& binding;
     Width width;
 };
 
@@ -158,7 +158,7 @@ public:
             require(records_.emplace(record.index, record).second, "duplicate record");
             pins_.try_emplace(record.index);
         }
-        bind_delays();
+        bind_state_pairs();
         for (const auto& binding : bindings_.parent_actions) {
             require(kind(binding.record_index) == Kind::custom &&
                     record(binding.record_index).permanent_id == binding.permanent_id,
@@ -287,6 +287,8 @@ public:
                     external_output = driver_kind == Kind::static_value || bound->second.has_out_of_region_readers;
                 } else if (driver_kind == Kind::static_indexer_config) {
                     external_output = bound != output_boundaries_.end() && !bound->second.closed();
+                } else if (state_pairs_.contains(driver)) {
+                    external_output = bound != output_boundaries_.end() && bound->second.complete;
                 }
                 // The legacy slice rewrite retains the original consumers and does not move definitions.
                 if (driver_kind == Kind::static_indexer && bound != output_boundaries_.end()) {
@@ -316,11 +318,11 @@ public:
         std::set<std::uint32_t> observed;
         for (const Action& action : graph_.request.actions) {
             require(observed.insert(action.record_index).second, "unexpected repeated action");
-            const auto delay = delays_.find(action.record_index);
-            const bool late = delay != delays_.end() && action.record_index == delay->second.binding.late_record;
+            const auto pair = state_pairs_.find(action.record_index);
+            const bool late = pair != state_pairs_.end() && action.record_index == pair->second.binding.late_record;
             require(action.phase == (late ? Phase::late : Phase::early), "unsupported action phase");
             if (late) {
-                require(observed.contains(delay->second.binding.early_record), "delay late action precedes its early action");
+                require(observed.contains(pair->second.binding.early_record), "late action precedes its early action");
             }
             action_ = action;
             emit_action();
@@ -330,6 +332,7 @@ public:
             require(net.emitted_drivers == net.drivers.size(), "unemitted net driver");
             require(!net.shared_bus || net.settled, "unemitted shared bus tail for net " + std::to_string(id));
         }
+        require(early_bus_reads_.empty(), "unused early bus value read binding");
         require(output_boundaries_.empty(), "boundary binding did not resolve to a settled output");
         validate_graph(graph_);
         return std::move(graph_);
@@ -344,26 +347,44 @@ private:
 
     Kind kind(std::uint32_t index) const { return static_cast<Kind>(record(index).kind); }
 
-    void bind_delays() {
+    static bool is_switch(Kind kind) {
+        return kind == Kind::switch_bit || kind == Kind::switch_word;
+    }
+
+    void bind_state_pairs() {
         std::map<StateSlotId, Width> unbound_slots;
         for (const auto& slot : graph_.request.state_slots) {
             require(unbound_slots.emplace(slot.id, slot.width).second, "duplicate state slot id");
         }
-        for (const auto& delay : bindings_.delays) {
-            const auto early_id = record(delay.early_record).permanent_id;
-            require(kind(delay.early_record) == Kind::delay_line_word &&
-                    kind(delay.late_record) == Kind::delay_line_word &&
-                    early_id > 0 && record(delay.late_record).permanent_id == -early_id,
-                    "unpaired delay records");
-            const auto state = unbound_slots.extract(delay.state);
-            const auto cache = unbound_slots.extract(delay.cache);
-            require(state && cache, "unknown or reused delay slot");
+        for (const auto& pair : bindings_.state_pairs) {
+            const auto early_id = record(pair.early_record).permanent_id;
+            const auto type = kind(pair.early_record);
+            require((type == Kind::delay_line_bit || type == Kind::delay_line_word ||
+                     type == Kind::register_word) && kind(pair.late_record) == type &&
+                    early_id > 0 && record(pair.late_record).permanent_id == -early_id,
+                    "unpaired state records");
+            require(type == Kind::delay_line_word || bindings_.enable_extended_state_pairs,
+                    "extended state pairs are disabled");
+            const auto state = unbound_slots.extract(pair.state);
+            const auto cache = unbound_slots.extract(pair.cache);
+            require(state && cache, "unknown or reused state pair slot");
             const Width width = state.mapped();
-            require((width == Width::u8 || width == Width::u32) && cache.mapped() == width,
-                    "unsupported or mismatched delay slot widths");
-            require(delays_.emplace(delay.early_record, BoundDelay{delay, width}).second &&
-                    delays_.emplace(delay.late_record, BoundDelay{delay, width}).second,
-                    "reused delay record");
+            const bool supported = type == Kind::delay_line_bit ? width == Width::u1 :
+                                   width == Width::u32 || (type == Kind::delay_line_word && width == Width::u8);
+            require(supported && cache.mapped() == width, "unsupported or mismatched state pair slot widths");
+            require(state_pairs_.emplace(pair.early_record, BoundStatePair{pair, width}).second &&
+                    state_pairs_.emplace(pair.late_record, BoundStatePair{pair, width}).second,
+                    "reused state pair record");
+        }
+        for (const auto& drive : bindings_.projected_guarded_drives) {
+            const auto& component = record(drive.record_index);
+            require(kind(drive.record_index) == Kind::load_port &&
+                    component.permanent_id == drive.permanent_id,
+                    "projected guarded drive record identity mismatch");
+            const auto cache = unbound_slots.extract(drive.cache);
+            require(cache && cache.mapped() == Width::u32, "invalid projected guarded drive cache slot");
+            require(projected_drives_.emplace(drive.record_index, &drive).second,
+                    "duplicate projected guarded drive binding");
         }
         require(unbound_slots.empty(), "unbound state slots");
     }
@@ -382,9 +403,8 @@ private:
             require(contributors == local_drivers && !contributors.empty() &&
                     std::ranges::adjacent_find(contributors) == contributors.end(),
                     "shared bus contributor set mismatch for net " + std::to_string(bus.net));
-            require((net.bits == 1 || net.bits == 32) &&
-                    std::ranges::all_of(contributors, [&](auto driver) {
-                        return kind(driver) == (net.bits == 1 ? Kind::switch_bit : Kind::switch_word);
+            require(std::ranges::all_of(contributors, [&](auto driver) {
+                        return is_switch(kind(driver)) || projected_drives_.contains(driver);
                     }), "unsupported shared bus contributor shape for net " + std::to_string(bus.net));
             const auto& tail_outputs = pins_.at(record(bus.tail_record).index).out;
             require(tail_outputs.contains(bus.tail_pin) && tail_outputs.at(bus.tail_pin)->net == bus.net &&
@@ -393,6 +413,12 @@ private:
             require(kind(bus.tail_record) == Kind::custom ||
                     (bus.tail_record == bus.contributors.back() && bus.tail_pin == 0),
                     "shared bus owner is not its last contributor or parent alias");
+            for (const auto& reader : bus.early_value_readers) {
+                const auto& inputs = pins_.at(record(reader.record_index).index).in;
+                require(inputs.contains(reader.pin) && inputs.at(reader.pin)->net == bus.net &&
+                        early_bus_reads_.emplace(reader.record_index, reader.pin).second,
+                        "invalid early bus value read binding");
+            }
             net.shared_bus = &bus;
         }
     }
@@ -465,7 +491,10 @@ private:
         }
         require(net.value.has_value() && net.emitted_drivers == net.drivers.size(),
                 "net read before final driver");
-        require(!net.shared_bus || net.settled, "net read before shared bus settlement");
+        if (net.shared_bus && !net.settled) {
+            require(early_bus_reads_.erase({action_.record_index, pin}) == 1,
+                    "unbound net value read before shared bus settlement");
+        }
         return *net.value;
     }
 
@@ -504,14 +533,12 @@ private:
         net.settled = true;
     }
 
-    void emit_switch(Width width) {
-        arity(2, 1);
-        const auto enable = read_pin(0, Width::u1);
-        const auto data = read_pin(1, width);
-        auto& net = nets_.at(output_net(0));
-        require(net.bits == static_cast<std::uint32_t>(width) &&
+    void contribute_guarded_drive(std::uint32_t pin, ValueId enable, ValueId data) {
+        auto& net = nets_.at(output_net(pin));
+        const auto width = static_cast<Width>(net.bits);
+        require(graph_.definitions.at(data.index).width == width &&
                 (net.shared_bus || (width == Width::u1 && net.drivers.size() > 1)) &&
-                net.emitted_drivers < net.drivers.size(), "unverified switch topology");
+                net.emitted_drivers < net.drivers.size(), "unverified guarded drive topology or width");
         if (net.shared_bus) {
             require(net.shared_bus->contributors.at(net.emitted_drivers) == action_.record_index,
                     "shared bus contributor order mismatch");
@@ -529,9 +556,14 @@ private:
         const auto update_and = define(width, Binary{BitOp::bit_and, *net.and_value, data});
         net.and_value = define(width, Select{enable, update_and, *net.and_value});
         ++net.emitted_drivers;
-        if (net.shared_bus ? (net.shared_bus->tail_record == action_.record_index)
+    }
+
+    void finish_guarded_drive(std::uint32_t pin) {
+        auto& net = nets_.at(output_net(pin));
+        if (net.shared_bus ? (net.shared_bus->tail_record == action_.record_index &&
+                              net.shared_bus->tail_pin == pin)
                            : (net.emitted_drivers == net.drivers.size())) {
-            settle_bus(0, net);
+            settle_bus(pin, net);
         }
     }
 
@@ -605,6 +637,33 @@ private:
         // The comparison itself produces U1 even when its unused port allocates U2.
         if (op == PureOp::equal && output_bits == 2) result = define(static_cast<Width>(output_bits), Convert{result});
         publish(0, result);
+    }
+
+    void emit_switch(Kind kind) {
+        arity(2, 1);
+        const auto width = static_cast<Width>(nets_.at(output_net(0)).bits);
+        const auto data_width = static_cast<Width>(input_port(1).bits);
+        require(kind == Kind::switch_bit ? width == Width::u1 && data_width == Width::u1
+                                        : width != Width::u1,
+                "switch width disagrees with kind");
+        const auto enable = read_pin(0, Width::u1);
+        auto data = read_pin(1, data_width);
+        if (data_width != width) data = define(width, Convert{data});
+        contribute_guarded_drive(0, enable, data);
+        finish_guarded_drive(0);
+    }
+
+    void emit_projected_guarded_drive() {
+        arity(1, 1);
+        const auto bound = projected_drives_.find(action_.record_index);
+        require(bound != projected_drives_.end() && nets_.at(output_net(0)).shared_bus,
+                "unbound projected guarded drive");
+        const auto enable = read_pin(0, Width::u1);
+        const auto data = define(Width::u32, Input{bound->second->data_input_offset});
+        contribute_guarded_drive(0, enable, data);
+        // Cache the evaluated data even if this contribution is disabled.
+        effect(CacheWrite{{bound->second->cache, {1}}, data});
+        finish_guarded_drive(0);
     }
 
     void emit_cc_input_buffer() {
@@ -781,7 +840,10 @@ private:
             return;
         case Kind::switch_bit:
         case Kind::switch_word:
-            emit_switch(kind(record) == Kind::switch_bit ? Width::u1 : Width::u32);
+            emit_switch(kind(record));
+            return;
+        case Kind::load_port:
+            emit_projected_guarded_drive();
             return;
         case Kind::probe_wire_bit: {
             arity(1, 0);
@@ -823,18 +885,24 @@ private:
             publish(0, define(Width::u32, UnsignedDivMod{op, read_pin(0, Width::u32), read_pin(1, Width::u32)}));
             return;
         }
-        case Kind::delay_line_word: {
-            const auto bound = delays_.find(record);
-            require(bound != delays_.end(), "unbound delay record");
-            const auto& [delay, width] = bound->second;
+        case Kind::delay_line_bit:
+        case Kind::delay_line_word:
+        case Kind::register_word: {
+            const auto bound = state_pairs_.find(record);
+            require(bound != state_pairs_.end(), "unbound state record");
+            const auto& [pair, width] = bound->second;
             if (action_.phase == Phase::early) {
                 arity(0, 1);
-                const auto old = define(width, StateRead{{delay.state, {0}}});
-                effect(CacheWrite{{delay.cache, {1}}, old});
+                const auto old = define(width, StateRead{{pair.state, {0}}});
+                effect(CacheWrite{{pair.cache, {1}}, old});
                 publish(0, old);
+            } else if (kind(record) == Kind::register_word) {
+                arity(2, 0);
+                const auto enable = read_pin(0, Width::u1);
+                effect(StateWrite{{pair.state, {1}}, read_pin(1, width)}, enable);
             } else {
                 arity(1, 0);
-                effect(StateWrite{{delay.state, {1}}, read_pin(0, width)});
+                effect(StateWrite{{pair.state, {1}}, read_pin(0, width)});
             }
             return;
         }
@@ -861,11 +929,13 @@ private:
     }
 
     const RunTemplateBindings& bindings_;
-    std::map<std::uint32_t, BoundDelay> delays_;
+    std::map<std::uint32_t, BoundStatePair> state_pairs_;
     std::map<std::uint32_t, LevelInputBinding> level_inputs_;
     std::map<std::uint32_t, std::int64_t> saved_static_indexers_;
     std::map<std::uint32_t, const ParentActionBinding*> parents_;
     std::map<std::uint32_t, std::int64_t> saved_constants_;
+    std::map<std::uint32_t, const ProjectedGuardedDriveBinding*> projected_drives_;
+    std::set<std::pair<std::uint32_t, std::uint32_t>> early_bus_reads_;
     std::map<std::pair<std::uint32_t, std::uint32_t>, BoundaryReaders> output_boundaries_;
     SemanticGraph graph_;
     std::map<std::uint32_t, ComponentRecord> records_;

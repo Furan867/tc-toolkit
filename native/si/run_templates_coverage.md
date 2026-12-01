@@ -71,11 +71,15 @@
 bash native/si/check_slice117.sh simplexc/build/simplexc_cli.exe tmp/shared-run/slice117-check
 ```
 
+## RV32IM 同宽 U32 位运算
+
+`18/19/20/23` 的 NOT、OR、AND、XOR 复用定宽位运算。RV32IM request 2 的单驱动 U32 形态共 8 条，10 组输入的 80 个输出及周边状态均与参考一致。六条 U7 AND 与一个多驱动 XOR 另验。[复跑](../../tmp/shared-run/parallel-opt-review-aQ2549/word-logic.log)
+
 ## 未覆盖
 
-跳表清单范围内还有 86 个 kind 未覆盖。`5–6`，`11`，`13–15`，`18–28`，`30–31`，`33–41`，`43–54`，`56–59`，`62–68`，`70–104`。[dispatch.tsv](../../docs/notes/2026-12-01-si-generation/dispatch.tsv)
+跳表清单范围内还有 82 个 kind 未覆盖。`5–6`，`11`，`13–15`，`21–22`，`24–28`，`30–31`，`33–41`，`43–54`，`56–59`，`62–68`，`70–104`。[dispatch.tsv](../../docs/notes/2026-12-01-si-generation/dispatch.tsv)
 
-现有跳表与两份归档共见到 114 个 kind，其中 21 个有至少一种已验形态。单看 RV32IM request 2 有 61 个 kind、692 条记录。覆盖盘点在 `71db376` 上找到 139 条符合已验局部形态的记录，其中 112 条通过盘点的局部筛查。父件输出别名涉及 33 个网，与模板分类有重叠。[记录级盘点](../../tmp/shared-run/rv32-batch-ppuyPh/coverage/result.md)
+现有跳表与两份归档共见到 114 个 kind，其中 25 个有至少一种已验形态。单看 RV32IM request 2 有 61 个 kind、692 条记录。覆盖盘点在 `71db376` 上找到 139 条符合已验局部形态的记录，其中 112 条通过盘点的局部筛查。父件输出别名涉及 33 个网，与模板分类有重叠。[记录级盘点](../../tmp/shared-run/rv32-batch-ppuyPh/coverage/result.md)
 
 `101/117` 共 145 条静态切片记录。`101` 的 132 条已从固定 RV32IM 存档恢复配置，按运行记录及父实例绑定，交换 90 和 91 的配置会产生两处差分。发射模板待接。[配置复跑](../../tmp/shared-run/slice-followup-szoQq9/slice101-offline/review.log)
 

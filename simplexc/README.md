@@ -51,6 +51,19 @@ presets 与它同目录；`cmake/` 下的共享模块与 toolchain 留在仓库�
 
 主设计 §7.5 那条「一条命令跑完全语料差分」还没实现；游戏内部分一律 manual/slow。
 
+### Counter request 4 离线对照
+
+在 Windows 上准备完整的 M1 Counter 归档及离线宿主所需的原厂 `compile_real.dll` 副本。以下命令从仓库根运行。
+
+```sh
+python simplexc/tools/build.py simplexc_cli objs
+python simplexc/tools/check_counter_archive.py --compiler simplexc --archive <request-dir> --candidate <candidate.si> --work <new-dir>
+```
+
+`--candidate` 接受完整 SI。首次自检可传 `<request-dir>/request.si`。候选只有归档的 run 发射段允许变更。`--work` 相对调用者的当前目录解析，必须尚未存在。省略 `--compiler simplexc` 即使用原厂参考路径，参考路径可省略候选。
+
+每侧各以无探针和同一探针执行一次连续 run。判据核对无探针最终提交，以及探针的 383 拍输出、有效性、旧缓存、下拍状态和输入。工作目录保留编译配置与输入摘要、产物及其摘要、最终提交和逐拍记录。
+
 ## 接口与设计
 
 - **接口冻结版 1.4**：`docs/specs/2026-10-15-simplexc-interfaces.md`（改它 = 改契约，要登记版本号）

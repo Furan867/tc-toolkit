@@ -234,7 +234,7 @@ void check_projected_splitter_outputs() {
         const auto& output = graph.published_outputs.at(pin);
         const auto& definition = graph.definitions.at(output.value.index);
         require(output.action == request.actions.back() && output.pin == pin &&
-                    std::get<ExtractBit>(definition.op).bit == pin &&
+                    std::get<ExtractBits>(definition.op).lsb == pin &&
                     definition.boundary.closed() == (pin % 2 == 0),
                 "publication lost its origin, pin or boundary readers");
     }

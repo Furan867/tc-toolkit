@@ -74,6 +74,17 @@ struct SavedConstantBinding {
     std::int64_t setting;
 };
 
+struct HaltMessageBinding { std::string message; };
+struct TimeBinding {};
+struct CoordinateKeyboardBinding { StateSlotId cache; };
+struct ScreenBankBinding { std::uint64_t byte_offset; };
+
+struct RunDeviceBinding {
+    std::uint32_t record_index;
+    std::int64_t permanent_id;
+    std::variant<HaltMessageBinding, TimeBinding, CoordinateKeyboardBinding, ScreenBankBinding> device;
+};
+
 struct RunTemplateBindings {
     RequestIdentity request;
     std::vector<LevelInputBinding> level_inputs;
@@ -92,6 +103,7 @@ struct RunTemplateBindings {
     // The offline RAM boundary supplies an already evaluated load result via #RUN_INPUT.
     std::vector<ProjectedGuardedDriveBinding> projected_guarded_drives = {};
     bool enable_extended_state_pairs = false;
+    std::vector<RunDeviceBinding> devices = {};
 };
 
 // An omitted output binding leaves its external readers unknown. For a shared net,

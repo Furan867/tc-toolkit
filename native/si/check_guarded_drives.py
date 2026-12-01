@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 from check_run_families import (
-    BASE, CLI_SHA256, FLAGS, LLVM_SHA256, PAGE_SIZE, compile_fixture, fixture_page,
+    BASE, CLI_SHA256, FLAGS, LLVM_SHA256, PAGE_SIZE, compile_fixture, fixture_page, fixture_tick,
     invoke, observed_order, reference_body, require, sha,
 )
 from check_shared_actions import tail_statements
@@ -285,9 +285,9 @@ def expected(projection, values):
 
 
 def check_o2(work, cli, name, source, projection):
-    tick = compile_fixture(work, cli, name, source)
+    tick = fixture_tick(compile_fixture(work, cli, name, source))
     categories = defaultdict(set)
-    with fixture_page() as address:
+    with fixture_page(PAGE_SIZE) as address:
         count = 0
         for label, values in vectors(projection):
             initial = bytearray([0xa5] * PAGE_SIZE)
@@ -352,7 +352,7 @@ def execute(args):
         work.mkdir()
         request_index, expected_kinds, expected_buses = ARCHIVES[board]
         archive = export_run_archive(root, board=board, request_index=request_index)
-        order = observed_order(archive)
+        order = observed_order(archive, {})
         p = project(root, replace(archive, source=b''), tuple(action.index for action in order))
         kinds = Counter(archive.records[index][0] for index in p.drives)
         require(kinds == expected_kinds and len(p.buses) == expected_buses,

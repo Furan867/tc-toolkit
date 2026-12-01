@@ -22,7 +22,8 @@ enum class Kind : std::uint32_t {
     neg_word = 29, div_word = 32, lsl_word = 33, lsr_word = 34, asr_word = 37,
     register_word = 39, mux = 42, constant = 46, splitter_word_2 = 47, load_port = 54, delay_line_word = 55,
     level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, custom = 78,
-    cc_input_buffer = 80, probe_wire_bit = 84, static_value = 90,
+    cc_input_buffer = 80, probe_wire_bit = 84, halt = 87, static_value = 90,
+    screen = 91, time = 92, keyboard = 93,
     maker_word_4 = 97, maker_word_8 = 98, splitter_word_4 = 99,
     static_indexer = 101, mod_word = 108, splitter_bit_2 = 109, splitter_bit_4 = 110,
     maker_bit_2 = 111, concatenator_2 = 114, concatenator_4 = 115, concatenator_8 = 116,
@@ -159,6 +160,24 @@ public:
             pins_.try_emplace(record.index);
         }
         bind_state_pairs();
+        bool has_time = false;
+        bool has_keyboard = false;
+        for (const auto& binding : bindings_.devices) {
+            const Kind device_kind = kind(binding.record_index);
+            require(record(binding.record_index).permanent_id == binding.permanent_id &&
+                    binding.permanent_id > 0, "device binding identity mismatch");
+            if (std::holds_alternative<TimeBinding>(binding.device)) {
+                require(device_kind == Kind::time && !std::exchange(has_time, true),
+                        "unsupported time device binding");
+            } else if (std::holds_alternative<CoordinateKeyboardBinding>(binding.device)) {
+                require(device_kind == Kind::keyboard && !std::exchange(has_keyboard, true),
+                        "unsupported coordinate keyboard binding");
+            } else {
+                require(device_kind == (std::holds_alternative<HaltMessageBinding>(binding.device)
+                                        ? Kind::halt : Kind::screen), "device binding kind mismatch");
+            }
+            require(devices_.emplace(binding.record_index, &binding).second, "duplicate device binding");
+        }
         for (const auto& binding : bindings_.parent_actions) {
             require(kind(binding.record_index) == Kind::custom &&
                     record(binding.record_index).permanent_id == binding.permanent_id,
@@ -221,6 +240,7 @@ public:
             // Shape-only pins do not read or publish a run-time value.
             if ((!output && (port.pin == 1 || port.pin == 2) && port_kind == Kind::static_indexer_config) ||
                 (output && port.pin == 1 && port_kind == Kind::static_value)) continue;
+            if (!output && port_kind == Kind::halt && port.net == unconnected_net && port.bits == 0) continue;
             if (port_kind == Kind::cc_input_buffer && (port.net <= unconnected_net || port.bits == 0)) {
                 require(!output && port.pin == 0 && port.net == unconnected_net && port.bits == 0,
                         "invalid input buffer disconnected port at record " + std::to_string(port.record_index));
@@ -289,6 +309,8 @@ public:
                     external_output = bound != output_boundaries_.end() && !bound->second.closed();
                 } else if (state_pairs_.contains(driver)) {
                     external_output = bound != output_boundaries_.end() && bound->second.complete;
+                } else if (driver_kind == Kind::time || driver_kind == Kind::keyboard) {
+                    external_output = external_output && bound->second.has_out_of_region_readers;
                 }
                 // The legacy slice rewrite retains the original consumers and does not move definitions.
                 if (driver_kind == Kind::static_indexer && bound != output_boundaries_.end()) {
@@ -386,6 +408,12 @@ private:
             require(projected_drives_.emplace(drive.record_index, &drive).second,
                     "duplicate projected guarded drive binding");
         }
+        for (const auto& binding : bindings_.devices) {
+            if (const auto* keyboard = std::get_if<CoordinateKeyboardBinding>(&binding.device)) {
+                const auto cache = unbound_slots.extract(keyboard->cache);
+                require(cache && cache.mapped() == Width::u32, "unknown or reused keyboard cache slot");
+            }
+        }
         require(unbound_slots.empty(), "unbound state slots");
     }
 
@@ -470,10 +498,18 @@ private:
         return id;
     }
 
-    void effect(EffectOp op, std::optional<ValueId> guard = {}) {
+    EffectId effect(EffectOp op, std::optional<ValueId> guard = {}) {
         const EffectId id{static_cast<std::uint32_t>(graph_.effects.size())};
         graph_.effects.push_back({id, action_, guard, std::move(op)});
         graph_.original_order.push_back(id);
+        return id;
+    }
+
+    template<class Device>
+    const Device& device_binding() const {
+        const auto found = devices_.find(action_.record_index);
+        require(found != devices_.end(), "missing device binding at record " + std::to_string(action_.record_index));
+        return std::get<Device>(found->second->device);
     }
 
     const Port& input_port(std::uint32_t pin) const {
@@ -496,6 +532,11 @@ private:
                     "unbound net value read before shared bus settlement");
         }
         return *net.value;
+    }
+
+    ValueId read_device_pin(std::uint32_t pin, Width width) {
+        require(input_port(pin).net > unconnected_net, "unsupported disconnected device input");
+        return read_pin(pin, width);
     }
 
     std::uint32_t output_net(std::uint32_t pin) const {
@@ -828,6 +869,41 @@ private:
             return;
         }
         switch (component_kind) {
+        case Kind::halt: {
+            arity(1, 0);
+            const auto& pin = input_port(0);
+            const auto guard = pin.net == unconnected_net && pin.bits == 0
+                             ? define(Width::u1, Constant{0}) : read_device_pin(0, Width::u1);
+            const auto message_index = graph_.halt_messages.size();
+            graph_.halt_messages.push_back(device_binding<HaltMessageBinding>().message);
+            effect(DiagnosticHalt{message_index}, guard);
+            return;
+        }
+        case Kind::time: {
+            arity(0, 1);
+            (void)device_binding<TimeBinding>();
+            const auto update = effect(TimeAdvance{});
+            publish(0, define(Width::u64, DeviceResult{update, DeviceField::time}));
+            return;
+        }
+        case Kind::keyboard: {
+            arity(1, 3);
+            const auto cache = device_binding<CoordinateKeyboardBinding>().cache;
+            const auto read = effect(KeyboardRead{read_device_pin(0, Width::u1), {cache, {1}}});
+            publish(0, define(Width::u1, DeviceResult{read, DeviceField::keyboard_pending}));
+            publish(1, define(Width::u1, DeviceResult{read, DeviceField::keyboard_down}));
+            publish(2, define(Width::u8, DeviceResult{read, DeviceField::keyboard_key}));
+            return;
+        }
+        case Kind::screen: {
+            arity(3, 0);
+            const auto base = device_binding<ScreenBankBinding>().byte_offset;
+            const auto enable = read_device_pin(0, Width::u1);
+            const auto row = read_device_pin(1, Width::u8);
+            const auto pixels = read_device_pin(2, Width::u24);
+            effect(ScreenWrite{base, row, pixels}, enable);
+            return;
+        }
         case Kind::none:
             arity(0, 0);
             require(this->record(record).permanent_id == 0, "unsupported empty record");
@@ -936,6 +1012,7 @@ private:
     std::map<std::uint32_t, std::int64_t> saved_constants_;
     std::map<std::uint32_t, const ProjectedGuardedDriveBinding*> projected_drives_;
     std::set<std::pair<std::uint32_t, std::uint32_t>> early_bus_reads_;
+    std::map<std::uint32_t, const RunDeviceBinding*> devices_;
     std::map<std::pair<std::uint32_t, std::uint32_t>, BoundaryReaders> output_boundaries_;
     SemanticGraph graph_;
     std::map<std::uint32_t, ComponentRecord> records_;

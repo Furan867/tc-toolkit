@@ -7,10 +7,11 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from services import si_archive, si_port_bindings
+from services import si_archive
 from services.si_port_bindings import (
     BusDriver,
     DisconnectedInput,
+    NetBinding,
     PortBindingRejected,
     PortBindings,
     RequestIdentity,
@@ -44,7 +45,13 @@ def fails_original_gate(port: si_archive.RunPort, peers: list[si_archive.RunPort
             or any(peer.bits != port.bits for peer in peers))
 
 
-def local_value(binding, enabled, *, omit_drivers=(), omit_tail=()):
+def local_value(
+    binding: NetBinding,
+    enabled: dict[int, int],
+    *,
+    omit_drivers: tuple[int, ...] = (),
+    omit_tail: tuple[int, ...] = (),
+) -> tuple[int | None, bool, bool | None]:
     if binding.settlement is None:
         driver, = binding.drivers
         index = driver.port.record_index
@@ -81,7 +88,7 @@ class PortBindingsTest(unittest.TestCase):
             source[line - 1] = b' ' * len(source[line - 1])
         archive = replace(self.archive, source=b'\n'.join(source))
         # Bypass archive authentication only to test its downstream evidence checks.
-        with patch.object(si_port_bindings.si_archive, 'export_run_archive', return_value=archive):
+        with patch.object(si_archive, 'export_run_archive', return_value=archive):
             return PortBindings(RV32IM, board=BOARD, request_index=REQUEST)
 
     def test_request_identity_and_unknown_net_are_rejected(self):
@@ -119,6 +126,7 @@ class PortBindingsTest(unittest.TestCase):
                 raw_ports = {p for p in self.archive.ports if p.net == net}
                 inputs = {p for p in raw_ports if p.direction == 'in'}
                 outputs = raw_ports - inputs
+                self.assertEqual(binding.identity, self.identity)
                 self.assertTrue(binding.boundary.complete)
                 self.assertEqual(inputs, {p for r in binding.boundary.readers for p in r.ports}
                                  | {p.port for p in binding.boundary.passive_inputs})

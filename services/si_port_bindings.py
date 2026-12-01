@@ -29,9 +29,11 @@ class RequestIdentity:
 
     @classmethod
     def from_archive(cls, archive: RunArchive) -> 'RequestIdentity':
-        return cls(archive.board, archive.request_index, archive.session_id, archive.pid,
-                   archive.exe_sha256, archive.compiler_sha256, archive.source_sha256,
-                   archive.generate_sha256)
+        return cls(
+            archive.board, archive.request_index, archive.session_id, archive.pid,
+            archive.exe_sha256, archive.compiler_sha256, archive.source_sha256,
+            archive.generate_sha256,
+        )
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,7 @@ class ReaderBoundary:
 
 @dataclass(frozen=True)
 class NetBinding:
+    identity: RequestIdentity
     net: int
     bits: int
     drivers: tuple[ValueDriver | BusDriver, ...]
@@ -375,7 +378,9 @@ class PortBindings:
                 elif write[2] == '|=':
                     updates.append(statement)
                 else:
-                    raise PortBindingRejected(f'unrecognized value write at {statement.action.line}')
+                    raise PortBindingRejected(
+                        f'unrecognized value write at {statement.action.line}',
+                    )
         _require(len(definitions) == 1, 'missing or multiple value definitions')
         definition, = definitions
         if descriptor.tag == 0:
@@ -401,12 +406,15 @@ class PortBindings:
                  'refresh publisher set differs from run drivers')
         boundary = self._boundary(net, [port for port in ports if port.direction == 'in'],
                                   internal, ready, settlement)
-        return NetBinding(net, bits, drivers, aliases, boundary, settlement)
+        return NetBinding(self.identity, net, bits, drivers, aliases, boundary,
+                          settlement)
 
     @staticmethod
     def _writer_port(outputs: list[RunPort], statement: _Statement) -> RunPort:
-        matches = [port for port in outputs if port.record_index == statement.action.record_index]
-        _require(len(matches) == 1, f'value write has no unique output pin at {statement.action.line}')
+        index = statement.action.record_index
+        matches = [port for port in outputs if port.record_index == index]
+        _require(len(matches) == 1,
+                 f'value write has no unique output pin at {statement.action.line}')
         return matches[0]
 
     def _driver_stores(self, net: int, port: RunPort) -> tuple[SourceAction, ...]:
@@ -489,8 +497,8 @@ class PortBindings:
             return None
         _require(len(statements) == 1, f'missing or ambiguous cache at load #{index}')
         write, = statements
-        match = re.fullmatch(rf'store\(#SIMULATION_STATE \+ (\d+), value_{index}\) // Output cache',
-                             write.text)
+        cache_store = rf'store\(#SIMULATION_STATE \+ (\d+), value_{index}\)'
+        match = re.fullmatch(cache_store + ' // Output cache', write.text)
         if match is None:
             raise PortBindingRejected(f'unrecognized output cache at load #{index}')
         slot = int(match[1])

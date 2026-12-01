@@ -539,12 +539,16 @@ def execute(args):
     check_effect_rejection(candidate_archive, driver, work)
     check_omitted_publication(candidate_archive, driver, work)
     body = [line for row in selection.records for line in raw_reference[row.index]]
-    for name, region, outputs, prefix in (
-            ('candidate', candidate, [f'runv{value}' for value in values], 'runin'),
-            ('reference', body, [f'vid{port.net}' for port in selection.output_ports], 'vid')):
-        build_and_run(work, cli, selection, name, program(selection, region, outputs, prefix),
-                      families)
-    if args.registry is None and 208 in indices:
+    candidate_source = program(selection, candidate, [f'runv{value}' for value in values], 'runin')
+    reference_source = program(selection, body, [f'vid{port.net}' for port in selection.output_ports],
+                               'vid')
+    for name, source in (('candidate', candidate_source), ('reference', reference_source)):
+        build_and_run(work, cli, selection, name, source, families)
+    if args.registry is not None:
+        check_mutants = getattr(import_module(args.registry), 'check_mutants', None)
+        if check_mutants is not None:
+            check_mutants(work, cli, selection, candidate_source, families)
+    elif 208 in indices:
         check_bus_read_prefix(archive, driver, work, cli, selection, bindings, raw_reference)
     if args.registry is None and args.selection == 'both':
         check_isolated_shift(candidate_archive, driver, work, cli, selection, bindings, raw_reference)

@@ -18,6 +18,7 @@ class SavedComponent:
     bits: int
     custom_id: int | None
     custom_explicit_word_sizes: tuple[tuple[int, int], ...] = ()
+    text: bytes = b''
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,7 @@ def parse_saved_board(name: str, data: bytes) -> SavedBoard:
     for _ in range(count):
         kind, x, y, rotation, permanent_id = reader.read('HhhBq')
         reader.skip_string()
-        reader.skip_string()
+        text = reader.take(reader.count())
         settings = reader.read(f'{reader.count()}q')
         _, _, bits, _, _, _, _, _ = reader.read('qhqBqqBB')
         for _ in range(reader.count()):
@@ -105,7 +106,7 @@ def parse_saved_board(name: str, data: bytes) -> SavedBoard:
             child_id, = reader.read('q')
             explicit_word_sizes = tuple(reader.read('qq') for _ in range(reader.count()))
         components.append(SavedComponent(kind, (x, y, rotation), permanent_id,
-                                         settings, bits, child_id, explicit_word_sizes))
+                                         settings, bits, child_id, explicit_word_sizes, text))
     count, = reader.read('q')
     if not 0 <= count <= len(payload) // 9:
         raise Rejected(f'{name}: invalid saved wire count {count}')

@@ -3,6 +3,7 @@
 
 #include <array>
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -136,6 +137,8 @@ struct RamId { std::int64_t permanent_id; auto operator<=>(const RamId&) const =
 struct RamVersion { RamId ram; std::uint32_t version; };
 struct RamOffset { RamId ram; ValueId address; };
 struct RamLoad { RamVersion source; ValueId offset; };
+enum class DeviceField { time, keyboard_pending, keyboard_down, keyboard_key };
+struct DeviceResult { EffectId effect; DeviceField field; };
 struct Select {
     ValueId condition;
     ValueId when_true;
@@ -144,7 +147,8 @@ struct Select {
 };
 using ValueOp = std::variant<Constant, Input, ExternalInput, LevelInput, Convert, ExtractBits, ConstantShift,
                              BitNot, UnsignedCompare, SignedLess32, WordShift, Concatenate, Binary,
-                             UnsignedDivMod, UnsignedNegate, StateRead, RamOffset, RamLoad, Select>;
+                             UnsignedDivMod, UnsignedNegate, StateRead, RamOffset, RamLoad,
+                             DeviceResult, Select>;
 
 struct BoundaryReaders {
     bool complete = false;
@@ -171,8 +175,12 @@ struct RamOffsetReplay { ValueId offset; };
 struct RamCommit { RamVersion result; ValueId offset; ValueId value; };
 struct LevelOutput { ValueId value; ValueId high_z; };
 struct Halt {};
+struct DiagnosticHalt { std::size_t message_index; };
+struct TimeAdvance {};
+struct KeyboardRead { ValueId enable; SlotVersion cache; };
+struct ScreenWrite { std::uint64_t bank_offset; ValueId row; ValueId pixels; };
 using EffectOp = std::variant<CacheWrite, StateWrite, Output, ReplayWrite, RamOffsetReplay, RamCommit,
-                              LevelOutput, Halt>;
+                              LevelOutput, Halt, DiagnosticHalt, TimeAdvance, KeyboardRead, ScreenWrite>;
 
 struct Effect {
     EffectId id;
@@ -195,6 +203,7 @@ struct SemanticGraph {
     std::vector<Effect> effects;
     std::vector<Step> original_order;
     std::vector<PublishedOutput> published_outputs = {};
+    std::vector<std::string> halt_messages = {};
 };
 
 struct DemandTerm {

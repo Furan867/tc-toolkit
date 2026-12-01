@@ -94,6 +94,22 @@ InputBinding level_input_binding(LevelInputField field) {
     throw RunPlanError("unsupported level input field");
 }
 
+struct DeviceFieldBinding { Width width; bool keyboard; const char* suffix; };
+
+DeviceFieldBinding device_field_binding(DeviceField field) {
+    switch (field) {
+    case DeviceField::time: return {Width::u64, false, "time"};
+    case DeviceField::keyboard_pending: return {Width::u1, true, "pending"};
+    case DeviceField::keyboard_down: return {Width::u1, true, "down"};
+    case DeviceField::keyboard_key: return {Width::u8, true, "key"};
+    }
+    throw RunPlanError("unsupported device result field");
+}
+
+std::string device_local(EffectId id, const char* field) {
+    return "rundev" + std::to_string(id.index) + field;
+}
+
 bool valid_phase(Phase phase) {
     return phase == Phase::early || phase == Phase::late;
 }
@@ -111,8 +127,9 @@ struct CheckedGraph {
     std::map<StateSlotId, const StateSlot*> slots;
     std::map<RamId, RamRegionFields> ram_regions;
     std::map<ValueId, std::vector<Reader>> readers;
+    const std::vector<std::string>& halt_messages;
 
-    explicit CheckedGraph(const SemanticGraph& graph) {
+    explicit CheckedGraph(const SemanticGraph& graph) : halt_messages(graph.halt_messages) {
         const auto& request = graph.request;
         const auto& identity = request.identity;
         check(!identity.build.empty() && !identity.board.empty() && !identity.session.empty() &&
@@ -327,6 +344,15 @@ struct CheckedGraph {
                             check(pending_ram_caches.emplace(definition.origin, id).second,
                                   "RAM action has an uncached prior read");
                         },
+                        [&](const DeviceResult& result) {
+                            check(seen.contains(Step{result.effect}), "device result precedes its effect");
+                            const auto& producer = *effects.at(result.effect);
+                            const auto binding = device_field_binding(result.field);
+                            check(width == binding.width && producer.origin == definition.origin &&
+                                  (binding.keyboard ? std::holds_alternative<KeyboardRead>(producer.op)
+                                                    : std::holds_alternative<TimeAdvance>(producer.op)),
+                                  "device result field, width or origin mismatch");
+                        },
                         [&](const Select& select) {
                             read(select.condition, Width::u1);
                             read(select.when_true, width, ReadKind::when_true);
@@ -338,15 +364,19 @@ struct CheckedGraph {
                     const auto effect = effects.find(id);
                     check(effect != effects.end(), "graph references unknown effect");
                     enter(effect->second->origin);
-                    if (effect->second->guard) read(*effect->second->guard, Width::u1);
-                    const auto write = [&](const SlotVersion& result, ValueId value) {
+                    const auto& guard = effect->second->guard;
+                    if (guard) read(*guard, Width::u1);
+                    const auto advance = [&](const SlotVersion& result) {
                         auto current = versions.find(result.slot);
                         check(current != versions.end(), "write to unknown state slot");
                         check(current->second.index < std::numeric_limits<std::uint32_t>::max() &&
                               current->second.index + 1 == result.version.index,
                               "state write must produce the next slot version");
-                        read(value, slots.at(result.slot)->width);
                         current->second = result.version;
+                        return slots.at(result.slot)->width;
+                    };
+                    const auto write = [&](const SlotVersion& result, ValueId value) {
+                        read(value, advance(result));
                     };
                     std::visit(Visit{
                         [&](const CacheWrite& cache) {
@@ -393,7 +423,33 @@ struct CheckedGraph {
                             read(output.high_z, Width::u1);
                         },
                         [&](const Halt&) {
-                            check(effect->second->guard.has_value(), "halt requires a diagnostic guard");
+                            check(guard.has_value(), "halt requires a guard");
+                        },
+                        [&](const DiagnosticHalt& halt) {
+                            check(guard.has_value(), "halt requires a guard");
+                            check(halt.message_index < graph.halt_messages.size(), "unknown halt diagnostic");
+                            check(std::ranges::all_of(graph.halt_messages[halt.message_index], [](unsigned char byte) {
+                                return byte >= 0x20 && byte != 0x7f && byte != '`' && byte != '\\';
+                            }), "halt diagnostic cannot be represented as a literal");
+                        },
+                        [&](const TimeAdvance&) {
+                            check(!guard, "time update must be unconditional");
+                        },
+                        [&](const KeyboardRead& keyboard) {
+                            check(!guard, "keyboard read requires unconditional results");
+                            read(keyboard.enable, Width::u1);
+                            check(advance(keyboard.cache) == Width::u32, "keyboard cache must be U32");
+                        },
+                        [&](const ScreenWrite& screen) {
+                            check(guard.has_value(), "screen write requires an enable guard");
+                            read(screen.row, Width::u8);
+                            read(screen.pixels, Width::u24);
+                            check(screen.bank_offset <= std::numeric_limits<std::int64_t>::max() - 63,
+                                  "screen bank exceeds offset space");
+                            for (std::uint64_t byte = 0; byte < 64; ++byte) {
+                                check(offsets.insert(screen.bank_offset + byte).second,
+                                      "screen bank overlaps another state range");
+                            }
                         }
                     }, effect->second->op);
                 }
@@ -693,8 +749,42 @@ private:
                              std::to_string(graph_.ram_regions.at(op.ram).bytes - 1));
             },
             [&](const RamLoad& op) { return load(def.width, ram_load_address(op, def.width)); },
+            [&](const DeviceResult& op) {
+                return device_local(op.effect, device_field_binding(op.field).suffix);
+            },
             [&](const Select& op) { return select_expression(def.width, op); }
         }, def.op);
+    }
+
+    void keyboard_read(EffectId id, const KeyboardRead& op, const std::string& indent) {
+        const auto pending = device_local(id, "pending");
+        const auto down = device_local(id, "down");
+        const auto key = device_local(id, "key");
+        const auto read_index = device_local(id, "read");
+        const auto write_index = device_local(id, "write");
+        const auto available = device_local(id, "available");
+        const auto value = device_local(id, "entry");
+        const auto cache = state_address(op.cache.slot);
+        constexpr auto queue = "#SIMULATION_KEYBOARD_COORDINATE";
+        out_ << indent << "var " << pending << " = U1 0\n"
+             << indent << "var " << down << " = U1 0\n"
+             << indent << "var " << key << " = U8 0\n"
+             << indent << "let " << read_index << " = load(<U16>, " << queue << " + 4096) & 0xfff\n"
+             << indent << "let " << write_index << " = load(<U16>, " << queue << " + 4098) & 0xfff\n"
+             << indent << "let " << available << " = " << read_index << " != " << write_index << '\n'
+             << indent << "if " << available << " && " << truth(op.enable) << " {\n"
+             << indent << "    let " << value << " = load(<U16>, " << queue << " + Int " << read_index << ")\n"
+             << indent << "    " << pending << " = U1 " << available << '\n'
+             << indent << "    " << down << " = U1 " << value << '\n'
+             << indent << "    " << key << " = U8 (" << value << " >> 8)\n"
+             << indent << "    store(" << queue << " + 4096, U16 (" << read_index << " + 8))\n"
+             << indent << "    store(" << cache << ", ((U32 " << available << ") << 16) | U32 " << value << ")\n"
+             << indent << "} else {\n"
+             // The run pin re-reads the unmasked producer index. The cache uses the first, masked read.
+             << indent << "    " << pending << " = U1 (" << read_index << " != load(<U16>, " << queue
+             << " + 4098))\n"
+             << indent << "    store(" << cache << ", U32 " << available << " << 16)\n"
+             << indent << "}\n";
     }
 
     void steps(const std::vector<Step>& sequence, const std::string& indent) {
@@ -740,7 +830,23 @@ private:
                             out_ << effect_indent << "level_output.output = " << local(op.value) << '\n';
                             out_ << effect_indent << "level_output.output_is_z = " << truth(op.high_z) << '\n';
                         },
-                        [&](const Halt&) { out_ << effect_indent << "halt()\n"; }
+                        [&](const Halt&) { out_ << effect_indent << "halt()\n"; },
+                        [&](const DiagnosticHalt& op) {
+                            out_ << effect_indent << "set_error(`" << graph_.halt_messages.at(op.message_index)
+                                 << "`)\n" << effect_indent << "halt()\n";
+                        },
+                        [&](const TimeAdvance&) {
+                            out_ << effect_indent << "time_component_last = max(time_component_last, U64 last_time + "
+                                 << "U64 (cycle - cycles_at_start) * nanos_per_cycle)\n"
+                                 << effect_indent << "let " << device_local(id, "time")
+                                 << " = U64 time_component_last\n";
+                        },
+                        [&](const KeyboardRead& op) { keyboard_read(id, op, effect_indent); },
+                        [&](const ScreenWrite& op) {
+                            out_ << effect_indent << "store(" << address("#SIMULATION_STATE", op.bank_offset)
+                                 << " + Int (min(7, U64 (" << local(op.row) << ")) * 8), U64 ("
+                                 << local(op.pixels) << "))\n";
+                        }
                     }, effect.op);
                     if (effect.guard) out_ << indent << "}\n";
                 }

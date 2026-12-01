@@ -46,6 +46,7 @@ std::map<ValueId, ProducerReads> collect_reads(const SemanticGraph& graph) {
             [](const StateRead&) {},
             [&](const RamOffset& op) { strict(op.address); },
             [&](const RamLoad& op) { strict(op.offset); },
+            [](const DeviceResult&) {},
             [&](const Select& op) {
                 strict(op.condition);
                 readers[op.when_true].arms.push_back({definition.id, op, true});
@@ -63,7 +64,11 @@ std::map<ValueId, ProducerReads> collect_reads(const SemanticGraph& graph) {
             [&](const RamOffsetReplay& op) { strict(op.offset); },
             [&](const RamCommit& op) { strict(op.offset); strict(op.value); },
             [&](const LevelOutput& op) { strict(op.value); strict(op.high_z); },
-            [](const Halt&) {}
+            [](const Halt&) {},
+            [](const DiagnosticHalt&) {},
+            [](const TimeAdvance&) {},
+            [&](const KeyboardRead& op) { strict(op.enable); },
+            [&](const ScreenWrite& op) { strict(op.row); strict(op.pixels); }
         }, effect.op);
     }
     return readers;

@@ -90,6 +90,7 @@ enum class LevelInputField { set, value };
 struct LevelInput { LevelInputField field; };
 struct Convert { ValueId operand; };
 struct ExtractBit { ValueId operand; std::uint8_t bit; };
+struct ExtractByte { ValueId operand; std::uint8_t lsb; };
 struct BitNot { ValueId operand; };
 enum class UnsignedRelation { greater, greater_equal };
 struct UnsignedCompare { UnsignedRelation relation; ValueId lhs; ValueId rhs; };
@@ -106,8 +107,8 @@ struct Select {
     ValueId when_false;
     bool operator==(const Select&) const = default;
 };
-using ValueOp = std::variant<Constant, Input, ExternalInput, LevelInput, Convert, ExtractBit, BitNot,
-                             UnsignedCompare, PackByte, Binary, UnsignedDivMod, UnsignedNegate,
+using ValueOp = std::variant<Constant, Input, ExternalInput, LevelInput, Convert, ExtractBit, ExtractByte,
+                             BitNot, UnsignedCompare, PackByte, Binary, UnsignedDivMod, UnsignedNegate,
                              StateRead, Select>;
 
 struct BoundaryReaders {

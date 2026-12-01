@@ -17,8 +17,8 @@ enum class Kind : std::uint32_t {
     nor_bit = 9, xor_bit = 10, switch_bit = 12,
     maker_bit_8 = 16, splitter_bit_8 = 17, not_word = 18, or_word = 19, and_word = 20, xor_word = 23,
     neg_word = 29, div_word = 32, mux = 42, delay_line_word = 55,
-    level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, mod_word = 108,
-    static_indexer_config = 117,
+    level_input_1_pin = 60, level_input_word = 61, level_output_word = 69,
+    static_indexer = 101, mod_word = 108, static_indexer_config = 117,
 };
 
 void require(bool condition, std::string_view message) {
@@ -35,6 +35,10 @@ struct Net {
 };
 
 constexpr std::uint32_t unconnected_net = 1;
+
+bool is_static_indexer(Kind kind) {
+    return kind == Kind::static_indexer || kind == Kind::static_indexer_config;
+}
 
 std::optional<Width> static_indexer_truncation_width(std::int64_t bits) {
     switch (bits) {
@@ -69,6 +73,14 @@ public:
             pins_.try_emplace(record.index);
         }
         bind_delays();
+        for (const auto& binding : bindings_.saved_static_indexers) {
+            const auto& component = record(binding.record_index);
+            require(kind(binding.record_index) == Kind::static_indexer &&
+                    component.permanent_id == binding.permanent_id,
+                    "saved static indexer binding identity mismatch");
+            require(saved_static_indexers_.emplace(binding.record_index, binding.lsb_offset).second,
+                    "duplicate saved static indexer binding");
+        }
         std::set<LevelInputField> fields;
         std::set<std::uint32_t> replay_indices;
         for (const auto& binding : bindings_.level_inputs) {
@@ -113,12 +125,12 @@ public:
             if (external_inputs_.contains(id)) {
                 require(net.drivers.empty() && !net.readers.empty() &&
                         std::ranges::all_of(net.readers, [&](auto reader) {
-                            return kind(reader) == Kind::static_indexer_config;
+                            return is_static_indexer(kind(reader));
                         }), "invalid static indexer external net");
                 continue;
             }
             bool external_output = false;
-            if (net.drivers.size() == 1 && kind(net.drivers.front()) == Kind::static_indexer_config) {
+            if (net.drivers.size() == 1 && is_static_indexer(kind(net.drivers.front()))) {
                 const auto bound = output_boundaries_.find({net.drivers.front(), 0});
                 external_output = bound != output_boundaries_.end() &&
                     (!bound->second.complete || !bound->second.readers.empty());
@@ -273,7 +285,41 @@ private:
         return define(Width::u1, Binary{op, read_pin(0, Width::u1), read_pin(1, Width::u1)});
     }
 
-    void emit_static_indexer(const ComponentRecord& component) {
+    ValueId read_static_indexer_input(Width width) {
+        const auto input_net = input_port(0).net;
+        auto& net = nets_.at(input_net);
+        if (external_inputs_.contains(input_net) && !net.value) {
+            net.value = define(width, ExternalInput{input_net});
+        }
+        return read_pin(0, width);
+    }
+
+    void emit_saved_static_indexer(const ComponentRecord& component) {
+        arity(1, 1);
+        const auto& fields = component.static_indexer;
+        require(fields && fields->config_length == 1, "unsupported saved static indexer record fields");
+        const auto offset = saved_static_indexers_.find(component.index);
+        require(offset != saved_static_indexers_.end(), "unbound saved static indexer offset");
+        const auto& data = input_port(0);
+        const auto out_net = output_net(0);
+        require(data.net > unconnected_net && out_net > unconnected_net && data.net != out_net &&
+                nets_.at(data.net).drivers.size() <= 1 && data.bits == 32 &&
+                (fields->output_bits == 1 || fields->output_bits == 8) &&
+                nets_.at(out_net).bits == fields->output_bits, "unsupported saved static indexer shape");
+        require(offset->second >= 0 && offset->second <= 32 - fields->output_bits,
+                "unsupported saved static indexer offset");
+        const auto input = read_static_indexer_input(Width::u32);
+        const auto lsb = static_cast<std::uint8_t>(offset->second);
+        if (fields->output_bits == 1) {
+            publish(0, define(Width::u1, ExtractBit{input, lsb}));
+        } else if (lsb == 0) {
+            publish(0, define(Width::u8, Convert{input}));
+        } else {
+            publish(0, define(Width::u8, ExtractByte{input, lsb}));
+        }
+    }
+
+    void emit_config_pin_static_indexer(const ComponentRecord& component) {
         arity(3, 1);
         const auto& fields = component.static_indexer;
         require(fields && fields->config_length == 0 && fields->config_payload == 0,
@@ -292,12 +338,7 @@ private:
                              offset.net != width_pin.net && offset.bits >= 2 && offset.bits <= 4;
         require(extract || (data.bits == 64 && truncation && offset.net == unconnected_net && offset.bits == 0),
                 "unsupported static indexer shape");
-        const auto input_width = extract ? Width::u32 : Width::u64;
-        auto& net = nets_.at(data.net);
-        if (external_inputs_.contains(data.net) && !net.value) {
-            net.value = define(input_width, ExternalInput{data.net});
-        }
-        const auto input = read_pin(0, input_width);
+        const auto input = read_static_indexer_input(extract ? Width::u32 : Width::u64);
         if (extract) {
             publish(0, define(Width::u1, ExtractBit{input, static_cast<std::uint8_t>(offset.bits)}));
         } else {
@@ -369,8 +410,11 @@ private:
             }
             return;
         }
+        case Kind::static_indexer:
+            emit_saved_static_indexer(this->record(record));
+            return;
         case Kind::static_indexer_config:
-            emit_static_indexer(this->record(record));
+            emit_config_pin_static_indexer(this->record(record));
             return;
         case Kind::not_word:
             arity(1, 1);
@@ -444,6 +488,7 @@ private:
     const RunTemplateBindings& bindings_;
     std::map<std::uint32_t, BoundDelay> delays_;
     std::map<std::uint32_t, LevelInputBinding> level_inputs_;
+    std::map<std::uint32_t, std::int64_t> saved_static_indexers_;
     std::map<std::pair<std::uint32_t, std::uint32_t>, BoundaryReaders> output_boundaries_;
     SemanticGraph graph_;
     std::map<std::uint32_t, ComponentRecord> records_;

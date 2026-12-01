@@ -203,6 +203,10 @@ struct CheckedGraph {
                             check(width == Width::u1 && (input_width == Width::u8 || input_width == Width::u32) &&
                                   extract.bit < static_cast<std::uint32_t>(input_width), "invalid bit extraction");
                         },
+                        [&](const ExtractByte& extract) {
+                            read(extract.operand, Width::u32);
+                            check(width == Width::u8 && extract.lsb <= 24, "invalid byte extraction");
+                        },
                         [&](const BitNot& invert) { read(invert.operand, width); },
                         [&](const UnsignedCompare& compare) {
                             check(width == Width::u1, "comparison result must be U1");
@@ -511,6 +515,9 @@ private:
             [&](const Convert& op) { return typed(def.width, local(op.operand)); },
             [&](const ExtractBit& op) {
                 return typed(def.width, "(" + local(op.operand) + " >> " + std::to_string(op.bit) + ") & 1");
+            },
+            [&](const ExtractByte& op) {
+                return typed(def.width, local(op.operand) + " >> " + std::to_string(op.lsb));
             },
             [&](const BitNot& op) { return typed(def.width, "~" + local(op.operand)); },
             [&](const UnsignedCompare& op) {

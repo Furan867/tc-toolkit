@@ -63,6 +63,20 @@
 
 这些端口 `state` 均为 0，所列网各有一个驱动和至少一个读者。NEG 结果按模 \(2^{32}\) 取负。MUX 在条件为零时选 pin 1，为一时选 pin 2。U8 和 U32 都要求两臂与输出同宽。断开端口、混合宽度和未核实的多驱动仍由入口拒绝，见 RV32IM MUX 记录 397、523、214 的不同形态。`word-cascade` 按 run 中 MOD→NEG→MUX、DIV→NEG→MUX 的顺序发射，离线执行 simplexc/O2 产物，核对固定输入两种选择下的整页结果。[复跑命令](README.md#自动按需规划复跑)
 
+## RV32IM 静态切片 `kind 101`
+
+首批 50 条为单驱动、同网两侧位宽一致的 `U32 → U1/U8`。输入和输出取同请求的 `in0/out0`，输出宽再核对记录 `+0xe0`。`SavedStaticIndexerBinding` 携带按父实例绑定的存档设置原值，以请求身份、记录下标和永久 ID 绑定。`+0xa8` 给设置项数。`+0xb0` 是进程地址，离线无法通过它读取偏移。[存档绑定证据](../../tmp/shared-run/slice-followup-szoQq9/slice101-offline/evidence.md)
+
+模板接受 `0 ≤ offset ≤ 32 − output_bits`，把 U32 逻辑右移后截取低位。44 条 U1 覆盖位号 0 至 31。6 条 U8 的偏移为 0 或 12。独立夹具从存档配置生成候选，用原 SI 语句和已核向量作对照。固定 simplexc/O2 的候选与原语句各核对 50 × 35 个输出及整页。交换 #90/#91 的八字节设置再解析并发射，只有对应两条在 `bit_0`、`bit_15`、`mixed` 三组与原结果不同。
+
+```sh
+main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+python -B -X utf8 native/si/check_slice101.py --main "$main" \
+    --cli "$main/simplexc/build/simplexc_cli.exe" --work tmp/shared-run/slice101-check
+```
+
+其余 82 条先按端口位宽、驱动数和偏移方向分组，逐组补离线对照。负偏移先验证实际左移与截断，例如 #11 的 `U5 → U8` 偏移 `-2`。其他位宽先验证窄存储位宽与移位量掩码，例如 #49 的 `U64 → U32` 偏移 `32`。[移位语义 U-L8](../../docs/facts/semantics.md)
+
 ## RV32IM 静态切片 `kind 117`
 
 `117` 的 13 条归档记录均通过普通切片形态的独立发射测试。`in0.bits` 给数据宽，记录 `+0xe0` 给输出宽，`in2.bits` 给位号。`in1/2` 是配置端口。3 条为 U32 取单个位，10 条为 U64 截取低位。夹具按实际输入位宽种值，固定 simplexc/O2 对比 39 组结果及周边字节。交换记录 249 与 257 的偏移会改变输出。[归档复核](../../tmp/shared-run/slice-followup-szoQq9/117/record-review.log)
@@ -77,10 +91,8 @@ bash native/si/check_slice117.sh simplexc/build/simplexc_cli.exe tmp/shared-run/
 
 ## 未覆盖
 
-跳表清单范围内还有 82 个 kind 未覆盖。`5–6`，`11`，`13–15`，`21–22`，`24–28`，`30–31`，`33–41`，`43–54`，`56–59`，`62–68`，`70–104`。[dispatch.tsv](../../docs/notes/2026-12-01-si-generation/dispatch.tsv)
+跳表清单中尚未覆盖的 kind 范围为 `5–6`，`11`，`13–15`，`21–22`，`24–28`，`30–31`，`33–41`，`43–54`，`56–59`，`62–68`，`70–100`，`102–104`。[dispatch.tsv](../../docs/notes/2026-12-01-si-generation/dispatch.tsv)
 
-现有跳表与两份归档共见到 114 个 kind，其中 25 个有至少一种已验形态。单看 RV32IM request 2 有 61 个 kind、692 条记录。覆盖盘点在 `71db376` 上找到 139 条符合已验局部形态的记录，其中 112 条通过盘点的局部筛查。父件输出别名涉及 33 个网，与模板分类有重叠。[记录级盘点](../../tmp/shared-run/rv32-batch-ppuyPh/coverage/result.md)
-
-`101/117` 共 145 条静态切片记录。`101` 的 132 条已从固定 RV32IM 存档恢复配置，按运行记录及父实例绑定，交换 90 和 91 的配置会产生两处差分。发射模板待接。[配置复跑](../../tmp/shared-run/slice-followup-szoQq9/slice101-offline/review.log)
+现有跳表与两份归档共见到 114 个 kind，其中 26 个有至少一种已验形态。单看 RV32IM request 2 有 61 个 kind、692 条记录。覆盖盘点在 `71db376` 上找到 139 条符合已验局部形态的记录，其中 112 条通过盘点的局部筛查。父件输出别名涉及 33 个网，与模板分类有重叠。[记录级盘点](../../tmp/shared-run/rv32-batch-ppuyPh/coverage/result.md)
 
 已列 kind 的其他模板形态仍待验证，包括单驱动开关、其他宽度、任意早晚拓扑、多个状态对、动态高阻输出，以及运行中实际触发总线冲突停机的轨迹。Counter 的 `BUS` 审计覆盖生成顺序与比较关系。另一个构建需重新绑定 kind 及模板证据。[总线取证边界](../../docs/notes/2026-12-01-si-generation/evidence.md#f-例子与实验边界)

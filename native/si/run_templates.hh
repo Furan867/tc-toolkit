@@ -28,6 +28,12 @@ struct OutputBoundaryBinding {
     BoundaryReaders readers;
 };
 
+struct SavedStaticIndexerBinding {
+    std::uint32_t record_index;
+    std::int64_t permanent_id;
+    std::int64_t lsb_offset;  // The raw signed setting comes from the verified save.
+};
+
 struct RunTemplateBindings {
     RequestIdentity request;
     std::vector<LevelInputBinding> level_inputs;
@@ -36,6 +42,7 @@ struct RunTemplateBindings {
     std::vector<OutputBoundaryBinding> output_boundaries;
     // Boundary nets for a slice region. The retained SI supplies runin<net>.
     std::vector<std::uint32_t> static_indexer_external_nets = {};
+    std::vector<SavedStaticIndexerBinding> saved_static_indexers = {};
 };
 
 // An omitted output binding leaves its external readers unknown. For a shared net,

@@ -145,6 +145,7 @@ class RecordPortBinding:
 class _Descriptor:
     tag: int
     primary: tuple[int, int, int]
+    auxiliary_word: int = field(default=0, compare=False)
 
 
 @dataclass(frozen=True)
@@ -186,21 +187,25 @@ def _descriptors(root: Path, archive: RunArchive) -> dict[RunPort, _Descriptor]:
     generate = si_archive.read_file(root / f'e-{seq}.bin', si_archive.FILE_LIMIT)
     _require(si_archive.sha(generate) == archive.generate_sha256,
              'generate_enter identity mismatch')
-    blob = generate[si_archive.HEADER.size:]
-    offset = 96 + len(archive.records) * si_archive.STRIDE
-    ports = iter(archive.ports)
+    return _port_descriptors(generate[si_archive.HEADER.size:], archive.records, archive.ports)
+
+
+def _port_descriptors(blob: bytes, records: tuple[bytes, ...], ports: tuple[RunPort, ...]
+                      ) -> dict[RunPort, _Descriptor]:
+    offset = 96 + len(records) * si_archive.STRIDE
+    pins = iter(ports)
     descriptors = {}
-    # The exporter checks block coverage and bounds before this digest-bound read.
+    # Both callers validate full block coverage and bounds before reading descriptors.
     while offset < len(blob):
         index, side, _, length = struct.unpack_from('<IBBH', blob, offset)
         offset += 12
         for pin in range(length):
-            port = next(ports)
+            port = next(pins)
             net, extent, variant = struct.unpack_from('<QQB', blob, offset + 8)
-            bits, = struct.unpack_from('<Q', blob, offset + 0x38)
+            bits, auxiliary_word = struct.unpack_from('<Qh', blob, offset + 0x38)
             _require(port == RunPort(index, 'out' if side else 'in', pin, net, bits),
                      f'generate_enter port mismatch at #{index}:{side}:{pin}')
-            descriptors[port] = _Descriptor(blob[offset], (net, extent, variant))
+            descriptors[port] = _Descriptor(blob[offset], (net, extent, variant), auxiliary_word)
             offset += 0x50
     return descriptors
 
@@ -240,14 +245,14 @@ def _phase(archive: RunArchive, mode: Literal['run', 'refresh']) -> _Phase:
     return _Phase(comments, names, indents, frozenset(late), tuple(statements), outside)
 
 
-def _ancestors(archive: RunArchive) -> tuple[frozenset[int], ...]:
+def _ancestors(records: tuple[bytes, ...]) -> tuple[frozenset[int], ...]:
     by_id = defaultdict(list)
-    for index, raw in enumerate(archive.records):
+    for index, raw in enumerate(records):
         _, permanent_id = si_archive.component(raw)
         if permanent_id:
             by_id[permanent_id].append(index)
     parents = []
-    for index, raw in enumerate(archive.records):
+    for index, raw in enumerate(records):
         parent_id, = struct.unpack_from('<q', raw, 0x10)
         hits = by_id.get(parent_id, [])
         _require(parent_id == 0 or len(hits) == 1,
@@ -276,7 +281,7 @@ class PortBindings:
         self._identity = RequestIdentity.from_archive(archive)
         self._kinds = tuple(raw[0] for raw in archive.records)
         self._descriptors = _descriptors(root, archive)
-        self._ancestors = _ancestors(archive)
+        self._ancestors = _ancestors(archive.records)
         self._run = _phase(archive, 'run')
         self._refresh = _phase(archive, 'refresh')
         self._by_net: dict[int, list[RunPort]] = defaultdict(list)

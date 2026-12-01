@@ -17,9 +17,19 @@
 | 模块 | 是什么 | 被谁用 |
 |---|---|---|
 | `si_archive.py` | 校验一个 M1 私有归档：身份、摘要、阶段顺序、板匹配、端口完备性 | `circuit_graph`、`hotspot` 后续要读归档时 |
-| `si_port_bindings.py` | 从已验同请求归档绑定 `mode_run` 端口、值驱动、父端别名、收尾、缓存与读者边界 | kind 80 缓冲与 kind 101 切片的离线适配 |
+| `si_native_port_bindings.py` | 从同请求二进制快照绑定已核的本地单驱动网及读者 | kind 80 缓冲与 kind 101 切片的接入适配 |
+| `si_port_bindings.py` | 从已验同请求归档绑定 `mode_run` 端口、值驱动、父端别名、收尾、缓存与读者边界 | 两族的独立离线对照 |
 | `circuit_graph.py` | 归档 → `graph.json` v1、图校验、按节点/网/行号的人读查询 | `tools/circuit_graph.py` |
 | `circuit_graph_html.py` + `circuit_graph_page.html` | 把同一份图渲成单文件离线 HTML | 同上 |
+
+### 原生请求和离线对照
+
+`NativePortBindings(identity=..., preorder_return=..., generate_enter=...)` 接收已校验请求窗口的两个完整事件。
+原生下标来自 `preorder_return` 的 `TCORDER1`，`generate_enter` 的全部端口块和摘要必须匹配。生产身份可以留空 `source_sha256`。
+`net(id, identity=...)` 返回主描述、驱动、别名、读者和动作位置，或返回带原因及相关端口的 `NativeBindingUnknown`。
+`record(index, identity=...)` 要求输入、输出均在已核范围，缓冲的无连接输入允许使用原生哨兵。
+读者覆盖原生发射调用内的已核端口动作，调用方还须单独核定投影区外的读者和保留路径的效果。
+标签为 1 的网需要独立的总线结算证据。
 
 `PortBindings(root, board=..., request_index=...)` 读取并校验原始档案。适配器用
 `RequestIdentity.from_archive(archive)` 从自己的已验输入形成身份，再调用 `record(index, identity=...)`。

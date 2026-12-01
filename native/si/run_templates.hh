@@ -32,7 +32,7 @@ struct RunTemplateBindings {
     RequestIdentity request;
     std::vector<LevelInputBinding> level_inputs;
     std::optional<LevelOutputBinding> level_output;
-    std::optional<DelayBinding> delay;
+    std::vector<DelayBinding> delays;
     std::vector<OutputBoundaryBinding> output_boundaries;
 };
 

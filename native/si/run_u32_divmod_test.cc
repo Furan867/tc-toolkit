@@ -64,7 +64,7 @@ SemanticGraph cascade_fixture() {
         {{state, Width::u32, 1}, {cache, Width::u32, 5}},
         {{10, Phase::early}, {20, Phase::early}, {30, Phase::early}, {40, Phase::late}},
         ActionOrderEvidence::observed_region};
-    const RunTemplateBindings bindings{request.identity, {}, {}, DelayBinding{10, 40, state, cache},
+    const RunTemplateBindings bindings{request.identity, {}, {}, {{10, 40, state, cache}},
                                        {{20, 0, {true, {}}}}};
     const auto graph = build_run_graph(request, bindings);
     const auto& quotient = std::get<UnsignedDivMod>(graph.definitions.at(1).op);
@@ -110,7 +110,7 @@ SemanticGraph word_cascade_fixture() {
          {531, Phase::early}, {534, Phase::early}, {535, Phase::early}, {540, Phase::early}, {4, Phase::late}},
         ActionOrderEvidence::observed_region};
     const RunTemplateBindings bindings{request.identity, {{2, LevelInputField::set, 0}}, {},
-                                       DelayBinding{1, 4, state, cache}, {{532, 0, {true, {}}}}};
+                                       {{1, 4, state, cache}}, {{532, 0, {true, {}}}}};
     auto graph = build_run_graph(request, bindings);
     const auto value_at = [&](std::uint32_t record_index) -> const Definition& {
         for (const auto& def : graph.definitions) {

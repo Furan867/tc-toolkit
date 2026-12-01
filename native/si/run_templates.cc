@@ -37,6 +37,11 @@ struct Pins {
     std::map<std::uint32_t, std::uint32_t> out;
 };
 
+struct BoundDelay {
+    const DelayBinding& binding;
+    Width width;
+};
+
 class RunTemplates {
 public:
     RunTemplates(PreparedRequest request, const RunTemplateBindings& bindings)
@@ -48,17 +53,7 @@ public:
             require(records_.emplace(record.index, record).second, "duplicate record");
             pins_.try_emplace(record.index);
         }
-        if (bindings_.delay) {
-            const auto& delay = *bindings_.delay;
-            const auto early_id = record(delay.early_record).permanent_id;
-            require(kind(delay.early_record) == Kind::delay_line_word &&
-                    kind(delay.late_record) == Kind::delay_line_word &&
-                    early_id > 0 && record(delay.late_record).permanent_id == -early_id &&
-                    delay.state != delay.cache && graph_.request.state_slots.size() == 2,
-                    "unpaired delay records or aliased slots");
-        } else {
-            require(graph_.request.state_slots.empty(), "unbound state slots");
-        }
+        bind_delays();
         std::set<LevelInputField> fields;
         std::set<std::uint32_t> replay_indices;
         for (const auto& binding : bindings_.level_inputs) {
@@ -106,8 +101,12 @@ public:
         std::set<std::uint32_t> observed;
         for (const Action& action : graph_.request.actions) {
             require(observed.insert(action.record_index).second, "unexpected repeated action");
-            const bool late = bindings_.delay && action.record_index == bindings_.delay->late_record;
+            const auto delay = delays_.find(action.record_index);
+            const bool late = delay != delays_.end() && action.record_index == delay->second.binding.late_record;
             require(action.phase == (late ? Phase::late : Phase::early), "unsupported action phase");
+            if (late) {
+                require(observed.contains(delay->second.binding.early_record), "delay late action precedes its early action");
+            }
             action_ = action;
             emit_action();
         }
@@ -128,6 +127,30 @@ private:
     }
 
     Kind kind(std::uint32_t index) const { return static_cast<Kind>(record(index).kind); }
+
+    void bind_delays() {
+        std::map<StateSlotId, Width> unbound_slots;
+        for (const auto& slot : graph_.request.state_slots) {
+            require(unbound_slots.emplace(slot.id, slot.width).second, "duplicate state slot id");
+        }
+        for (const auto& delay : bindings_.delays) {
+            const auto early_id = record(delay.early_record).permanent_id;
+            require(kind(delay.early_record) == Kind::delay_line_word &&
+                    kind(delay.late_record) == Kind::delay_line_word &&
+                    early_id > 0 && record(delay.late_record).permanent_id == -early_id,
+                    "unpaired delay records");
+            const auto state = unbound_slots.extract(delay.state);
+            const auto cache = unbound_slots.extract(delay.cache);
+            require(state && cache, "unknown or reused delay slot");
+            const Width width = state.mapped();
+            require((width == Width::u8 || width == Width::u32) && cache.mapped() == width,
+                    "unsupported or mismatched delay slot widths");
+            require(delays_.emplace(delay.early_record, BoundDelay{delay, width}).second &&
+                    delays_.emplace(delay.late_record, BoundDelay{delay, width}).second,
+                    "reused delay record");
+        }
+        require(unbound_slots.empty(), "unbound state slots");
+    }
 
     void arity(std::size_t inputs, std::size_t outputs) const {
         const auto& pins = pins_.at(action_.record_index);
@@ -291,19 +314,15 @@ private:
             return;
         }
         case Kind::delay_line_word: {
-            require(bindings_.delay.has_value(), "unbound delay record");
-            const auto& delay = *bindings_.delay;
-            const auto slot = std::ranges::find(graph_.request.state_slots, delay.state, &StateSlot::id);
-            require(slot != graph_.request.state_slots.end() &&
-                    (slot->width == Width::u8 || slot->width == Width::u32), "unsupported delay state slot");
-            const Width width = slot->width;
-            if (record == delay.early_record) {
+            const auto bound = delays_.find(record);
+            require(bound != delays_.end(), "unbound delay record");
+            const auto& [delay, width] = bound->second;
+            if (action_.phase == Phase::early) {
                 arity(0, 1);
                 const auto old = define(width, StateRead{{delay.state, {0}}});
                 effect(CacheWrite{{delay.cache, {1}}, old});
                 publish(0, old);
             } else {
-                require(record == delay.late_record, "unbound delay record");
                 arity(1, 0);
                 effect(StateWrite{{delay.state, {1}}, read_pin(0, width)});
             }
@@ -331,6 +350,7 @@ private:
     }
 
     const RunTemplateBindings& bindings_;
+    std::map<std::uint32_t, BoundDelay> delays_;
     std::map<std::uint32_t, LevelInputBinding> level_inputs_;
     std::map<std::pair<std::uint32_t, std::uint32_t>, BoundaryReaders> output_boundaries_;
     SemanticGraph graph_;

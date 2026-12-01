@@ -90,3 +90,19 @@ PYTHONPATH="$main/tmp/pydeps" PYTHONUTF8=1 python -B native/si/check_counter_run
 ```
 
 关卡对照使用现有 Win64 离线宿主及检查器要求的原厂 DLL 只读副本。`--work` 必须是新目录。
+
+## RV32IM request 2 两族离线复跑
+
+`check_run_families.py` 从固定请求选择 `legacy50`、`101`、`80` 或 `both`。配置从计划摘要绑定的暂存电路中恢复，端口和段外读者取自 `PortBindings`。观察顺序记为 `observed_region`。两族复用 `prepared_run` 请求头和 `run_family_test.cc`，通过 `build_run_graph`、`original_plan` 和 `emit_run` 发射。原版正文逐记录独立核对。发射成功的投影与原版各用固定 simplexc/O2 执行，按独立数值期望核对整页。
+
+```sh
+tc_main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
+for selection in legacy50 101 80 both; do
+    PYTHONPATH="$tc_main/tmp/pydeps" python -X utf8 -B native/si/check_run_families.py \
+        --run "$tc_main/tmp/si-feedback/rv32im-v6-02" \
+        --cli "$tc_main/simplexc/build/simplexc_cli.exe" \
+        --selection "$selection" --work "tmp/shared-run/families/$selection" || exit
+done
+```
+
+每次使用新工作目录。`records.tsv` 记录每个请求记录的发射结果、拒因和原版正文索引对照结果。原版对照覆盖组合选择的 221 条正文。生产图拒绝 #208，因为记录在网 2880 完成收尾前读取。用 `--require-complete` 对同一选择运行会将该拒绝作为非零退出。

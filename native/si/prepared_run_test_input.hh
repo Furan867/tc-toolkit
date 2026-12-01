@@ -1,0 +1,77 @@
+#ifndef TC_SI_PREPARED_RUN_TEST_INPUT_HH
+#define TC_SI_PREPARED_RUN_TEST_INPUT_HH
+
+#include "run_plan.hh"
+
+#include <istream>
+#include <string_view>
+
+namespace tc::si::test_input {
+
+inline void require(bool condition, std::string_view message) {
+    if (!condition) throw RunPlanError(std::string(message));
+}
+
+template<class... Fields>
+void read(std::istream& in, Fields&... fields) {
+    require(static_cast<bool>((in >> ... >> fields)), "incomplete PreparedRequest field");
+}
+
+inline void expect(std::istream& in, std::string_view label) {
+    std::string token;
+    read(in, token);
+    require(token == label, "unexpected PreparedRequest field: " + token);
+}
+
+inline std::uint32_t count(std::istream& in, std::string_view label, std::uint32_t limit) {
+    expect(in, label);
+    std::uint32_t entries = 0;
+    read(in, entries);
+    require(entries <= limit, "PreparedRequest count exceeds format limit");
+    return entries;
+}
+
+inline void finish(std::istream& in) {
+    expect(in, "end");
+    std::string extra;
+    require(!(in >> extra) && in.eof(), "trailing PreparedRequest data");
+}
+
+inline PreparedRequest read_prepared_request(std::istream& in) {
+    expect(in, "prepared_run");
+    std::string version;
+    read(in, version);
+    require(version == "1", "unsupported PreparedRequest format version");
+    PreparedRequest request{};
+    auto& id = request.identity;
+    expect(in, "identity");
+    read(in, id.build, id.board, id.session, id.pid, id.request_index, id.source_sha256);
+    expect(in, "observed_region");
+    request.action_order_evidence = ActionOrderEvidence::observed_region;
+    request.records.resize(count(in, "records", 256));
+    for (auto& record : request.records) read(in, record.index, record.kind, record.permanent_id);
+    request.ports.resize(count(in, "ports", 2048));
+    for (auto& port : request.ports) {
+        std::string direction;
+        read(in, port.record_index, direction, port.pin, port.net, port.bits);
+        require(direction == "in" || direction == "out", "unsupported port direction");
+        port.direction = direction == "in" ? PortDirection::input : PortDirection::output;
+    }
+    request.state_slots.resize(count(in, "slots", 2));
+    for (auto& slot : request.state_slots) {
+        read(in, slot.id.index, slot.byte_offset);
+        slot.width = Width::u8;
+    }
+    request.actions.resize(count(in, "actions", 256));
+    for (auto& action : request.actions) {
+        std::string phase;
+        read(in, action.record_index, phase);
+        require(phase == "early" || phase == "late", "unsupported phase");
+        action.phase = phase == "early" ? Phase::early : Phase::late;
+    }
+    return request;
+}
+
+}  // namespace tc::si::test_input
+
+#endif

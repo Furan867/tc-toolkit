@@ -154,7 +154,9 @@ public:
                     require(bound != output_boundaries_.end() && bound->second.complete,
                             "unknown input buffer boundary readers at record " + std::to_string(driver));
                     external_output = true;
-                } else if (is_static_indexer(kind(driver))) {
+                } else if (kind(driver) == Kind::static_indexer) {
+                    external_output = bound != output_boundaries_.end();
+                } else if (kind(driver) == Kind::static_indexer_config) {
                     external_output = bound != output_boundaries_.end() && !bound->second.closed();
                 }
             }

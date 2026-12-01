@@ -190,6 +190,30 @@ class PortBindingsTest(unittest.TestCase):
                 with self.assertRaisesRegex(PortBindingRejected, 'no refresh publication'):
                     incomplete.net(number, identity=self.identity)
 
+    def test_splitter_bit_4_unused_fourth_pin_publishes_u1(self):
+        for record, number, run_line, refresh_line in (
+            (291, 3332, 8323, 2997), (413, 3336, 6777, 656),
+            (507, 3354, 8152, 2699), (550, 3355, 8138, 2676),
+        ):
+            with self.subTest(record=record):
+                net = self.net(number)
+                driver, = net.drivers
+                self.assertEqual((driver.port.record_index, driver.port.pin, driver.port.bits),
+                                 (record, 3, 2))
+                self.assertEqual(net.boundary.readers, ())
+                self.assertEqual(driver.run_definition.line, run_line)
+                self.assertEqual(driver.refresh_stores[0].line, refresh_line)
+        source = self.archive.source.split(b'\n')
+        source[6777 - 1] = source[6777 - 1].replace(b'>> 3', b'>> 2')
+        wrong_lane = self.replace_source_evidence(source)
+        with self.assertRaisesRegex(PortBindingRejected, 'unrecognized value write'):
+            wrong_lane.net(3336, identity=self.identity)
+        source = self.archive.source.split(b'\n')
+        source[656 - 1] = source[656 - 1].replace(b'U1 ', b'U2 ')
+        wrong_refresh = self.replace_source_evidence(source)
+        with self.assertRaisesRegex(PortBindingRejected, 'unknown pin or refresh publication'):
+            wrong_refresh.net(3336, identity=self.identity)
+
     def test_configured_indexer_shape_links_are_not_runtime_inputs(self):
         pins = [port for port in self.archive.ports if port.direction == 'in'
                 and self.archive.records[port.record_index][0] == 117]

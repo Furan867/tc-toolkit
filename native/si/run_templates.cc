@@ -800,12 +800,26 @@ private:
                 (kind == Kind::splitter_word_4 && bits == 0);
             require(bits == word_bits || reviewed_conversion, diagnostic);
             for (std::uint32_t pin = 0; pin < shape.lanes; ++pin) {
-                require(nets_.at(output_net(pin)).bits == shape.lane_bits, diagnostic);
+                const auto& net = nets_.at(output_net(pin));
+                if (kind == Kind::splitter_bit_4 && pin == 3 && net.bits == 2) {
+                    const auto boundary = output_boundaries_.find({action_.record_index, pin});
+                    require(!net.shared_bus && boundary != output_boundaries_.end() &&
+                            boundary->second.closed() && net.readers.empty(),
+                            "U2 splitter output requires a direct net with a proven empty reader boundary");
+                } else {
+                    require(net.bits == shape.lane_bits, diagnostic);
+                }
             }
             const auto word = read_packing_lane(0, word_bits);
             for (std::uint32_t pin = 0; pin < shape.lanes; ++pin) {
-                publish(pin, define(static_cast<Width>(shape.lane_bits),
-                                    ExtractBits{word, static_cast<std::uint8_t>(pin * shape.lane_bits)}));
+                auto lane = define(static_cast<Width>(shape.lane_bits),
+                                   ExtractBits{word, static_cast<std::uint8_t>(pin * shape.lane_bits)});
+                const auto published_bits = nets_.at(output_net(pin)).bits;
+                // The unused U2 allocation still publishes only one bit in run and refresh.
+                if (published_bits != shape.lane_bits) {
+                    lane = define(static_cast<Width>(published_bits), Convert{lane});
+                }
+                publish(pin, lane);
             }
             return;
         }

@@ -477,10 +477,15 @@ class PortBindings:
         updates = []
         for statement in self._run_mentions[net]:
             if (write := WIRE_WRITE.match(statement.text)) and int(write[1]) == net:
-                narrow_equal = (descriptor.tag == 0 and bits == 2
-                                and self._kinds[statement.action.record_index] == 26
-                                and statement.text.startswith(f'var vid{net} = U1 '))
-                if statement.text.startswith(f'var vid{net} = U{bits} ') or narrow_equal:
+                index = statement.action.record_index
+                kind = self._kinds[index]
+                narrow_publication = descriptor.tag == 0 and bits == 2 and (
+                    kind == 26 and statement.text.startswith(f'var vid{net} = U1 ')
+                    or kind == 110 and self._early_kind(index, 'com_splitter_bit_4')
+                    and statement.indent == self._run.indents[index]
+                    and statement.text == f'var vid{net} = U1 (input_{index} >> 3) & 1'
+                )
+                if statement.text.startswith(f'var vid{net} = U{bits} ') or narrow_publication:
                     definitions.append(statement)
                 elif write[2] == '|=':
                     updates.append(statement)
@@ -514,11 +519,12 @@ class PortBindings:
                                   internal, ready, settlement)
         if not definition.text.startswith(f'var vid{net} = U{bits} '):
             _require(not boundary.readers and not any(port.direction == 'in' for port in ports),
-                     'width-mismatched comparison output has readers')
+                     'width-mismatched output has readers')
             _require(len(outputs) == 1 and len(self._refresh_stores[net]) == 1
+                     and (self._kinds[outputs[0].record_index] != 110 or outputs[0].pin == 3)
                      and self._refresh_stores[net][0].text
                      == f'store(#SIMULATION_STATE + {net}, U1 (value_id{net}))',
-                     'width-mismatched comparison output has unknown refresh publication')
+                     'width-mismatched output has unknown pin or refresh publication')
         return NetBinding(self.identity, net, bits, drivers, aliases, boundary,
                           settlement)
 

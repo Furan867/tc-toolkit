@@ -139,7 +139,7 @@ PYTHONPATH="$tc_main/tmp/pydeps" python -B -X utf8 native/si/test_constant_famil
 
 同一请求的 52 条 maker、splitter 和 concatenator 走 [共用端口和 O2 夹具](check_run_families.py)。固定宽度 maker 按 pin 号从低位起装入等宽槽，窄输入补零，断开的槽装零。变宽 concatenator 累加实际输入位宽，断开的输入占 0 位。splitter 从低位起按等宽槽切分。模板按本构建已核形态校验端口数和位宽。
 
-其中 46 条通过构图，62 个输出各核对 84 组数值及整页。独立原版夹具执行全部 52 条记录的 80 个输出，每条列可区分顺序或槽内容错误的数值。`#66` 和 `#80` 的组合及独立非零输入均通过。四条 kind 110 因输出 pin 3 在端口为 U2 而原 SI 声明 U1 被拒。`records.tsv` 列全部记录的数值和拒因。[运行命令](README.md#rv32im-打包族复跑)
+其中 51 条通过构图，79 个输出各核对 84 组数值及整页。独立原版夹具执行全部 52 条记录的 80 个输出，每条列可区分顺序或槽内容错误的数值。四条 kind 110 的第四针在端口分配为 U2，原版 run 和 refresh 均发布 U1。仅在已核无读者边界时将 U1 并入 U2 端口，外部读者反例拒绝。`#45` 的输入来自键盘 `#43` 的条件写入，仍拒绝。`records.tsv` 列全部记录的数值和拒因。[运行命令](README.md#rv32im-打包族复跑)
 
 ## 未覆盖
 

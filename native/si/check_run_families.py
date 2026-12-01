@@ -99,8 +99,10 @@ def require(condition: bool, reason: str) -> None:
         raise Rejected(reason)
 
 
-def observed_order(archive: RunArchive, families: Mapping[int, FamilySpec]
+def observed_order(archive: RunArchive, families: Mapping[int, FamilySpec] | None = None
                    ) -> tuple[ObservedAction, ...]:
+    if families is None:
+        families = LEGACY_FAMILIES
     lines = archive.source[slice(*archive.run_span)].decode('utf-8').splitlines()
     order = []
     seen = set()

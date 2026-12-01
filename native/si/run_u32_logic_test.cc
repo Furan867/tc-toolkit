@@ -106,8 +106,9 @@ void check_rejections(const PreparedRequest& request, const RunTemplateBindings&
     bad = request;
     bad.records.push_back({900, 1, 900});
     bad.actions.insert(bad.actions.begin(), {900, early});
-    bad.ports.push_back({900, out, 0, 0, 1});
-    bad.ports.at(offset).net = 0;
+    constexpr std::uint32_t wrong_width_net = 0xffffff00;
+    bad.ports.push_back({900, out, 0, wrong_width_net, 1});
+    bad.ports.at(offset).net = wrong_width_net;
     bad.ports.at(offset).bits = 1;
     reject(bad, bindings, "template input width mismatch");
     bad = request;

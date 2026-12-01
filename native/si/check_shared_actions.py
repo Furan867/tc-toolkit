@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 from check_run_families import (
-    BASE, CLI_SHA256, FLAGS, LLVM_SHA256, PAGE_SIZE, invoke, observed_order,
+    BASE, CLI_SHA256, FLAGS, LEGACY_FAMILIES, LLVM_SHA256, PAGE_SIZE, invoke, observed_order,
     reference_body, require, sha,
 )
 from services.si_archive import component, export_run_archive
@@ -183,7 +183,7 @@ def execute(root, cli, work):
     for tool, digest in ((cli, CLI_SHA256), (cli.with_name('LLVM-C.dll'), LLVM_SHA256)):
         require(sha(tool.read_bytes()) == digest, f'{tool}: fixed simplexc/O2 tool digest mismatch')
     archive = export_run_archive(root, board='rv32im', request_index=2)
-    order = observed_order(archive)
+    order = observed_order(archive, LEGACY_FAMILIES)
     native_archive = replace(archive, source=b'')
     rows = classify_shared_actions(root, native_archive, tuple(a.index for a in order),
                                    late=frozenset(a.index for a in order if a.phase == 'late'))

@@ -18,10 +18,13 @@ enum class Kind : std::uint32_t {
     maker_bit_8 = 16, splitter_bit_8 = 17, not_word = 18, or_word = 19, and_word = 20, xor_word = 23,
     switch_word = 25, equal_word = 26, less_unsigned_word = 27, less_signed_word = 28,
     neg_word = 29, div_word = 32, lsl_word = 33, lsr_word = 34, asr_word = 37,
-    mux = 42, constant = 46, delay_line_word = 55,
+    mux = 42, constant = 46, splitter_word_2 = 47, delay_line_word = 55,
     level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, custom = 78,
-    cc_input_buffer = 80, probe_wire_bit = 84,
-    static_value = 90, static_indexer = 101, mod_word = 108, static_indexer_config = 117,
+    cc_input_buffer = 80, probe_wire_bit = 84, static_value = 90,
+    maker_word_4 = 97, maker_word_8 = 98, splitter_word_4 = 99,
+    static_indexer = 101, mod_word = 108, splitter_bit_2 = 109, splitter_bit_4 = 110,
+    maker_bit_2 = 111, concatenator_2 = 114, concatenator_4 = 115, concatenator_8 = 116,
+    static_indexer_config = 117,
 };
 
 void require(bool condition, std::string_view message) {
@@ -43,6 +46,35 @@ constexpr std::uint32_t unconnected_net = 1;
 
 bool is_constant_source(Kind kind) {
     return kind == Kind::off || kind == Kind::on || kind == Kind::constant || kind == Kind::static_value;
+}
+
+struct PackingShape {
+    std::uint32_t lanes;
+    std::uint32_t lane_bits;
+    bool split;
+};
+
+std::optional<PackingShape> packing_shape(Kind kind) {
+    switch (kind) {
+    case Kind::maker_bit_2: return PackingShape{2, 1, false};
+    case Kind::maker_bit_8: return PackingShape{8, 1, false};
+    case Kind::maker_word_4: return PackingShape{4, 8, false};
+    case Kind::maker_word_8: return PackingShape{8, 8, false};
+    case Kind::splitter_bit_2: return PackingShape{2, 1, true};
+    case Kind::splitter_bit_4: return PackingShape{4, 1, true};
+    case Kind::splitter_bit_8: return PackingShape{8, 1, true};
+    case Kind::splitter_word_2: return PackingShape{2, 32, true};
+    case Kind::splitter_word_4: return PackingShape{4, 8, true};
+    case Kind::concatenator_2: return PackingShape{2, 0, false};
+    case Kind::concatenator_4: return PackingShape{4, 0, false};
+    case Kind::concatenator_8: return PackingShape{8, 0, false};
+    default: return std::nullopt;
+    }
+}
+
+bool has_disconnected_packing_input(Kind kind) {
+    return kind == Kind::maker_word_4 || kind == Kind::splitter_word_4 ||
+           kind == Kind::concatenator_4 || kind == Kind::concatenator_8;
 }
 
 bool is_static_indexer(Kind kind) {
@@ -149,6 +181,12 @@ public:
                         "invalid input buffer disconnected port at record " + std::to_string(port.record_index));
                 continue;
             }
+            if (packing_shape(port_kind) && (port.net <= unconnected_net || port.bits == 0)) {
+                require(!output && has_disconnected_packing_input(port_kind) &&
+                        port.net == unconnected_net && port.bits == 0,
+                        "invalid disconnected packing input at record " + std::to_string(port.record_index));
+                continue;
+            }
             require(is_unsigned_value_width(port.bits), "unsupported net width");
             auto& net = nets_[port.net];
             if (net.bits == 0) net.bits = port.bits;
@@ -198,6 +236,12 @@ public:
                     external_output = kind(driver) == Kind::static_value || bound->second.has_out_of_region_readers;
                 } else if (kind(driver) == Kind::static_indexer_config) {
                     external_output = bound != output_boundaries_.end() && !bound->second.closed();
+                } else if (packing_shape(kind(driver))) {
+                    external_output = std::ranges::any_of(pins_.at(driver).out, [&](const auto& entry) {
+                        const auto boundary = output_boundaries_.find({driver, entry.first});
+                        return entry.second->net == id && boundary != output_boundaries_.end() &&
+                               boundary->second.complete;
+                    });
                 }
                 // The legacy slice rewrite retains the original consumers and does not move definitions.
                 if (kind(driver) == Kind::static_indexer && bound != output_boundaries_.end()) {
@@ -516,7 +560,7 @@ private:
                 "unsupported static indexer shape");
         const auto input = read_pin(0, extract ? Width::u32 : Width::u64);
         if (extract) {
-            publish(0, define(Width::u1, ExtractBit{input, static_cast<std::uint8_t>(offset.bits)}));
+            publish(0, define(Width::u1, ExtractBits{input, static_cast<std::uint8_t>(offset.bits)}));
         } else {
             publish(0, define(*truncation, Convert{input}));
         }
@@ -555,9 +599,59 @@ private:
         publish(0, define(Width::u64, Constant{static_cast<std::uint64_t>(setting)}));
     }
 
+    ValueId read_packing_lane(std::uint32_t pin, std::uint32_t lane_bits) {
+        const auto& port = input_port(pin);
+        const auto width = static_cast<Width>(lane_bits);
+        if (port.net == unconnected_net) return define(width, Constant{0});
+        const auto value = read_pin(pin, static_cast<Width>(port.bits));
+        return port.bits == lane_bits ? value : define(width, Convert{value});
+    }
+
+    void emit_packing(Kind kind, PackingShape shape) {
+        const auto diagnostic = "unsupported packing widths at record " + std::to_string(action_.record_index);
+        if (shape.split) {
+            arity(1, shape.lanes);
+            const auto bits = input_port(0).bits;
+            const auto word_bits = shape.lanes * shape.lane_bits;
+            const bool reviewed_conversion = (kind == Kind::splitter_bit_2 && bits == 3) ||
+                (kind == Kind::splitter_bit_4 && (bits == 3 || bits == 32)) ||
+                (kind == Kind::splitter_word_4 && bits == 0);
+            require(bits == word_bits || reviewed_conversion, diagnostic);
+            for (std::uint32_t pin = 0; pin < shape.lanes; ++pin) {
+                require(nets_.at(output_net(pin)).bits == shape.lane_bits, diagnostic);
+            }
+            const auto word = read_packing_lane(0, word_bits);
+            for (std::uint32_t pin = 0; pin < shape.lanes; ++pin) {
+                publish(pin, define(static_cast<Width>(shape.lane_bits),
+                                    ExtractBits{word, static_cast<std::uint8_t>(pin * shape.lane_bits)}));
+            }
+            return;
+        }
+        arity(shape.lanes, 1);
+        std::uint32_t bits = 0;
+        Concatenate concatenate;
+        for (std::uint32_t pin = 0; pin < shape.lanes; ++pin) {
+            const auto& port = input_port(pin);
+            const auto lane_bits = shape.lane_bits != 0 ? shape.lane_bits : port.bits;
+            // A disconnected concatenator pin contributes zero bits. A maker reserves its fixed lane.
+            if (lane_bits == 0) continue;
+            require(port.bits == lane_bits ||
+                    (kind == Kind::maker_word_4 && (port.bits == 1 || port.bits == 0)), diagnostic);
+            bits += lane_bits;
+            concatenate.low_to_high.push_back(read_packing_lane(pin, lane_bits));
+        }
+        require(bits == nets_.at(output_net(0)).bits && concatenate.low_to_high.size() >= 2, diagnostic);
+        publish(0, define(static_cast<Width>(bits), std::move(concatenate)));
+    }
+
     void emit_action() {
         const auto record = action_.record_index;
-        switch (kind(record)) {
+        const auto action_kind = kind(record);
+        if (const auto shape = packing_shape(action_kind)) {
+            emit_packing(action_kind, *shape);
+            return;
+        }
+        switch (action_kind) {
         case Kind::none:
             arity(0, 0);
             require(this->record(record).permanent_id == 0, "unsupported empty record");
@@ -617,23 +711,6 @@ private:
         case Kind::custom:
             emit_parent();
             return;
-        case Kind::maker_bit_8: {
-            arity(8, 1);
-            PackByte pack{};
-            for (std::uint32_t pin = 0; pin < pack.bits.size(); ++pin) {
-                pack.bits[pin] = read_pin(pin, Width::u1);
-            }
-            publish(0, define(Width::u8, pack));
-            return;
-        }
-        case Kind::splitter_bit_8: {
-            arity(1, 8);
-            const auto byte = read_pin(0, Width::u8);
-            for (std::uint8_t bit = 0; bit < 8; ++bit) {
-                publish(bit, define(Width::u1, ExtractBit{byte, bit}));
-            }
-            return;
-        }
         case Kind::cc_input_buffer:
             emit_cc_input_buffer();
             return;
@@ -733,8 +810,9 @@ private:
             arity(1, 0);
             effect(LevelOutput{read_pin(0, Width::u8), define(Width::u1, Constant{0})});
             return;
+        default:
+            throw RunPlanError("unsupported record kind at record " + std::to_string(record));
         }
-        throw RunPlanError("unsupported record kind at record " + std::to_string(record));
     }
 
     const RunTemplateBindings& bindings_;

@@ -212,11 +212,11 @@ struct CheckedGraph {
                             check(width == level_input_binding(input.field).width, "level input width mismatch");
                         },
                         [&](const Convert& convert) { read(convert.operand); },
-                        [&](const ExtractBit& extract) {
+                        [&](const ExtractBits& extract) {
                             read(extract.operand);
-                            const auto input_width = values.at(extract.operand)->width;
-                            check(width == Width::u1 && (input_width == Width::u8 || input_width == Width::u32) &&
-                                  extract.bit < static_cast<std::uint32_t>(input_width), "invalid bit extraction");
+                            const auto input_bits = static_cast<std::uint32_t>(values.at(extract.operand)->width);
+                            check(extract.lsb + static_cast<std::uint32_t>(width) <= input_bits,
+                                  "invalid bit extraction");
                         },
                         [&](const ConstantShift& shift) {
                             read(shift.operand, width);
@@ -247,9 +247,15 @@ struct CheckedGraph {
                             read(shift.word, Width::u32);
                             read(shift.count, Width::u32);
                         },
-                        [&](const PackByte& pack) {
-                            check(width == Width::u8, "byte pack result must be U8");
-                            for (ValueId bit : pack.bits) read(bit, Width::u1);
+                        [&](const Concatenate& concatenate) {
+                            check(concatenate.low_to_high.size() >= 2 && concatenate.low_to_high.size() <= 64,
+                                  "invalid concatenation arity");
+                            std::uint32_t bits = 0;
+                            for (ValueId part : concatenate.low_to_high) {
+                                read(part);
+                                bits += static_cast<std::uint32_t>(values.at(part)->width);
+                            }
+                            check(bits == static_cast<std::uint32_t>(width), "concatenation width mismatch");
                         },
                         [&](const Binary& binary) {
                             (void)si_binary(binary.op);
@@ -324,7 +330,7 @@ struct CheckedGraph {
 bool is_movable(const ValueOp& op) {
     // SI defines both division results even at divisor zero, so moving either cannot hide a trap.
     return std::holds_alternative<Constant>(op) || std::holds_alternative<Convert>(op) ||
-           std::holds_alternative<Binary>(op) || std::holds_alternative<PackByte>(op) ||
+           std::holds_alternative<Binary>(op) || std::holds_alternative<Concatenate>(op) ||
            std::holds_alternative<UnsignedDivMod>(op);
 }
 
@@ -546,8 +552,9 @@ private:
             [&](const ExternalInput& op) { return typed(def.width, "runin" + std::to_string(op.net)); },
             [&](const LevelInput& op) { return typed(def.width, level_input_binding(op.field).field); },
             [&](const Convert& op) { return typed(def.width, local(op.operand)); },
-            [&](const ExtractBit& op) {
-                return typed(def.width, "(" + local(op.operand) + " >> " + std::to_string(op.bit) + ") & 1");
+            [&](const ExtractBits& op) {
+                const auto shifted = local(op.operand) + " >> " + std::to_string(op.lsb);
+                return typed(def.width, def.width == Width::u1 ? '(' + shifted + ") & 1" : shifted);
             },
             [&](const ConstantShift& op) {
                 return typed(def.width, local(op.operand) + ' ' + si_shift(op.direction) + ' ' +
@@ -572,11 +579,13 @@ private:
                 }
                 throw RunPlanError("unsupported word shift operation");
             },
-            [&](const PackByte& op) {
+            [&](const Concatenate& op) {
                 std::string terms;
-                for (std::size_t i = 0; i < op.bits.size(); ++i) {
-                    if (i != 0) terms += " | ";
-                    terms += '(' + typed(Width::u8, local(op.bits[i])) + " << " + std::to_string(i) + ')';
+                std::uint32_t offset = 0;
+                for (ValueId part : op.low_to_high) {
+                    if (offset != 0) terms += " | ";
+                    terms += '(' + typed(def.width, local(part)) + " << " + std::to_string(offset) + ')';
+                    offset += static_cast<std::uint32_t>(graph_.values.at(part)->width);
                 }
                 return typed(def.width, terms);
             },

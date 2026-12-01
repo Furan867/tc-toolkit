@@ -156,7 +156,7 @@ void check_graph(const SemanticGraph& graph) {
                 static_cast<std::uint32_t>(input.width) == row.data.bits &&
                 static_cast<std::uint32_t>(result.width) == row.output.bits && !result.boundary.complete,
                 "slice lost its input, output width or boundary");
-        const auto operand = input.width == Width::u32 ? std::get<ExtractBit>(result.op).operand
+        const auto operand = input.width == Width::u32 ? std::get<ExtractBits>(result.op).operand
                                                        : std::get<Convert>(result.op).operand;
         require(operand == input.id, "slice did not read from in0");
     }
@@ -180,7 +180,7 @@ void check_local_driver(Fixture fixture) {
         return d.origin == Action{249, Phase::early};
     });
     require(result != graph.definitions.end(), "missing slice with local data driver");
-    const auto& input = graph.definitions.at(std::get<ExtractBit>(result->op).operand.index);
+    const auto& input = graph.definitions.at(std::get<ExtractBits>(result->op).operand.index);
     require(input.origin == early && std::holds_alternative<StateRead>(input.op), "slice ignored local data driver");
     (void)emit_run(graph, original_plan(graph));
     std::cout << "PASS local U32 driver supplies slice in0\n";

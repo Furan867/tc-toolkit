@@ -44,7 +44,7 @@ void check_build_run_graph() {
     const auto& pack = graph.definitions.at(1);
     require(pack.origin == request.actions.at(1) && pack.width == Width::u8 &&
             pack.boundary.complete && pack.boundary.readers.empty(), "pack lost its type or boundary evidence");
-    require(std::ranges::all_of(std::get<PackByte>(pack.op).bits, [](ValueId bit) { return bit == ValueId{0}; }),
+    require(std::ranges::all_of(std::get<Concatenate>(pack.op).low_to_high, [](ValueId bit) { return bit == ValueId{0}; }),
             "pack did not read the wired ON value");
     require(!graph.definitions.front().boundary.complete, "unknown readers became complete");
     require(std::get<LevelOutput>(graph.effects.front().op).value == pack.id, "output did not read pack");
@@ -130,12 +130,12 @@ void check_bit_gate_truth_table(std::uint32_t kind, std::uint32_t inputs, std::s
         const auto request = bit_gate_request(kind, inputs, pattern);
         const auto graph = build_run_graph(request, bit_gate_bindings(request));
         const auto& output = std::get<LevelOutput>(graph.effects.at(0).op);
-        const auto& pack = std::get<PackByte>(graph.definitions.at(output.value.index).op);
-        const auto result = pack.bits.front();
+        const auto& pack = std::get<Concatenate>(graph.definitions.at(output.value.index).op);
+        const auto result = pack.low_to_high.front();
         const auto& definition = graph.definitions.at(result.index);
         require(definition.origin == Action{gate_record, Phase::early} && definition.boundary.complete,
                 "gate output did not publish the settled definition");
-        require(std::ranges::all_of(pack.bits, [result](ValueId pin) { return pin == result; }),
+        require(std::ranges::all_of(pack.low_to_high, [result](ValueId pin) { return pin == result; }),
                 "pack did not read the wired gate output");
         if (evaluate_bit(graph, result) != bit) {
             throw std::runtime_error(std::string(name) + " truth table mismatch at row " + std::to_string(pattern));

@@ -100,7 +100,7 @@ struct ExternalInput { std::uint32_t net; };
 enum class LevelInputField { set, value };
 struct LevelInput { LevelInputField field; };
 struct Convert { ValueId operand; };
-struct ExtractBit { ValueId operand; std::uint8_t bit; };
+struct ExtractBits { ValueId operand; std::uint8_t lsb; };
 enum class ShiftDirection { left, right };
 struct ConstantShift { ShiftDirection direction; ValueId operand; std::uint8_t amount; };
 struct BitNot { ValueId operand; };
@@ -109,7 +109,7 @@ struct UnsignedCompare { UnsignedRelation relation; ValueId lhs; ValueId rhs; };
 struct SignedLess32 { ValueId lhs; ValueId rhs; };
 enum class ShiftOp { logical_left, logical_right, arithmetic_right };
 struct WordShift { ShiftOp op; ValueId word; ValueId count; };
-struct PackByte { std::array<ValueId, 8> bits; };
+struct Concatenate { std::vector<ValueId> low_to_high; };
 enum class BitOp { add, bit_and, bit_or, bit_xor };
 struct Binary { BitOp op; ValueId lhs; ValueId rhs; };
 enum class DivModOp { quotient, remainder };
@@ -122,8 +122,8 @@ struct Select {
     ValueId when_false;
     bool operator==(const Select&) const = default;
 };
-using ValueOp = std::variant<Constant, Input, ExternalInput, LevelInput, Convert, ExtractBit, ConstantShift,
-                             BitNot, UnsignedCompare, SignedLess32, WordShift, PackByte, Binary,
+using ValueOp = std::variant<Constant, Input, ExternalInput, LevelInput, Convert, ExtractBits, ConstantShift,
+                             BitNot, UnsignedCompare, SignedLess32, WordShift, Concatenate, Binary,
                              UnsignedDivMod, UnsignedNegate, StateRead, Select>;
 
 struct BoundaryReaders {

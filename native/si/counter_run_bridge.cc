@@ -68,7 +68,7 @@ ValueId audit_counter_graph(const SemanticGraph& graph, std::uint32_t pack_recor
             if (id) {
                 const auto& def = graph.definitions.at(id->index);
                 if (def.origin != action) break;
-                if (record == pack_record && std::holds_alternative<PackByte>(def.op)) {
+                if (record == pack_record && std::holds_alternative<Concatenate>(def.op)) {
                     require(!pack, "ambiguous Counter pack in graph audit");
                     pack = *id;
                     std::cout << "PACK " << record << ' ' << counter_output_net(graph.request, action)

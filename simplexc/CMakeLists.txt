@@ -187,6 +187,20 @@ if(LLVMC_RUNTIME_DLL)
     VERBATIM)
 endif()
 
+# ---------------------------------------------------------------- tick_plan（S1 离线切片入口）
+#
+# 不进 DLL、不进默认构建：它是判据入口（`simplexc/tools/check_tick_plan.py` 调它）。
+# 只要 planning/emitting 三个实现文件，不链前端也不链 LLVM —— 输入是已绑定的记录，不是源码文本。
+add_executable(tick_plan
+  "${SIMPLEXC_ROOT}/simplexc/tick_plan/tick_plan_main.cc"
+  "${SIMPLEXC_ROOT}/simplexc/tick_plan/fixture.cc"
+  "${SIMPLEXC_ROOT}/simplexc/tick_plan/analyze.cc"
+  "${SIMPLEXC_ROOT}/simplexc/tick_plan/emit.cc")
+set_target_properties(tick_plan PROPERTIES EXCLUDE_FROM_ALL TRUE)
+target_include_directories(tick_plan PRIVATE "${SIMPLEXC_DIR}")
+target_link_options(tick_plan PRIVATE -static)
+target_link_libraries(tick_plan PRIVATE simplexc_flags)
+
 # ---------------------------------------------------------------- tcblob（装配器 CLI）
 # 源文件顺序 = 旧命令的链接顺序（tcblob.cc 在前、assemble.o 在后）：.o 的拼接顺序会改变
 # 段布局，换了顺序产物就不再与基线逐字节相同。

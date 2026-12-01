@@ -1,0 +1,40 @@
+
+
+            if in_scope("get_input") {
+                level_input = get_input(cycle + 1)
+            }
+            
+
+            
+
+
+            // 1 com_level_input_2_pin 2 1 Input
+            var vid256 = U1 level_input.input & 1
+            var vid258 = U1 (level_input.input >> 1) & 1
+            input_replay[0] = U64 level_input.input
+            
+
+
+            // 3 com_nand_bit 2 3 
+            var vid260 = U1 ~((U1 vid256) & (U1 vid258))
+            
+
+
+            // 0 com_none 2 0 
+            
+
+
+            // 2 com_level_output_1_pin 1 2 Output
+            level_output.output = U1 ((U1 vid260))
+            level_output.output_is_z = false
+
+    
+
+
+
+            if in_scope("check_output") {
+                let result = check_output(cycle + 1, level_input, level_output)
+                handle_test_result(result)
+            }
+
+            

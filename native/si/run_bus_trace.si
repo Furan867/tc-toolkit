@@ -1,0 +1,28 @@
+type Input Struct {
+    value: U8,
+}
+
+type Output Struct {
+    output: U8,
+    output_is_z: Bool,
+}
+
+var input_replay = raw_cast(<Arr[U64]>, #TEST_BASE + 8)
+var level_input = Input {}
+var level_output = Output {}
+
+run_sim: while true {
+    level_input.value = load(<U8>, #TEST_BASE)
+    var cycle = Int 0
+    var burst_target_cycle = Int 2
+
+    def halt() None {
+        burst_target_cycle = cycle
+        store(#TEST_BASE + 16, U8 (load(<U8>, #TEST_BASE + 16) + 1))
+        store(#TEST_BASE + 17, U8 cycle)
+        store(#TEST_BASE + 18, level_output.output)
+    }
+
+    while cycle < burst_target_cycle {
+        level_output.output = U8 214
+        level_output.output_is_z = true

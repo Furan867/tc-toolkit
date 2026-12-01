@@ -1,8 +1,8 @@
 """校验一个 M1 私有归档是不是完整、未改、且属于预期板的单请求。
 
 唯一实现：逻辑来自 `tmp/si-generation/archive_stream_v6.py`（M1 的实证校验器），
-搬进 `services/` 是为了让 M2 的读图工具不再把 `tmp/` 当运行依赖。行为逐字保持一致，
-对齐方式见 `tools/test_si_archive.py`（两档原档的返回 dict 与五个拓扑负例）。
+搬进 `services/` 是为了让 M2 的读图工具不再把 `tmp/` 当运行依赖。
+旧索引和端口行为见 `tools/test_circuit_graph_data.py`，离线 run 导出见 `tools/test_si_archive.py`。
 
 判据要点（每一条都来自现场字节，不是推断）：
 
@@ -25,6 +25,7 @@ import re
 import struct
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from services.bench_evidence import canonical_source
 
@@ -46,6 +47,12 @@ PHASES = (
     'emit_refresh_before', 'emit_refresh_after', 'emit_run_before', 'emit_run_after',
     'generate_return', 'compile_input', 'end',
 )
+# 按 PHASES 顺序对逐事件摘要（每行一个、含尾换行）取 SHA-256。
+# Counter 的简版索引未绑定发射边界，单凭现场流自身的摘要无法拒绝连同日志一起改写的快照。
+_RUN_WINDOWS = {
+    'counter': (4, '136fff5be3a3a18d66df47e33c9640805507abde45921c03f459dca2abe2af08'),
+    'rv32im': (2, '69c2f360e5005590e0f7da6d43884c2c16d96119ccf705d29c9d1580ad093987'),
+}
 EVENT = re.compile(
     rb'seq=([0-9]{1,20}) phase=([a-z_]+) session=([-\w]{1,63}) '
     rb'pid=([0-9]{1,10}) request=([0-9]{1,10}) tid=([0-9]{1,10}) '
@@ -87,6 +94,39 @@ class Event:
                 (result.seq, result.pid, result.request, result.tid)):
             raise Rejected(f'原始事件第 {number} 行长度或身份无效')
         return result
+
+
+@dataclass(frozen=True)
+class RunPort:
+    record_index: int
+    direction: Literal['in', 'out']
+    pin: int
+    net: int
+    bits: int
+
+
+@dataclass(frozen=True)
+class RunArchive:
+    """同请求离线证据。
+
+    run_span 是 source 中发射增量的半开字节区间。records 按生成表下标排列，
+    每项为原始记录。preorder_index_count 仅来自序列头，数组元素未保存。
+    """
+
+    board: str
+    exe_sha256: str
+    compiler_sha256: str
+    session_id: str
+    pid: int
+    request_index: int
+    source_sha256: str
+    generate_sha256: str
+    source: bytes
+    run_span: tuple[int, int]
+    records: tuple[bytes, ...]
+    ports: tuple[RunPort, ...]
+    preorder_index_count: int
+    preorder_indices_saved: Literal[False] = False
 
 
 def sha(data: bytes) -> str:
@@ -234,12 +274,17 @@ def analyze(root: Path, receipt: Path, board: str):
             candidates.append(key)
     if len(candidates) != 1:
         raise Rejected(f'目标板请求不唯一（board={board}）：{candidates}')
-    target = candidates[0]
-    window = windows[target]
+    index, bodies, _ = _analyze_window(capture, windows[candidates[0]], payloads)
+    return index, bodies['compile_input'], capture_bytes, log, payloads
+
+
+def _analyze_window(
+    capture: dict, window: dict[str, Event], payloads: dict[int, bytes],
+) -> tuple[dict, dict[str, bytes], list[bytes]]:
     missing = set(PHASES) - window.keys()
     if missing:
         raise Rejected(f'目标请求缺原始阶段：{", ".join(sorted(missing))}')
-    bodies = {phase: content(event) for phase, event in window.items()}
+    bodies = {phase: payloads[event.seq][HEADER.size:] for phase, event in window.items()}
     source = bodies['compile_input']
     if bodies['generate_return'] != source:
         raise Rejected('生成返回与编译器实收原始字节不符')
@@ -278,10 +323,11 @@ def analyze(root: Path, receipt: Path, board: str):
              for role in ('refresh', 'run')}
     index = {
         'version': 4, 'session_id': capture['session_id'], 'pid': capture['pid'],
-        'request_index': target, 'events': {phase: event.seq for phase, event in window.items()},
+        'request_index': window['begin'].request,
+        'events': {phase: event.seq for phase, event in window.items()},
         'source_sha256': sha(source), 'emits': emits,
     }
-    return index, source, capture_bytes, log, payloads
+    return index, bodies, gen_records
 
 
 def require_ports(root: Path, index: dict) -> dict:
@@ -294,7 +340,11 @@ def require_ports(root: Path, index: dict) -> dict:
     if seq is None:
         raise Rejected('缺 generate_enter 阶段')
     path = root / f'e-{seq}.bin'
-    blob = path.read_bytes()[HEADER.size:]
+    stats, _ = _check_ports(path.read_bytes()[HEADER.size:], export=False)
+    return stats
+
+
+def _check_ports(blob: bytes, *, export: bool) -> tuple[dict, tuple[RunPort, ...]]:
     if len(blob) < 96:
         raise Rejected('generate_enter 快照结构不完整')
     size = struct.unpack_from('<Q', blob, 80)[0]
@@ -306,14 +356,17 @@ def require_ports(root: Path, index: dict) -> dict:
     # 必须等于记录里 +0x30/+0x40 的头。只数条目数是不够的 —— 删掉一个块后
     # 条目数仍可能大于 0，那种情况必须被拒绝（缺证不能当完整）。
     seen: dict[tuple[int, int], int] = {}
+    ports: list[RunPort] = []
     complete = partial = 0
     offset = ports_at
+    port_stride = 0x50
     while offset + 12 <= len(blob):
         index_in, side, state, length = struct.unpack_from('<IBBH', blob, offset)
         offset += 12
-        body = 0 if state else length * 0x50
+        body = 0 if state else length * port_stride
         if offset + body > len(blob):
             raise Rejected('端口正文越界')
+        items_at = offset
         offset += body
         if side not in (0, 1):
             raise Rejected(f'端口方向非法：{side}')
@@ -332,15 +385,21 @@ def require_ports(root: Path, index: dict) -> dict:
             partial += 1
         else:
             complete += 1
+            if export:
+                direction: Literal['in', 'out'] = 'in' if side == 0 else 'out'
+                for pin in range(length):
+                    at = items_at + pin * port_stride
+                    net = struct.unpack_from('<Q', blob, at + 8)[0]
+                    bits = struct.unpack_from('<Q', blob, at + 0x38)[0]
+                    ports.append(RunPort(index_in, direction, pin, net, bits))
     missing = [(i, s) for i in range(size) for s in (0, 1) if (i, s) not in seen]
     if missing:
         raise Rejected(f'缺端口块（缺证不能判为完整）：{missing[:8]}'
                        f'{"…" if len(missing) > 8 else ""} 共 {len(missing)} 条')
     if offset != len(blob):
         raise Rejected('端口块尾部有多余字节')
-    count = len(seen)
-    return {'entries': count, 'complete': complete, 'partial': partial,
-            'records': size}
+    stats = {'entries': len(seen), 'complete': complete, 'partial': partial, 'records': size}
+    return stats, tuple(ports)
 
 
 def has_port_body(root: Path, index: dict) -> bool:
@@ -373,3 +432,75 @@ def check(root: Path, board: str = 'feedback', require_topology: bool = False):
     if ports is not None:
         index = dict(index, ports=ports)
     return index
+
+
+def export_run_archive(root: Path, *, board: str, request_index: int) -> RunArchive:
+    """导出已核 Counter/RV32IM 请求。记录按生成表下标排列，动作顺序需独立取证。"""
+    approved_request, approved_sha = _RUN_WINDOWS.get(board, (None, None))
+    if request_index != approved_request or approved_sha is None:
+        raise Rejected(f'未核准的离线归档请求：{board} request={request_index}')
+
+    try:
+        capture = json.loads(read_file(root / 'collect.json', LOG_LIMIT))
+        saved_index = json.loads(read_file(root / 'request.json', LOG_LIMIT))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise Rejected(f'归档收据 JSON 无效：{error}') from error
+    if not isinstance(capture, dict) or not isinstance(saved_index, dict):
+        raise Rejected('归档收据必须是 JSON 对象')
+    _, windows, payloads = validate_stream(root, capture)
+    window = windows.get(request_index)
+    if window is None:
+        raise Rejected(f'归档中没有 {board} request={request_index}')
+    index, bodies, records = _analyze_window(capture, window, payloads)
+    source = bodies['compile_input']
+    expected_index = index
+    if board == 'counter':
+        counter_keys = ('version', 'request_index', 'source_sha256')
+        expected_index = {key: index[key] for key in counter_keys}
+    if (
+        saved_index != expected_index
+        or read_file(root / 'request.si', FILE_LIMIT) != source
+    ):
+        raise Rejected('归档索引或 .si 与原始现场流不符')
+
+    preorder = bodies['preorder_return']
+    count, order_pointer = struct.unpack_from('<2Q', preorder, 24)
+    generate = bodies['generate_enter']
+    generate_pointer = struct.unpack_from('<Q', generate, 88)[0]
+    if count != len(records) or not order_pointer or not generate_pointer:
+        raise Rejected('preorder 下标序列头或生成表头不符')
+    preorder_records, end = records_from(preorder, 216, count, 'preorder')
+    if (
+        end != len(preorder)
+        or list(map(component, preorder_records)) != list(map(component, records))
+    ):
+        raise Rejected('preorder 元件表与 generate_enter 不符')
+    stats, ports = _check_ports(generate, export=True)
+    if stats['partial']:
+        raise Rejected('离线发射需要完整端口正文')
+    for role in ('refresh', 'run'):
+        before = bodies[f'emit_{role}_before']
+        emitter_count = struct.unpack_from('<Q', before, 8)[0]
+        table, _ = records_from(before, 24, emitter_count, role)
+        if table != records:
+            raise Rejected(f'{role} 元件表与 generate_enter 不符')
+
+    window_sha = sha(''.join(f'{window[phase].sha}\n' for phase in PHASES).encode('ascii'))
+    if window_sha != approved_sha:
+        raise Rejected(f'{board} request={request_index} 与已核归档的事件摘要不符')
+    start, stop = index['emits']['run']['bytes']
+    return RunArchive(
+        board=board,
+        exe_sha256=capture['exe_sha256'],
+        compiler_sha256=capture['compiler_sha256'],
+        session_id=index['session_id'],
+        pid=index['pid'],
+        request_index=index['request_index'],
+        source_sha256=index['source_sha256'],
+        generate_sha256=window['generate_enter'].sha,
+        source=source,
+        run_span=(start, stop),
+        records=tuple(records),
+        ports=ports,
+        preorder_index_count=count,
+    )

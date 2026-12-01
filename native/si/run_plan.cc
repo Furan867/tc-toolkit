@@ -22,8 +22,36 @@ const char* si_type(Width width) {
     switch (width) {
     case Width::u1: return "U1";
     case Width::u8: return "U8";
+    case Width::u32: return "U32";
     }
     throw RunPlanError("unsupported value width");
+}
+
+std::uint32_t storage_bytes(Width width) {
+    return (static_cast<std::uint32_t>(width) + 7) / 8;
+}
+
+struct CheckedIoRanges {
+    void add(std::uint32_t offset, Width width) {
+        const auto size = storage_bytes(width);
+        check(offset <= std::numeric_limits<std::uint32_t>::max() - (size - 1),
+              "run IO range exceeds byte index space");
+        const auto range = std::pair{offset, size};
+        for (std::uint32_t byte = 0; byte < size; ++byte) {
+            const auto [existing, inserted] = bytes.emplace(offset + byte, range);
+            check(inserted || existing->second == range, "partially overlapping run IO ranges");
+        }
+    }
+
+    std::map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> bytes;
+};
+
+const char* si_divmod(DivModOp op) {
+    switch (op) {
+    case DivModOp::quotient: return "/";
+    case DivModOp::remainder: return "%";
+    }
+    throw RunPlanError("unsupported unsigned div/mod operation");
 }
 
 const char* si_binary(BitOp op) {
@@ -104,7 +132,12 @@ struct CheckedGraph {
         for (const auto& slot : request.state_slots) {
             (void)si_type(slot.width);
             check(slots.emplace(slot.id, &slot).second, "duplicate state slot id");
-            check(offsets.insert(slot.byte_offset).second, "aliasing state slot offsets");
+            const auto size = storage_bytes(slot.width);
+            check(slot.byte_offset <= std::numeric_limits<std::uint64_t>::max() - (size - 1),
+                  "state slot range exceeds byte offset space");
+            for (std::uint32_t byte = 0; byte < size; ++byte) {
+                check(offsets.insert(slot.byte_offset + byte).second, "aliasing state slot ranges");
+            }
             versions.emplace(slot.id, StateVersion{0});
         }
         for (const auto& def : graph.definitions) {
@@ -119,6 +152,7 @@ struct CheckedGraph {
             check(effects.emplace(effect.id, &effect).second, "duplicate effect id");
         }
 
+        CheckedIoRanges inputs, outputs;
         std::set<Step> seen;
         std::size_t last_action = 0;
         for (const Step& step : graph.original_order) {
@@ -145,7 +179,7 @@ struct CheckedGraph {
                         [&](const Constant& constant) {
                             check(width != Width::u1 || constant.value <= 1, "U1 constant out of range");
                         },
-                        [](const Input&) {},
+                        [&](const Input& input) { inputs.add(input.index, width); },
                         [&](const LevelInput& input) {
                             check(width == level_input_binding(input.field).width, "level input width mismatch");
                         },
@@ -169,6 +203,12 @@ struct CheckedGraph {
                             (void)si_binary(binary.op);
                             read(binary.lhs, width);
                             read(binary.rhs, width);
+                        },
+                        [&](const UnsignedDivMod& divmod) {
+                            check(width == Width::u32, "unsigned div/mod result must be U32");
+                            (void)si_divmod(divmod.op);
+                            read(divmod.dividend, Width::u32);
+                            read(divmod.divisor, Width::u32);
                         },
                         [&](const StateRead& load) {
                             const auto slot = slots.find(load.source.slot);
@@ -201,7 +241,10 @@ struct CheckedGraph {
                     std::visit(Visit{
                         [&](const CacheWrite& cache) { write(cache.result, cache.value); },
                         [&](const StateWrite& state) { write(state.result, state.value); },
-                        [&](const Output& output) { read(output.value); },
+                        [&](const Output& output) {
+                            read(output.value);
+                            outputs.add(output.index, values.at(output.value)->width);
+                        },
                         [&](const ReplayWrite& replay) { read(replay.value); },
                         [&](const LevelOutput& output) {
                             read(output.value, Width::u8);
@@ -220,8 +263,10 @@ struct CheckedGraph {
 };
 
 bool is_movable(const ValueOp& op) {
+    // SI defines both division results even at divisor zero, so moving either cannot hide a trap.
     return std::holds_alternative<Constant>(op) || std::holds_alternative<Convert>(op) ||
-           std::holds_alternative<Binary>(op) || std::holds_alternative<PackByte>(op);
+           std::holds_alternative<Binary>(op) || std::holds_alternative<PackByte>(op) ||
+           std::holds_alternative<UnsignedDivMod>(op);
 }
 
 void check_movable_producer(const Definition& producer) {
@@ -450,6 +495,9 @@ private:
             },
             [&](const Binary& op) {
                 return typed(def.width, local(op.lhs) + ' ' + si_binary(op.op) + ' ' + local(op.rhs));
+            },
+            [&](const UnsignedDivMod& op) {
+                return typed(def.width, local(op.dividend) + ' ' + si_divmod(op.op) + ' ' + local(op.divisor));
             },
             [&](const StateRead& op) { return load(def.width, state_address(op.source.slot)); },
             [&](const Select& op) { return select_expression(def.width, op); }

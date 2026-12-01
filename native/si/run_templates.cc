@@ -15,8 +15,8 @@ constexpr std::string_view reviewed_build =
 enum class Kind : std::uint32_t {
     none = 0, off = 1, on = 2, not_bit = 3, and_bit = 4, or_bit = 7, or_3_bit = 8,
     nor_bit = 9, xor_bit = 10, switch_bit = 12,
-    maker_bit_8 = 16, splitter_bit_8 = 17, mux = 42, delay_line_word = 55,
-    level_input_1_pin = 60, level_input_word = 61, level_output_word = 69,
+    maker_bit_8 = 16, splitter_bit_8 = 17, div_word = 32, mux = 42, delay_line_word = 55,
+    level_input_1_pin = 60, level_input_word = 61, level_output_word = 69, mod_word = 108,
 };
 
 void require(bool condition, std::string_view message) {
@@ -83,7 +83,7 @@ public:
                     "unsupported port direction");
             auto& pins = pins_.at(port.record_index);
             auto& net = nets_[port.net];
-            require(port.bits == 1 || port.bits == 8, "unsupported net width");
+            require(port.bits == 1 || port.bits == 8 || port.bits == 32, "unsupported net width");
             if (net.bits == 0) net.bits = port.bits;
             require(net.bits == port.bits, "inconsistent net width");
             const bool output = port.direction == PortDirection::output;
@@ -154,7 +154,7 @@ private:
         const auto& net = nets_.at(inputs.at(pin));
         require(net.value.has_value() && net.emitted_drivers == net.drivers.size(),
                 "net read before final driver");
-        require(net.bits == (width == Width::u1 ? 1u : 8u), "template input width mismatch");
+        require(net.bits == static_cast<std::uint32_t>(width), "template input width mismatch");
         return *net.value;
     }
 
@@ -172,7 +172,7 @@ private:
     void publish(std::uint32_t pin, ValueId value) {
         auto& net = nets_.at(output_net(pin));
         require(net.drivers.size() == 1 && net.emitted_drivers == 0, "unexpected shared output net");
-        require(net.bits == (graph_.definitions.at(value.index).width == Width::u1 ? 1u : 8u),
+        require(net.bits == static_cast<std::uint32_t>(graph_.definitions.at(value.index).width),
                 "template output width mismatch");
         net.value = value;
         ++net.emitted_drivers;
@@ -271,6 +271,13 @@ private:
             }
             return;
         }
+        case Kind::div_word:
+        case Kind::mod_word: {
+            arity(2, 1);
+            const auto op = kind(record) == Kind::div_word ? DivModOp::quotient : DivModOp::remainder;
+            publish(0, define(Width::u32, UnsignedDivMod{op, read_pin(0, Width::u32), read_pin(1, Width::u32)}));
+            return;
+        }
         case Kind::mux:
             arity(3, 1);
             publish(0, define(Width::u8, Select{read_pin(0, Width::u1), read_pin(2, Width::u8),
@@ -279,15 +286,19 @@ private:
         case Kind::delay_line_word: {
             require(bindings_.delay.has_value(), "unbound delay record");
             const auto& delay = *bindings_.delay;
+            const auto slot = std::ranges::find(graph_.request.state_slots, delay.state, &StateSlot::id);
+            require(slot != graph_.request.state_slots.end() &&
+                    (slot->width == Width::u8 || slot->width == Width::u32), "unsupported delay state slot");
+            const Width width = slot->width;
             if (record == delay.early_record) {
                 arity(0, 1);
-                const auto old = define(Width::u8, StateRead{{delay.state, {0}}});
+                const auto old = define(width, StateRead{{delay.state, {0}}});
                 effect(CacheWrite{{delay.cache, {1}}, old});
                 publish(0, old);
             } else {
                 require(record == delay.late_record, "unbound delay record");
                 arity(1, 0);
-                effect(StateWrite{{delay.state, {1}}, read_pin(0, Width::u8)});
+                effect(StateWrite{{delay.state, {1}}, read_pin(0, width)});
             }
             return;
         }

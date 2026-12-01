@@ -18,7 +18,7 @@ struct BlockId { std::uint32_t index; auto operator<=>(const BlockId&) const = d
 struct StateSlotId { std::uint32_t index; auto operator<=>(const StateSlotId&) const = default; };
 struct StateVersion { std::uint32_t index; auto operator<=>(const StateVersion&) const = default; };
 
-enum class Width { u1, u8 };
+enum class Width : std::uint32_t { u1 = 1, u8 = 8, u32 = 32 };
 enum class Phase { early, late };
 enum class PortDirection { input, output };
 enum class ActionOrderEvidence { observed_region, captured_index_array };
@@ -85,6 +85,8 @@ struct UnsignedCompare { UnsignedRelation relation; ValueId lhs; ValueId rhs; };
 struct PackByte { std::array<ValueId, 8> bits; };
 enum class BitOp { add, bit_and, bit_or, bit_xor };
 struct Binary { BitOp op; ValueId lhs; ValueId rhs; };
+enum class DivModOp { quotient, remainder };
+struct UnsignedDivMod { DivModOp op; ValueId dividend; ValueId divisor; };
 struct StateRead { SlotVersion source; };
 struct Select {
     ValueId condition;
@@ -93,7 +95,7 @@ struct Select {
     bool operator==(const Select&) const = default;
 };
 using ValueOp = std::variant<Constant, Input, LevelInput, Convert, ExtractBit, BitNot,
-                             UnsignedCompare, PackByte, Binary, StateRead, Select>;
+                             UnsignedCompare, PackByte, Binary, UnsignedDivMod, StateRead, Select>;
 
 struct BoundaryReaders {
     bool complete = false;

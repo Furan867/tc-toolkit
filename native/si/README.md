@@ -2,7 +2,7 @@
 
 `run_plan.hh` 是发射与规划共用的 C++20 接口。适配器按请求拥有 `PreparedRequest`，将同请求的记录、端口、状态槽和动作交给模板。`observed_region` 表示动作顺序来自核定区域，`captured_index_array` 表示来自采集的索引数组。模板产出的 `SemanticGraph` 记录每次值定义和每项效果的来源动作，以及原序。`original_plan` 生成原序计划，调用方可提交另一个引用该图的 `ExecutionPlan`。两者都交给 `emit_run`，接口校验图和计划后返回整段 `.si`，拒绝时抛出 `RunPlanError`。
 
-内核支持 `U1`、`U8`、显式转换、取位、定宽取反、无符号比较、八位打包、纯位运算、模加、输入、选择和状态读取。效果包括回放写、缓存写、状态写、输出和带守卫的 `Halt`。`Halt` 调用当前 `mode_run` 的 `halt()`，同拍后续步骤仍执行。关卡绑定使用 `level_input`、`input_replay` 和 `level_output`。内核自测外壳提供 `#RUN_INPUT`、`#RUN_OUTPUT`、`#SIMULATION_STATE` 三个基址，以及相关字节位置的有效且互不重叠的绑定。外壳输入输出编号是相应基址的字节偏移，状态槽偏移由 `StateSlot` 提供。保留代码可通过 `runv<ValueId.index>` 读取声明已知的外部消费值，外围须为该前缀留出命名空间。适配器负责核定请求身份、区域和外部读者证据。外部读者缺证时保留 `boundary.complete = false`。
+内核支持 `U1`、`U8`、`U32`、显式转换、取位、定宽取反、无符号比较、八位打包、纯位运算、模加、U32 无符号除法和余数、输入、选择和状态读取。效果包括回放写、缓存写、状态写、输出和带守卫的 `Halt`。`Halt` 调用当前 `mode_run` 的 `halt()`，同拍后续步骤仍执行。关卡绑定使用 `level_input`、`input_replay` 和 `level_output`。内核自测外壳提供 `#RUN_INPUT`、`#RUN_OUTPUT`、`#SIMULATION_STATE` 三个基址，以及相关字节位置的有效且互不重叠的绑定。外壳输入输出编号是相应基址的字节偏移，状态槽偏移由 `StateSlot` 提供。U32 每次访存占四字节，校验器拒绝重叠状态槽、同基址的部分重叠 IO 和超出偏移范围的访问。保留代码可通过 `runv<ValueId.index>` 读取声明已知的外部消费值，外围须为该前缀留出命名空间。适配器负责核定请求身份、区域和外部读者证据。外部读者缺证时保留 `boundary.complete = false`。
 
 状态槽从版本 0 开始。缓存写与状态写均产生后继版本。受守卫的写产生统一的后续版本，未触发时内容仍是前一版本。效果守卫本身是读者，效果参数和守卫都需在该效果前定义。原序中的选择先读 U1 条件，再取对应臂的值。
 
@@ -46,9 +46,15 @@ bash native/si/check_demand_plan.sh simplexc/build/simplexc_cli.exe tmp/shared-r
 
 检查器复用单读者夹具的 `U8` 增量、缓存和提交，并用 S1 的四格输入覆盖双读者。在四种选择臂极性下，两组输出都走无探针 O2 对照，另用带探针 O2 检查效果顺序和增量次数。违反相邻、独立、闭合读者边界或纯运算限制的夹具回退原序。手改守卫、汇合、效果顺序或生产者位置的计划由 `validate_plan` 和 `emit_run` 拒绝。
 
+U32 离线复跑同时验证已核模板的级联形态和独立双选择器夹具。夹具执行原序、按需及附加无条件读者三臂，核对整页字节并用 GDB 计数无探针 O2 产物的 `div` 指令。需 Win64、Bash、MinGW GCC、GNU objdump 和 GDB。
+
+```sh
+bash native/si/check_u32_divmod.sh simplexc/build/simplexc_cli.exe tmp/shared-run/u32-div/check
+```
+
 ## 共用模板入口
 
-`build_run_graph` 接收 `PreparedRequest` 和同请求的 `RunTemplateBindings`，返回已通过 `validate_graph` 的 `SemanticGraph`。入口按已核构建和 kind 分派。绑定提供关卡字段及回放槽、关卡输出记录、成对的状态与缓存槽，以及输出端口的外部读者证据。缺省边界证据为未知。多驱动网的读者证据绑定到末驱动的输出端口。首批仅支持 U1 开关共享网、一个可选的 U8 延迟对和固定低 `output_is_z` 的关卡字输出。[逐 kind 覆盖清单](run_templates_coverage.md)
+`build_run_graph` 接收 `PreparedRequest` 和同请求的 `RunTemplateBindings`，返回已通过 `validate_graph` 的 `SemanticGraph`。入口按已核构建和 kind 分派。绑定提供关卡字段及回放槽、关卡输出记录、成对的状态与缓存槽，以及输出端口的外部读者证据。缺省边界证据为未知。多驱动网的读者证据绑定到末驱动的输出端口。[逐 kind 覆盖清单](run_templates_coverage.md)
 
 直接入口测试构造不同的板名、记录编号和端口拓扑，验证已知与未知的边界，拒绝错请求、未知构建、未支持 kind、无对应输出的边界及提前读取。复跑命令从仓库根执行。
 

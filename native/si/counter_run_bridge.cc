@@ -1,10 +1,10 @@
+#include "demand_plan.hh"
 #include "run_templates.hh"
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <ranges>
 #include <string_view>
 #include <utility>
@@ -121,7 +121,7 @@ ValueId audit_counter_graph(const SemanticGraph& graph, std::uint32_t pack_recor
                 const auto& def = graph.definitions.at(id->index);
                 if (def.origin != action) break;
                 if (record == pack_record && std::holds_alternative<PackByte>(def.op)) {
-                    require(!pack, "ambiguous Counter pack nomination");
+                    require(!pack, "ambiguous Counter pack in graph audit");
                     pack = *id;
                     std::cout << "PACK " << record << ' ' << counter_output_net(graph.request, action)
                               << ' ' << id->index << '\n';
@@ -159,30 +159,8 @@ ValueId audit_counter_graph(const SemanticGraph& graph, std::uint32_t pack_recor
         }
         if (index == start) std::cout << "EMPTY " << record << '\n';
     }
-    require(pack.has_value(), "Counter pack nomination did not resolve");
+    require(pack.has_value(), "Counter pack missing from graph audit");
     return *pack;
-}
-
-ExecutionPlan counter_demand_plan(const SemanticGraph& graph, ValueId pack) {
-    const auto split = std::ranges::find_if(graph.original_order, [&](const Step& step) {
-        const auto* id = std::get_if<ValueId>(&step);
-        const auto* select = id ? std::get_if<Select>(&graph.definitions.at(id->index).op) : nullptr;
-        return select && select->when_false == pack;
-    });
-    require(split != graph.original_order.end(), "no Set=0 selector for demand pack");
-    const auto selected = std::get<ValueId>(*split);
-    const auto select = std::get<Select>(graph.definitions.at(selected.index).op);
-    const auto* input = std::get_if<LevelInput>(&graph.definitions.at(select.condition.index).op);
-    require(input && input->field == LevelInputField::set, "demand pack selector does not read Set");
-    std::vector<Step> prefix;
-    std::copy_if(graph.original_order.begin(), split, std::back_inserter(prefix),
-                 [&](const Step& step) { return step != Step{pack}; });
-    return {graph.request.identity, {0}, {
-        {{0}, {}, std::move(prefix), Branch{select.condition, {1}, {2}, {3}}},
-        {{1}, {}, {}, {}},
-        {{2}, {}, {pack}, {}},
-        {{3}, {{selected, select.when_true, pack}}, {split + 1, graph.original_order.end()}, {}},
-    }};
 }
 
 void expect_rejected(const SemanticGraph& graph, const ExecutionPlan& plan, std::string_view error) {
@@ -237,7 +215,7 @@ int main(int argc, char** argv) {
         const auto graph = build_run_graph(std::move(prepared.request), prepared.bindings);
         const auto pack = audit_counter_graph(graph, prepared.pack_record);
         const auto original = original_plan(graph);
-        const auto demand = counter_demand_plan(graph, pack);
+        const auto demand = plan_single_demand(graph);
         const auto original_region = emit_run(graph, original);
         const auto demand_region = emit_run(graph, demand);
         check_rejections(graph, demand, pack);

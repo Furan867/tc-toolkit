@@ -53,19 +53,20 @@ g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -O2 \
 
 ## Counter request 4 归档复跑
 
-`check_counter_run_bridge.py` 复用 Counter 检查器的请求核验与 M2 解析，验证源和拓扑快照摘要，导出 `prepared_run 1` 文本。原始索引数组未采到。适配器逐项核对发射快照里的记录身份，按 `observed_region` 导出 53 条动作，包括有空块证据的记录 0。归档校验由 Python 入口负责。C++ 离线桥适配共享入口的绑定，从返回的图核对归档动作顺序并提名按需打包值。
+`check_counter_run_bridge.py` 复用 Counter 检查器的请求核验与 M2 解析，验证源和拓扑快照摘要，导出 `prepared_run 1` 文本。原始索引数组未采到。适配器逐项核对发射快照里的记录身份，按 `observed_region` 导出 53 条动作，包括有空块证据的记录 0。C++ 离线桥通过 `build_run_graph` 构图并核对归档动作顺序，再将同一张图交给 `original_plan` 和 `plan_single_demand`。归档检查器核定记录 19 的网 374 无外围读者，为该输出提供边界证据，并独立检查发射结果是否将该打包值移入 `Set=0` 臂。
 
-检查器将两个 `emit_run` 结果分别拼入同样的归档外围，逐字节核对外围和 `refresh`，各自与归档原版作 simplexc/O2 比较。每个候选都跑原样最终提交和带探针 383 拍，逐拍核对 Set、Value、两个回放槽、输出、有效位和两个状态字节。另验错请求计划、外部读者缺证、额外无条件读者、陈旧状态版本、M2 缺读者与错传输版本。变更板名后两臂的区域必须分别逐字节相同。只有网 374 的记录 19 八位打包进入 `Set=0` 臂。O2 路径核对用日志指向的 `candidate.bin`，探针版产物用于逐拍校验。
+检查器将两个 `emit_run` 结果分别拼入同样的归档外围，逐字节核对外围和 `refresh`，各自与归档原版作 simplexc/O2 比较。每个候选都跑原样最终提交和带探针 383 拍，逐拍核对 Set、Value、两个回放槽、输出、有效位和两个状态字节。另验错请求计划、外部读者缺证、额外无条件读者、陈旧状态版本、M2 缺读者与错传输版本。变更板名后两臂的区域必须分别逐字节相同。O2 路径核对用日志指向的 `candidate.bin`，探针版产物用于逐拍校验。
 
 ```sh
 main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
-work=tmp/shared-run/templates
+work=tmp/shared-run/counter-auto-planning
 mkdir -p "$work"
 TC_LLVM_DIR="$main/simplexc/.deps/llvm" cmake -S simplexc -B simplexc/build/cmake -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchain-mingw-w64devkit.cmake
 cmake --build simplexc/build/cmake --target simplexc_cli objs -j 8
 g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -O2 \
-    native/si/run_plan.cc native/si/run_templates.cc native/si/counter_run_bridge.cc \
+    native/si/run_plan.cc native/si/run_templates.cc native/si/demand_plan.cc \
+    native/si/counter_run_bridge.cc \
     -o "$work/counter_run_bridge.exe"
 PYTHONPATH="$main/tmp/pydeps" PYTHONUTF8=1 python -B native/si/check_counter_run_bridge.py \
     --archive "$main/tmp/si-feedback/counter-v6-02b/request" \

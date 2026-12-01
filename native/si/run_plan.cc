@@ -65,6 +65,7 @@ const char* si_shift(ShiftDirection direction) {
 const char* si_binary(BitOp op) {
     switch (op) {
     case BitOp::add: return "+";
+    case BitOp::multiply: return "*";
     case BitOp::bit_and: return "&";
     case BitOp::bit_or: return "|";
     case BitOp::bit_xor: return "^";

@@ -1,0 +1,225 @@
+"""Check SI port bindings against the read-only RV32IM request 2 archive."""
+
+from collections import Counter, defaultdict
+from dataclasses import replace
+import os
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from services import si_archive, si_port_bindings
+from services.si_port_bindings import (
+    BusDriver,
+    DisconnectedInput,
+    PortBindingRejected,
+    PortBindings,
+    RequestIdentity,
+    ValueDriver,
+)
+
+
+TC_ROOT = Path(os.environ.get('TC_TOOLKIT_ROOT', Path(__file__).resolve().parents[1]))
+RV32IM = TC_ROOT / 'tmp/si-feedback/rv32im-v6-02/request'
+BOARD = 'rv32im'
+REQUEST = 2
+
+
+def family_records(archive: si_archive.RunArchive) -> dict[int, tuple[int, ...]]:
+    return {kind: tuple(i for i, raw in enumerate(archive.records) if raw[0] == kind)
+            for kind in (80, 101)}
+
+
+def blocked_slices(archive: si_archive.RunArchive) -> tuple[int, ...]:
+    by_net = defaultdict(list)
+    for port in archive.ports:
+        by_net[port.net].append(port)
+    return tuple(sorted({port.record_index for port in archive.ports
+                         if archive.records[port.record_index][0] == 101
+                         and fails_original_gate(port, by_net[port.net])}))
+
+
+def fails_original_gate(port: si_archive.RunPort, peers: list[si_archive.RunPort]) -> bool:
+    return (sum(peer.direction == 'out' for peer in peers) != 1
+            or not any(peer.direction == 'in' for peer in peers)
+            or any(peer.bits != port.bits for peer in peers))
+
+
+def local_value(binding, enabled, *, omit_drivers=(), omit_tail=()):
+    if binding.settlement is None:
+        driver, = binding.drivers
+        index = driver.port.record_index
+        return (None if index in omit_drivers else enabled[index]), False, None
+    value, intersection = 0, (1 << binding.bits) - 1
+    for driver in binding.drivers:
+        index = driver.port.record_index
+        if index in enabled and index not in omit_drivers:
+            value |= enabled[index]
+            intersection &= enabled[index]
+    if binding.settlement.owner.record_index in omit_tail:
+        return value, False, None
+    return value, value > intersection, value >= intersection
+
+
+class PortBindingsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not RV32IM.is_dir():
+            raise unittest.SkipTest(f'missing capture: {RV32IM}')
+        cls.archive = si_archive.export_run_archive(RV32IM, board=BOARD, request_index=REQUEST)
+        cls.bindings = PortBindings(RV32IM, board=BOARD, request_index=REQUEST)
+        cls.identity = RequestIdentity.from_archive(cls.archive)
+
+    def net(self, number):
+        return self.bindings.net(number, identity=self.identity)
+
+    def record(self, index):
+        return self.bindings.record(index, identity=self.identity)
+
+    def mutate_statement_evidence(self, *lines):
+        source = self.archive.source.split(b'\n')
+        for line in lines:
+            source[line - 1] = b' ' * len(source[line - 1])
+        archive = replace(self.archive, source=b'\n'.join(source))
+        # Bypass archive authentication only to test its downstream evidence checks.
+        with patch.object(si_port_bindings.si_archive, 'export_run_archive', return_value=archive):
+            return PortBindings(RV32IM, board=BOARD, request_index=REQUEST)
+
+    def test_request_identity_and_unknown_net_are_rejected(self):
+        self.assertEqual(self.bindings.identity, self.identity)
+        for field, value in (('request_index', 4), ('pid', 0), ('session_id', 'other'),
+                             ('generate_sha256', '0' * 64), ('source_sha256', '0' * 64)):
+            with self.subTest(field=field):
+                changed = replace(self.identity, **{field: value})
+                with self.assertRaisesRegex(PortBindingRejected, 'request identity mismatch'):
+                    self.bindings.record(290, identity=changed)
+                with self.assertRaisesRegex(PortBindingRejected, 'request identity mismatch'):
+                    self.bindings.net(2154, identity=changed)
+        with self.assertRaisesRegex(si_archive.Rejected, '未核准'):
+            PortBindings(RV32IM, board=BOARD, request_index=4)
+        for net in (1, 999999):
+            with self.assertRaisesRegex(PortBindingRejected, 'unknown connected net'):
+                self.net(net)
+
+    def test_archived_inventory_of_both_families(self):
+        records = family_records(self.archive)
+        self.assertEqual({kind: len(rows) for kind, rows in records.items()}, {80: 89, 101: 132})
+        blocked = blocked_slices(self.archive)
+        self.assertEqual(len(blocked), 32)
+        focus = set(blocked) | set(records[80])
+        focus_nets = {port.net for port in self.archive.ports
+                      if port.record_index in focus and port.net > 1}
+        self.assertEqual(len(focus_nets), 169)
+        all_indices = set(records[80]) | set(records[101])
+        family_nets = {port.net for port in self.archive.ports
+                       if port.record_index in all_indices and port.net > 1}
+        self.assertEqual(len(family_nets), 265)
+        for net in family_nets:
+            with self.subTest(net=net):
+                binding = self.net(net)
+                raw_ports = {p for p in self.archive.ports if p.net == net}
+                inputs = {p for p in raw_ports if p.direction == 'in'}
+                outputs = raw_ports - inputs
+                self.assertTrue(binding.boundary.complete)
+                self.assertEqual(inputs, {p for r in binding.boundary.readers for p in r.ports}
+                                 | {p.port for p in binding.boundary.passive_inputs})
+                self.assertEqual(outputs, {p.port for p in binding.drivers}
+                                 | {p.port for p in binding.aliases})
+                self.assertFalse({p.port for p in binding.drivers}
+                                 & {p.port for p in binding.aliases})
+        self.assertEqual(len({net for net in focus_nets if self.net(net).aliases}), 17)
+
+        accepted = Counter()
+        rejected = {}
+        buffer_inputs = Counter()
+        for index in sorted(all_indices):
+            with self.subTest(index=index):
+                try:
+                    result = self.record(index)
+                except PortBindingRejected as error:
+                    rejected[index] = str(error)
+                    continue
+                self.assertEqual(result.identity, self.identity)
+                self.assertIn(index, {d.port.record_index for d in result.output.drivers})
+                accepted[result.kind] += 1
+                if result.kind == 80:
+                    if isinstance(result.input, DisconnectedInput):
+                        buffer_inputs['disconnected'] += 1
+                    elif result.input.net.bits == result.output.bits:
+                        buffer_inputs['same width'] += 1
+                    else:
+                        buffer_inputs['width conversion'] += 1
+        self.assertEqual(accepted, {80: 88, 101: 132})
+        self.assertEqual(buffer_inputs, {'disconnected': 10, 'same width': 75, 'width conversion': 3})
+        self.assertEqual(rejected, {
+            208: 'record #208: net 2880 read at line 10307 before settlement at line 10329',
+        })
+
+    def test_known_empty_readers_and_unknown_reader_are_distinct(self):
+        output = self.record(224).output
+        self.assertEqual(output.net, 3281)
+        self.assertTrue(output.boundary.complete)
+        self.assertEqual(output.boundary.readers, ())
+        self.assertEqual(output.boundary.passive_inputs, ())
+        self.assertEqual([s.line for s in output.drivers[0].refresh_stores], [1790])
+        incomplete = self.mutate_statement_evidence(10290, 6314)
+        with self.assertRaisesRegex(PortBindingRejected, 'unknown reader boundary at #212'):
+            incomplete.net(2875, identity=self.identity)
+
+    def test_2875_is_direct_with_parent_alias_and_no_tail(self):
+        net = self.net(2875)
+        driver, = net.drivers
+        alias, = net.aliases
+        self.assertIsInstance(driver, ValueDriver)
+        self.assertEqual((driver.port.record_index, driver.run_definition.line), (198, 10285))
+        self.assertEqual((alias.port.record_index, alias.port.pin), (16, 0))
+        self.assertEqual(alias.descendant_drivers, (driver.port,))
+        self.assertIsNone(net.settlement)
+        self.assertEqual(local_value(net, {198: 1}, omit_tail=(16,)), (1, False, None))
+        self.assertEqual(local_value(net, {198: 1}, omit_drivers=(198,)), (None, False, None))
+        with self.assertRaisesRegex(PortBindingRejected, 'missing or multiple value definitions'):
+            self.mutate_statement_evidence(10285).net(2875, identity=self.identity)
+
+    def test_2880_value_contributions_and_parent_tail_are_independent(self):
+        net = self.net(2880)
+        settlement = net.settlement
+        self.assertIsNotNone(settlement)
+        self.assertEqual([d.port.record_index for d in net.drivers], [197, 168])
+        self.assertEqual([(p.record_index, p.pin) for p in settlement.tail_visits],
+                         [(197, 0), (168, 0), (16, 1)])
+        self.assertEqual(net.aliases[0].port, settlement.owner)
+        self.assertEqual(net.boundary.readers[0].run_value_reads[0].line, 10307)
+        self.assertEqual(settlement.validity.line, 10329)
+        with self.assertRaisesRegex(PortBindingRejected, 'before settlement'):
+            self.record(208)
+        self.assertEqual(local_value(net, {}), (0, False, False))
+        self.assertEqual(local_value(net, {168: 1}), (1, False, True))
+        self.assertEqual(local_value(net, {168: 1}, omit_drivers=(168,)), (0, False, False))
+        self.assertEqual(local_value(net, {197: 1, 168: 1}), (1, False, True))
+        self.assertEqual(local_value(net, {197: 0, 168: 1}), (1, True, True))
+        self.assertEqual(local_value(net, {197: 0, 168: 1}, omit_tail=(16,)), (1, False, None))
+        with self.assertRaisesRegex(PortBindingRejected, 'output #168:0 has no proven'):
+            self.mutate_statement_evidence(10300, 10301).net(2880, identity=self.identity)
+        with self.assertRaisesRegex(PortBindingRejected, 'missing or multiple bus settlement'):
+            self.mutate_statement_evidence(10326, 10327, 10328, 10329).net(
+                2880, identity=self.identity,
+            )
+
+    def test_2154_mixed_drivers_cache_and_settled_reader(self):
+        net = self.net(2154)
+        self.assertEqual([p.port.record_index for p in net.drivers], [54, 56, 55, 28, 3])
+        self.assertEqual(net.settlement.owner.record_index, 3)
+        caches = [(driver.port.record_index, driver.cache.slot, driver.cache.run_write.line,
+                   driver.cache.refresh_load.line)
+                  for driver in net.drivers if isinstance(driver, BusDriver) and driver.cache]
+        self.assertEqual(caches, [(28, 3178, 9627, 5215), (3, 2922, 9638, 5243)])
+        self.assertEqual(self.record(290).input.observed_reader.run_value_reads[0].line, 9647)
+        self.assertEqual(local_value(net, {28: 1}), (1, False, True))
+        self.assertEqual(local_value(net, {28: 1}, omit_drivers=(28,)), (0, False, False))
+        with self.assertRaisesRegex(PortBindingRejected, 'output #28:0 has no proven'):
+            self.mutate_statement_evidence(9624, 9625).net(2154, identity=self.identity)
+        with self.assertRaisesRegex(PortBindingRejected, 'missing or ambiguous cache at load #28'):
+            self.mutate_statement_evidence(9627).net(2154, identity=self.identity)
+
+
+if __name__ == '__main__':
+    unittest.main()

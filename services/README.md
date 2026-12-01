@@ -17,5 +17,12 @@
 | 模块 | 是什么 | 被谁用 |
 |---|---|---|
 | `si_archive.py` | 校验一个 M1 私有归档：身份、摘要、阶段顺序、板匹配、端口完备性 | `circuit_graph`、`hotspot` 后续要读归档时 |
+| `si_port_bindings.py` | 从已验同请求归档绑定 `mode_run` 端口、值驱动、父端别名、收尾、缓存与读者边界 | kind 80 缓冲与 kind 101 切片的离线适配 |
 | `circuit_graph.py` | 归档 → `graph.json` v1、图校验、按节点/网/行号的人读查询 | `tools/circuit_graph.py` |
 | `circuit_graph_html.py` + `circuit_graph_page.html` | 把同一份图渲成单文件离线 HTML | 同上 |
+
+`PortBindings(root, board=..., request_index=...)` 读取并校验原始档案。适配器用
+`RequestIdentity.from_archive(archive)` 从自己的已验输入形成身份，再调用 `record(index, identity=...)`。
+返回值包含输入端、输出网、物理端口和按 SI 行号绑定的读写动作。`net(id, identity=...)`
+可单独查询因输入尚未结算而无法采用的记录所连的网。`ReaderBoundary.complete` 可随空读者集合返回。
+证据不足时查询抛出 `PortBindingRejected`。观察次序取自档案 SI，适配结果仅适用于该请求。

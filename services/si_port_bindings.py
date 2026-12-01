@@ -1,0 +1,544 @@
+"""Port bindings for the observed run and refresh of an approved SI archive."""
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+import re
+import struct
+from typing import Literal
+
+from services import si_archive
+from services.circuit_graph import COMPONENT, WIRE_VAR, WIRE_WRITE
+from services.si_archive import RunArchive, RunPort
+
+
+class PortBindingRejected(si_archive.Rejected):
+    """The requested binding is outside the available evidence."""
+
+
+@dataclass(frozen=True)
+class RequestIdentity:
+    board: str
+    request_index: int
+    session_id: str
+    pid: int
+    exe_sha256: str
+    compiler_sha256: str
+    source_sha256: str
+    generate_sha256: str
+
+    @classmethod
+    def from_archive(cls, archive: RunArchive) -> 'RequestIdentity':
+        return cls(archive.board, archive.request_index, archive.session_id, archive.pid,
+                   archive.exe_sha256, archive.compiler_sha256, archive.source_sha256,
+                   archive.generate_sha256)
+
+
+@dataclass(frozen=True)
+class SourceAction:
+    record_index: int
+    line: int
+
+
+@dataclass(frozen=True)
+class OutputCache:
+    slot: int
+    run_write: SourceAction
+    refresh_load: SourceAction
+
+
+@dataclass(frozen=True)
+class ValueDriver:
+    port: RunPort
+    run_definition: SourceAction
+    refresh_stores: tuple[SourceAction, ...]
+
+
+@dataclass(frozen=True)
+class BusDriver:
+    port: RunPort
+    guard: SourceAction
+    or_update: SourceAction
+    and_update: SourceAction
+    refresh_stores: tuple[SourceAction, ...]
+    cache: OutputCache | None
+
+
+@dataclass(frozen=True)
+class BusSettlement:
+    or_init: SourceAction
+    and_init: SourceAction
+    tail_visits: tuple[RunPort, ...]
+    owner: RunPort
+    conflict: SourceAction
+    halt: SourceAction
+    validity: SourceAction
+
+
+@dataclass(frozen=True)
+class ParentOutputAlias:
+    port: RunPort
+    descendant_drivers: tuple[RunPort, ...]
+
+
+@dataclass(frozen=True)
+class Reader:
+    ports: tuple[RunPort, ...]
+    run_value_reads: tuple[SourceAction, ...]
+    run_validity_reads: tuple[SourceAction, ...]
+    refresh_loads: tuple[SourceAction, ...]
+
+
+@dataclass(frozen=True)
+class PassiveInput:
+    port: RunPort
+    role: Literal['parent', 'probe']
+
+
+@dataclass(frozen=True)
+class ReaderBoundary:
+    """Complete for the observed run region, with passive physical pins kept."""
+
+    readers: tuple[Reader, ...]
+    passive_inputs: tuple[PassiveInput, ...]
+    complete: Literal[True] = field(default=True, init=False)
+
+
+@dataclass(frozen=True)
+class NetBinding:
+    net: int
+    bits: int
+    drivers: tuple[ValueDriver | BusDriver, ...]
+    aliases: tuple[ParentOutputAlias, ...]
+    boundary: ReaderBoundary
+    settlement: BusSettlement | None
+
+
+@dataclass(frozen=True)
+class ConnectedInput:
+    port: RunPort
+    net: NetBinding
+    observed_reader: Reader
+
+
+@dataclass(frozen=True)
+class DisconnectedInput:
+    port: RunPort
+
+
+@dataclass(frozen=True)
+class RecordPortBinding:
+    identity: RequestIdentity
+    record_index: int
+    kind: int
+    input: ConnectedInput | DisconnectedInput
+    output: NetBinding
+
+
+@dataclass(frozen=True)
+class _Descriptor:
+    tag: int
+    primary: tuple[int, int, int]
+
+
+@dataclass(frozen=True)
+class _Statement:
+    action: SourceAction
+    indent: int
+    text: str
+
+
+@dataclass(frozen=True)
+class _Phase:
+    comments: dict[int, SourceAction]
+    names: dict[int, str]
+    late: frozenset[int]
+    statements: tuple[_Statement, ...]
+    outside: str
+
+
+_STATE_LOAD = re.compile(r'load\(<U(\d+)>, #SIMULATION_STATE \+ (\d+)\)')
+_STATE_STORE = re.compile(r'^store\(#SIMULATION_STATE \+ (\d+), ')
+_VALIDITY = re.compile(r'\bzid(\d+)\b')
+_ACCUMULATOR = re.compile(r'\band_field_id(\d+)\b')
+_FAMILY_NAMES = {80: 'com_cc_input_buffer', 101: 'com_static_indexer'}
+_PASSIVE_INPUTS: dict[tuple[int, str], Literal['parent', 'probe']] = {
+    (78, 'com_custom'): 'parent',
+    (84, 'com_probe_wire_bit'): 'probe',
+    (85, 'com_probe_wire_word'): 'probe',
+}
+
+
+def _require(condition: bool, reason: str) -> None:
+    if not condition:
+        raise PortBindingRejected(reason)
+
+
+def _descriptors(root: Path, archive: RunArchive) -> dict[RunPort, _Descriptor]:
+    seq = dict(archive.events)['generate_enter']
+    generate = si_archive.read_file(root / f'e-{seq}.bin', si_archive.FILE_LIMIT)
+    _require(si_archive.sha(generate) == archive.generate_sha256,
+             'generate_enter identity mismatch')
+    blob = generate[si_archive.HEADER.size:]
+    offset = 96 + len(archive.records) * si_archive.STRIDE
+    ports = iter(archive.ports)
+    descriptors = {}
+    # The exporter checks block coverage and bounds before this digest-bound read.
+    while offset < len(blob):
+        index, side, _, length = struct.unpack_from('<IBBH', blob, offset)
+        offset += 12
+        for pin in range(length):
+            port = next(ports)
+            net, extent, variant = struct.unpack_from('<QQB', blob, offset + 8)
+            bits, = struct.unpack_from('<Q', blob, offset + 0x38)
+            _require(port == RunPort(index, 'out' if side else 'in', pin, net, bits),
+                     f'generate_enter port mismatch at #{index}:{side}:{pin}')
+            descriptors[port] = _Descriptor(blob[offset], (net, extent, variant))
+            offset += 0x50
+    return descriptors
+
+
+def _phase(archive: RunArchive, mode: Literal['run', 'refresh']) -> _Phase:
+    start, stop = archive.run_span if mode == 'run' else archive.refresh_span
+    mode_start, mode_stop = si_archive.mode_bounds(archive.source, mode)
+    outside = (archive.source[mode_start:start] + b'\n'
+               + archive.source[stop:mode_stop]).decode('utf-8')
+    first = archive.source.count(b'\n', 0, start) + 1
+    comments = {}
+    names = {}
+    late = set()
+    statements = []
+    record = None
+    for line, raw in enumerate(archive.source[start:stop].decode('utf-8').split('\n'), first):
+        if match := COMPONENT.fullmatch(raw.rstrip('\r')):
+            record = int(match[1])
+            _require(record < len(archive.records) and record not in comments,
+                     f'{mode}:{line} has duplicate or unknown record #{record}')
+            _, permanent_id = si_archive.component(archive.records[record])
+            _require(permanent_id == int(match[4]),
+                     f'{mode}:{line} has wrong permanent ID for #{record}')
+            comments[record] = SourceAction(record, line)
+            names[record] = match[2]
+            if raw.split()[4] == 'LATE':
+                late.add(record)
+        elif (text := raw.strip()) and not text.startswith('//'):
+            if record is None:
+                raise PortBindingRejected(f'{mode}:{line} has no record owner')
+            statements.append(_Statement(SourceAction(record, line),
+                                         len(raw) - len(raw.lstrip()), text))
+    _require(comments.keys() == set(range(len(archive.records))),
+             f'{mode} lacks a complete observed record order')
+    return _Phase(comments, names, frozenset(late), tuple(statements), outside)
+
+
+def _ancestors(archive: RunArchive) -> tuple[frozenset[int], ...]:
+    by_id = defaultdict(list)
+    for index, raw in enumerate(archive.records):
+        _, permanent_id = si_archive.component(raw)
+        if permanent_id:
+            by_id[permanent_id].append(index)
+    parents = []
+    for index, raw in enumerate(archive.records):
+        parent_id, = struct.unpack_from('<q', raw, 0x10)
+        hits = by_id.get(parent_id, [])
+        _require(parent_id == 0 or len(hits) == 1,
+                 f'unknown parent of #{index}')
+        parents.append(hits[0] if hits else None)
+    result = []
+    for index, parent in enumerate(parents):
+        ancestors = set()
+        while parent is not None:
+            _require(parent != index and parent not in ancestors,
+                     f'cyclic parent chain of #{index}')
+            ancestors.add(parent)
+            parent = parents[parent]
+        result.append(frozenset(ancestors))
+    return tuple(result)
+
+
+class PortBindings:
+    """Query port evidence for subordinate run templates by request identity.
+
+    Run line numbers order observed actions. The archive omits preorder indices.
+    """
+
+    def __init__(self, root: Path, *, board: str, request_index: int):
+        archive = si_archive.export_run_archive(root, board=board, request_index=request_index)
+        self._identity = RequestIdentity.from_archive(archive)
+        self._kinds = tuple(raw[0] for raw in archive.records)
+        self._descriptors = _descriptors(root, archive)
+        self._ancestors = _ancestors(archive)
+        self._run = _phase(archive, 'run')
+        self._refresh = _phase(archive, 'refresh')
+        self._by_net: dict[int, list[RunPort]] = defaultdict(list)
+        self._by_record: dict[int, list[RunPort]] = defaultdict(list)
+        for port in archive.ports:
+            self._by_net[port.net].append(port)
+            self._by_record[port.record_index].append(port)
+        self._run_lines = {statement.action.line: statement for statement in self._run.statements}
+        self._run_mentions: dict[int, list[_Statement]] = defaultdict(list)
+        self._refresh_loads: dict[int, list[_Statement]] = defaultdict(list)
+        self._refresh_stores: dict[int, list[_Statement]] = defaultdict(list)
+        self._run_cache: dict[int, list[_Statement]] = defaultdict(list)
+        for statement in self._run.statements:
+            ids = (WIRE_VAR.findall(statement.text) + _VALIDITY.findall(statement.text)
+                   + _ACCUMULATOR.findall(statement.text))
+            for net in set(map(int, ids)):
+                self._run_mentions[net].append(statement)
+            if '// Output cache' in statement.text:
+                self._run_cache[statement.action.record_index].append(statement)
+        for statement in self._refresh.statements:
+            for slot in {int(match[2]) for match in _STATE_LOAD.finditer(statement.text)}:
+                self._refresh_loads[slot].append(statement)
+            if match := _STATE_STORE.match(statement.text):
+                self._refresh_stores[int(match[1])].append(statement)
+
+    @property
+    def identity(self) -> RequestIdentity:
+        return self._identity
+
+    def _check_identity(self, identity: RequestIdentity) -> None:
+        _require(identity == self._identity, 'port binding request identity mismatch')
+
+    def net(self, net: int, *, identity: RequestIdentity) -> NetBinding:
+        self._check_identity(identity)
+        try:
+            return self._net(net)
+        except PortBindingRejected as error:
+            raise PortBindingRejected(f'net {net}: {error}') from error
+
+    def record(self, record_index: int, *, identity: RequestIdentity) -> RecordPortBinding:
+        self._check_identity(identity)
+        try:
+            return self._record(record_index)
+        except PortBindingRejected as error:
+            raise PortBindingRejected(f'record #{record_index}: {error}') from error
+
+    def _record(self, record_index: int) -> RecordPortBinding:
+        _require(0 <= record_index < len(self._kinds), 'unknown record index')
+        kind = self._kinds[record_index]
+        _require(kind in _FAMILY_NAMES, f'unsupported record kind {kind}')
+        _require(self._run.names[record_index] == self._refresh.names[record_index]
+                 == _FAMILY_NAMES[kind] and record_index not in self._run.late,
+                 'unsupported observed record action')
+        ports = self._by_record[record_index]
+        _require([(port.direction, port.pin) for port in ports] == [('in', 0), ('out', 0)],
+                 'unsupported input/output shape')
+        input_port, output_port = ports
+        bound_input: ConnectedInput | DisconnectedInput
+        if input_port.net == 1:
+            _require(kind == 80 and input_port.bits == 0
+                     and self._descriptors[input_port] == _Descriptor(0, (1, 256, 1)),
+                     'unsupported disconnected input')
+            bound_input = DisconnectedInput(input_port)
+        else:
+            net = self.net(input_port.net, identity=self.identity)
+            readers = [reader for reader in net.boundary.readers if input_port in reader.ports]
+            _require(len(readers) == 1 and bool(readers[0].run_value_reads),
+                     f'net {net.net} has no observed input read')
+            reader = readers[0]
+            if net.settlement is not None:
+                first_read = min(action.line for action in reader.run_value_reads
+                                 + reader.run_validity_reads)
+                _require(net.settlement.validity.line < first_read,
+                         f'net {net.net} read at line {first_read} before settlement '
+                         f'at line {net.settlement.validity.line}')
+            bound_input = ConnectedInput(input_port, net, reader)
+        output = self.net(output_port.net, identity=self.identity)
+        _require(any(driver.port == output_port for driver in output.drivers),
+                 f'net {output.net} has no observed value publication by this record')
+        return RecordPortBinding(self.identity, record_index, kind, bound_input, output)
+
+    def _net(self, net: int) -> NetBinding:
+        ports = self._by_net.get(net, [])
+        _require(net > 1 and bool(ports), 'unknown connected net')
+        bits_set = {port.bits for port in ports}
+        _require(len(bits_set) == 1 and all(1 <= bits <= 64 for bits in bits_set),
+                 'unknown connected net width')
+        bits, = bits_set
+        descriptors = {self._descriptors[port] for port in ports}
+        _require(len(descriptors) == 1, 'incompatible port descriptors')
+        descriptor, = descriptors
+        _require(descriptor.tag in (0, 1), 'unknown port tag')
+        _require(not re.search(rf'\b(?:vid|zid|and_field_id){net}\b', self._run.outside),
+                 'wire use outside observed run region')
+        _require(not re.search(rf'#SIMULATION_STATE \+ {net}\b', self._refresh.outside),
+                 'state access outside observed refresh region')
+        outputs = sorted((port for port in ports if port.direction == 'out'),
+                         key=lambda port: (self._run.comments[port.record_index].line, port.pin))
+        definitions = []
+        updates = []
+        for statement in self._run_mentions[net]:
+            if (write := WIRE_WRITE.match(statement.text)) and int(write[1]) == net:
+                if statement.text.startswith(f'var vid{net} = U{bits} '):
+                    definitions.append(statement)
+                elif write[2] == '|=':
+                    updates.append(statement)
+                else:
+                    raise PortBindingRejected(f'unrecognized value write at {statement.action.line}')
+        _require(len(definitions) == 1, 'missing or multiple value definitions')
+        definition, = definitions
+        if descriptor.tag == 0:
+            _require(not updates, 'unexpected bus contribution on direct net')
+            _require(not re.search(rf'\b(?:vid|zid|and_field_id){net}\b',
+                                   definition.text.split('=', 1)[1]),
+                     'direct definition depends on its own net')
+            port = self._writer_port(outputs, definition)
+            stores = self._driver_stores(net, port)
+            _require(not self._run_cache[port.record_index], 'unknown direct driver cache timing')
+            drivers: tuple[ValueDriver | BusDriver, ...] = (
+                ValueDriver(port, definition.action, stores),
+            )
+            settlement = None
+            internal = {definition.action}
+            ready = definition.action.line
+        else:
+            drivers, settlement, internal = self._bus(net, bits, outputs, definition, updates)
+            ready = settlement.and_init.line
+        aliases = self._aliases(outputs, drivers)
+        _require({row.action.record_index for row in self._refresh_stores[net]}
+                 == {driver.port.record_index for driver in drivers},
+                 'refresh publisher set differs from run drivers')
+        boundary = self._boundary(net, [port for port in ports if port.direction == 'in'],
+                                  internal, ready, settlement)
+        return NetBinding(net, bits, drivers, aliases, boundary, settlement)
+
+    @staticmethod
+    def _writer_port(outputs: list[RunPort], statement: _Statement) -> RunPort:
+        matches = [port for port in outputs if port.record_index == statement.action.record_index]
+        _require(len(matches) == 1, f'value write has no unique output pin at {statement.action.line}')
+        return matches[0]
+
+    def _driver_stores(self, net: int, port: RunPort) -> tuple[SourceAction, ...]:
+        stores = tuple(s.action for s in self._refresh_stores[net]
+                       if s.action.record_index == port.record_index)
+        _require(bool(stores), f'driver #{port.record_index} has no refresh publication')
+        return stores
+
+    def _aliases(self, outputs: list[RunPort], drivers: tuple[ValueDriver | BusDriver, ...]
+                 ) -> tuple[ParentOutputAlias, ...]:
+        driver_ports = tuple(driver.port for driver in drivers)
+        aliases = []
+        for port in outputs:
+            if port in driver_ports:
+                continue
+            index = port.record_index
+            descendants = tuple(driver for driver in driver_ports
+                                if index in self._ancestors[driver.record_index])
+            _require(self._kinds[index] == 78 and bool(descendants),
+                     f'output #{index}:{port.pin} has no proven value or alias role')
+            aliases.append(ParentOutputAlias(port, descendants))
+        return tuple(aliases)
+
+    def _neighbor(self, statement: _Statement, delta: int, pattern: str,
+                  indent: int = 0) -> _Statement:
+        line = statement.action.line + delta
+        neighbor = self._run_lines.get(line)
+        if (neighbor is None or neighbor.action.record_index != statement.action.record_index
+                or neighbor.indent != statement.indent + indent
+                or re.fullmatch(pattern, neighbor.text) is None):
+            raise PortBindingRejected(f'unsupported surrounding statement at run line {line}')
+        return neighbor
+
+    def _bus(self, net: int, bits: int, outputs: list[RunPort], definition: _Statement,
+             updates: list[_Statement],
+             ) -> tuple[tuple[BusDriver, ...], BusSettlement, set[SourceAction]]:
+        vid, accum, zid = f'vid{net}', f'and_field_id{net}', f'zid{net}'
+        _require(definition.text == f'var {vid} = U{bits} 0' and bool(updates),
+                 'missing bus initialization or contribution')
+        and_init = self._neighbor(definition, 1, rf'var {accum} = ~{vid}')
+        conflicts = [s for s in self._run_mentions[net] if s.text == f'if {vid} > {accum} {{']
+        _require(len(conflicts) == 1, 'missing or multiple bus settlement actions')
+        conflict, = conflicts
+        halt = self._neighbor(conflict, 1, r'halt\(\)', 4)
+        self._neighbor(conflict, 2, r'\}')
+        validity = self._neighbor(conflict, 3, rf'let {zid} = {vid} >= {accum}')
+        owner = self._writer_port(outputs, conflict)
+        _require(owner == outputs[-1], 'bus settlement is not at last tagged output visit')
+        _require(self._writer_port(outputs, definition) == self._writer_port(outputs, updates[0]),
+                 'first bus driver does not initialize accumulator')
+        drivers = []
+        internal = {definition.action, and_init.action, conflict.action, validity.action}
+        for update in updates:
+            port = self._writer_port(outputs, update)
+            _require(and_init.action.line < update.action.line < conflict.action.line,
+                     f'contribution outside accumulation at line {update.action.line}')
+            guard = self._neighbor(update, -1, r'if \(U1 .+\) != 0 \{', -4)
+            rhs = update.text.split('|=', 1)[1].strip()
+            _require(rhs.startswith(f'U{bits} '), 'bus contribution width mismatch')
+            and_update = self._neighbor(update, 1, rf'{accum} &=\s+{re.escape(rhs)}')
+            self._neighbor(update, 2, r'\}', -4)
+            stores = self._driver_stores(net, port)
+            cache = self._cache(port, update, conflict)
+            drivers.append(BusDriver(port, guard.action, update.action, and_update.action,
+                                     stores, cache))
+            _require(not re.search(rf'\b(?:{vid}|{zid}|{accum})\b', rhs),
+                     'bus contribution reads its own net')
+            internal.update((update.action, and_update.action))
+        _require(len({driver.port for driver in drivers}) == len(drivers),
+                 'multiple contributions by one output pin')
+        settlement = BusSettlement(definition.action, and_init.action, tuple(outputs),
+                                   owner, conflict.action, halt.action, validity.action)
+        return tuple(drivers), settlement, internal
+
+    def _cache(self, port: RunPort, update: _Statement, conflict: _Statement) -> OutputCache | None:
+        index = port.record_index
+        statements = self._run_cache[index]
+        if self._kinds[index] != 54:
+            _require(not statements, f'unknown cache at driver #{index}')
+            return None
+        _require(len(statements) == 1, f'missing or ambiguous cache at load #{index}')
+        write, = statements
+        match = re.fullmatch(rf'store\(#SIMULATION_STATE \+ (\d+), value_{index}\) // Output cache',
+                             write.text)
+        if match is None:
+            raise PortBindingRejected(f'unrecognized output cache at load #{index}')
+        slot = int(match[1])
+        _require(write.indent == update.indent - 4
+                 and update.action.line + 2 < write.action.line < conflict.action.line,
+                 f'output cache timing differs at load #{index}')
+        loads = tuple(s.action for s in self._refresh_loads[slot]
+                      if s.action.record_index == index
+                      and f'load(<U{port.bits}>, #SIMULATION_STATE + {slot})' in s.text)
+        _require(len(loads) == 1, f'no unique refresh replay of load #{index} cache')
+        return OutputCache(slot, write.action, loads[0])
+
+    def _boundary(self, net: int, inputs: list[RunPort], internal: set[SourceAction],
+                  ready: int, settlement: BusSettlement | None) -> ReaderBoundary:
+        pins: dict[int, list[RunPort]] = defaultdict(list)
+        for port in inputs:
+            pins[port.record_index].append(port)
+        reads: dict[int, list[SourceAction]] = defaultdict(list)
+        validity_reads: dict[int, list[SourceAction]] = defaultdict(list)
+        refresh_reads: dict[int, list[SourceAction]] = defaultdict(list)
+        for statement in self._run_mentions[net]:
+            action = statement.action
+            if action in internal:
+                continue
+            _require(str(net) not in _ACCUMULATOR.findall(statement.text)
+                     and not statement.text.startswith((f'let zid{net} =', f'var zid{net} =')),
+                     f'unknown bus state access at {action.line}')
+            _require(action.record_index in pins and action.line > ready,
+                     f'unbound or unpublished run read at {action.line}')
+            if str(net) in WIRE_VAR.findall(statement.text):
+                reads[action.record_index].append(action)
+            if str(net) in _VALIDITY.findall(statement.text):
+                _require(settlement is not None and settlement.validity.line < action.line,
+                         f'validity read before settlement at {action.line}')
+                validity_reads[action.record_index].append(action)
+        for statement in self._refresh_loads[net]:
+            action = statement.action
+            _require(action.record_index in pins, f'unbound refresh read at {action.line}')
+            refresh_reads[action.record_index].append(action)
+        readers = []
+        passive = []
+        for index, ports in pins.items():
+            if reads[index] or validity_reads[index] or refresh_reads[index]:
+                readers.append(Reader(tuple(ports), tuple(reads[index]),
+                                      tuple(validity_reads[index]), tuple(refresh_reads[index])))
+                continue
+            role = _PASSIVE_INPUTS.get((self._kinds[index], self._run.names[index]))
+            if role is None:
+                raise PortBindingRejected(f'unknown reader boundary at #{index}')
+            passive.extend(PassiveInput(port, role) for port in ports)
+        return ReaderBoundary(tuple(readers), tuple(passive))

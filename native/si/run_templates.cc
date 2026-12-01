@@ -90,6 +90,11 @@ struct Net {
 
 constexpr std::uint32_t unconnected_net = 1;
 
+bool supports_unread_u2_u1_output(Kind kind, std::uint32_t pin) {
+    return (kind == Kind::equal_word && pin == 0) || (kind == Kind::add_word && pin == 1) ||
+           (kind == Kind::decoder_2 && pin < 4) || (kind == Kind::decoder_3 && pin < 8);
+}
+
 bool is_constant_source(Kind kind) {
     return kind == Kind::off || kind == Kind::on || kind == Kind::constant || kind == Kind::static_value;
 }
@@ -523,10 +528,21 @@ private:
     }
 
     void publish(std::uint32_t pin, ValueId value) {
-        auto& net = nets_.at(output_net(pin));
+        const auto id = output_net(pin);
+        auto& net = nets_.at(id);
         require(net.drivers.size() == 1 && net.emitted_drivers == 0, "unexpected shared output net");
-        require(net.bits == static_cast<std::uint32_t>(graph_.definitions.at(value.index).width),
-                "template output width mismatch");
+        const auto width = graph_.definitions.at(value.index).width;
+        if (net.bits == 2 && width == Width::u1 &&
+            supports_unread_u2_u1_output(kind(action_.record_index), pin)) {
+            const auto boundary = output_boundaries_.find({action_.record_index, pin});
+            require(boundary != output_boundaries_.end() && boundary->second.closed() &&
+                    net.readers.empty() && std::ranges::count(graph_.request.ports, id, &Port::net) == 1,
+                    "U2 output carrying U1 requires a proven empty reader boundary");
+            // A value published on the physical port must fit its declared width.
+            value = define(Width::u2, Convert{value});
+        } else {
+            require(net.bits == static_cast<std::uint32_t>(width), "template output width mismatch");
+        }
         net.value = value;
         ++net.emitted_drivers;
         bind_output_boundary(pin, value);
@@ -596,14 +612,6 @@ private:
         const auto output_bits = nets_.at(output_net(0)).bits;
         auto data_bits = output_bits;
         if (comparison(op)) {
-            if (op == PureOp::equal && output_bits == 2) {
-                const auto boundary = output_boundaries_.find({action_.record_index, 0});
-                require(boundary != output_boundaries_.end() && boundary->second.closed() &&
-                        nets_.at(output_net(0)).readers.empty(),
-                        "U2 equality output requires a proven empty reader boundary");
-            } else {
-                require(output_bits == 1, "template output width mismatch");
-            }
             data_bits = std::max(input_port(0).bits, input_port(1).bits);
         }
         require(data_bits > 0 && std::ranges::find(rule.data_widths, data_bits) != rule.data_widths.end(),
@@ -644,8 +652,6 @@ private:
             result = define(width, Select{read_pin(0, Width::u1), read(2), read(1)});
             break;
         }
-        // The comparison itself produces U1 even when its unused port allocates U2.
-        if (op == PureOp::equal && output_bits == 2) result = define(static_cast<Width>(output_bits), Convert{result});
         publish(0, result);
     }
 

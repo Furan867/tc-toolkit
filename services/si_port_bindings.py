@@ -174,6 +174,7 @@ _STATE_STORE = re.compile(r'^store\(#SIMULATION_STATE \+ (\d+), ')
 _VALIDITY = re.compile(r'\bzid(\d+)\b')
 _ACCUMULATOR = re.compile(r'\band_field_id(\d+)\b')
 _FAMILY_NAMES = {80: 'com_cc_input_buffer', 101: 'com_static_indexer'}
+_UNREAD_U2_U1_OUTPUTS = {26: (0,), 30: (1,), 44: range(4), 45: range(8)}
 _PASSIVE_INPUTS: dict[tuple[int, str], Literal['parent', 'probe']] = {
     (78, 'com_custom'): 'parent',
     (84, 'com_probe_wire_bit'): 'probe',
@@ -424,14 +425,17 @@ class PortBindings:
                  'state access outside observed refresh region')
         outputs = sorted((port for port in ports if port.direction == 'out'),
                          key=lambda port: (self._run.comments[port.record_index].line, port.pin))
+        unread_u2_pin = (descriptor.tag == 0 and bits == 2 and len(outputs) == 1
+                         and outputs[0].pin in _UNREAD_U2_U1_OUTPUTS.get(
+                             self._kinds[outputs[0].record_index], ()))
         definitions = []
         updates = []
         for statement in self._run_mentions[net]:
             if (write := WIRE_WRITE.match(statement.text)) and int(write[1]) == net:
-                narrow_equal = (descriptor.tag == 0 and bits == 2
-                                and self._kinds[statement.action.record_index] == 26
-                                and statement.text.startswith(f'var vid{net} = U1 '))
-                if statement.text.startswith(f'var vid{net} = U{bits} ') or narrow_equal:
+                unread_u2_candidate = (unread_u2_pin
+                                       and statement.action.record_index == outputs[0].record_index
+                                       and statement.text.startswith(f'var vid{net} = U1 '))
+                if statement.text.startswith(f'var vid{net} = U{bits} ') or unread_u2_candidate:
                     definitions.append(statement)
                 elif write[2] == '|=':
                     updates.append(statement)
@@ -464,12 +468,12 @@ class PortBindings:
         boundary = self._boundary(net, [port for port in ports if port.direction == 'in'],
                                   internal, ready, settlement)
         if not definition.text.startswith(f'var vid{net} = U{bits} '):
-            _require(not boundary.readers and not any(port.direction == 'in' for port in ports),
-                     'width-mismatched comparison output has readers')
-            _require(len(outputs) == 1 and len(self._refresh_stores[net]) == 1
+            _require(not boundary.readers and not boundary.passive_inputs,
+                     'U2 output carrying U1 has readers')
+            _require(len(self._refresh_stores[net]) == 1
                      and self._refresh_stores[net][0].text
                      == f'store(#SIMULATION_STATE + {net}, U1 (value_id{net}))',
-                     'width-mismatched comparison output has unknown refresh publication')
+                     'U2 output carrying U1 has unknown refresh publication')
         return NetBinding(self.identity, net, bits, drivers, aliases, boundary,
                           settlement)
 

@@ -190,6 +190,44 @@ class PortBindingsTest(unittest.TestCase):
                 with self.assertRaisesRegex(PortBindingRejected, 'no refresh publication'):
                     incomplete.net(number, identity=self.identity)
 
+    def test_unread_u2_arithmetic_ports_require_u1_run_and_refresh(self):
+        for record, pin, number in ((331, 1, 3333), (416, 0, 3337), (166, 2, 3265)):
+            with self.subTest(record=record, pin=pin):
+                net = self.net(number)
+                driver, = net.drivers
+                self.assertEqual((driver.port.record_index, driver.port.pin, net.bits),
+                                 (record, pin, 2))
+                self.assertEqual(net.boundary.readers, ())
+                self.assertEqual(net.boundary.passive_inputs, ())
+                refresh, = driver.refresh_stores
+                source = self.archive.source.split(b'\n')
+                original = source[refresh.line - 1]
+                changed = original.replace(b', U1 (', b', U2 (')
+                self.assertNotEqual(changed, original)
+                source[refresh.line - 1] = changed
+                with self.assertRaisesRegex(PortBindingRejected, 'unknown refresh publication'):
+                    self.replace_source_evidence(source).net(number, identity=self.identity)
+                with self.assertRaisesRegex(PortBindingRejected, 'no refresh publication'):
+                    self.mutate_statement_evidence(refresh.line).net(number, identity=self.identity)
+
+                source = self.archive.source.split(b'\n')
+                run_line = driver.run_definition.line - 1
+                original = source[run_line]
+                source[run_line] = original.replace(b' = U1 ', b' = U3 ')
+                self.assertNotEqual(source[run_line], original)
+                with self.assertRaisesRegex(PortBindingRejected, 'unrecognized value write'):
+                    self.replace_source_evidence(source).net(number, identity=self.identity)
+
+        reader, = self.net(1741).boundary.readers
+        line = reader.run_value_reads[0].line
+        source = self.archive.source.split(b'\n')
+        original = source[line - 1]
+        changed = original.replace(b'vid1741', b'vid3265')
+        self.assertNotEqual(changed, original)
+        source[line - 1] = changed
+        with self.assertRaisesRegex(PortBindingRejected, 'unbound or unpublished run read'):
+            self.replace_source_evidence(source).net(3265, identity=self.identity)
+
     def test_2875_is_direct_with_parent_alias_and_no_tail(self):
         net = self.net(2875)
         driver, = net.drivers

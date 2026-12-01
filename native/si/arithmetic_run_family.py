@@ -1,7 +1,7 @@
 #!python3
 """Reference expressions and numeric oracles for archived add, mul and decoder pins."""
 
-from check_run_families import FamilySpec, mask, require
+from check_run_families import FamilySpec, Rejected, mask, require
 
 
 ADD = 30
@@ -112,6 +112,26 @@ def check_run_reference(row, body):
 
 def check_refresh_reference(row, body):
     _check_reference(row, body, refresh=True)
+
+
+def check_mutants(work, cli, selection, source, families):
+    from check_run_families import compile_fixture, expected_outputs, run_state_page
+
+    for name, before, after, kind, pin, count in (
+            ('wrong-carry-bit', ' >> 32)', ' >> 31)', ADD, 1, 7),
+            ('wrong-inhibit-sentinel', 'U8 (8)', 'U8 (0)', DECODER_3, 0, 1)):
+        require(source.count(before) == count, f'{name}: missing or ambiguous mutation target')
+        targets = [f'#{row.index} pin {pin}: ' for row in selection.records if row.kind == kind]
+        dll = compile_fixture(work, cli, name, source.replace(before, after))
+        try:
+            run_state_page(dll, selection, name,
+                           lambda values: expected_outputs(selection, values, families))
+        except Rejected as error:
+            require(any(target in str(error) for target in targets),
+                    f'{name}: unexpected mutant failure: {error}')
+            print(f'PASS rejected O2 mutation: {error}', flush=True)
+        else:
+            raise Rejected(f'{name}: numerical oracle accepted the mutation')
 
 
 FAMILIES = {

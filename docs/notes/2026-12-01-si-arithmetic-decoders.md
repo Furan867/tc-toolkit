@@ -18,11 +18,11 @@ EXE 离线复核使用同归档 `game/Turing Complete.exe`。`objdump -d` 在 `0
 ```sh
 main=D:/home/code-proj/Agent/proj/tc/tc-toolkit
 PYTHONPATH="$main/tmp/pydeps" python -X utf8 -B native/si/test_arithmetic_run_family.py \
-    --normalized-packet --run "$main/tmp/si-feedback/rv32im-v6-02" \
+    --run "$main/tmp/si-feedback/rv32im-v6-02" \
     --cli "$main/simplexc/build/simplexc_cli.exe" \
-    --work tmp/shared-run/arithmetic/review
+    --work "$main/tmp/shared-run/release-arithmetic/review"
 ```
 
-`--normalized-packet` 适用于共用语义宽度入口接入前的验收。脚本先校验原始端口、run 与 refresh，然后在送入原生测试驱动的包中仅对 10 个已证无 peer 的输出用 U1。接入后去掉该参数，复验原始端口包。
+共用驱动保留全部 53 个原始引脚，逐条结果写入 `o2/records.tsv`。10 个物理 U2 输出经同请求 run、refresh 和空读者边界核定后按 U1 计算，再以 U2 发布。带读者、证据缺失或宽度出错的包会拒绝。
 
-归档 run 正文和共用图发射分别由固定 simplexc/O2 编译。输入覆盖单比特、最高位、全一和确定性随机向量，另穷举 3 路译码地址与禁止信号的 16 种组合，以及 #331 的进位使能翻转。读回每个输出和整页。原始包路径将逐记录结果写入 `o2/records.tsv`。
+归档 run 正文和共用图发射分别由固定 simplexc/O2 编译，各核对 10 条记录的 27 个输出与 102 组整页。输入覆盖单比特、最高位、全一和确定性随机向量，另穷举 3 路译码地址与禁止信号的 16 种组合，以及 #331 的进位翻转。20 条 run/refresh 正文变异均拒绝。O2 数值判据另以错进位位号和错禁止分支值验证。

@@ -91,6 +91,28 @@ def check_isolated_maker(archive, driver, work, cli, row, bindings, reference, d
     print(f'PASS #{index} {name}: pin bytes {bytes(pins).hex(" ")} -> {actual:#x}; reversed -> {wrong:#x}')
 
 
+def check_splitter_origins(archive, driver, work, selection, bindings):
+    index = 154
+    row, = (row for row in selection.records if row.index == index)
+    isolated = project((row,), {index}, bindings, {})
+    packet = work / 'splitter-154.prepared'
+    packet.write_text(prepared_text(archive, isolated), encoding='ascii', newline='\n')
+    plain = subprocess.run([driver, packet], capture_output=True, timeout=20)
+    require(plain.returncode == 0, f'#{index}: isolated graph rejected: {plain.stderr!r}')
+    region, values = emitted_region(plain.stdout.decode('ascii'), isolated)
+    require(isolated.external == {1613: 8} and region[0] == 'let runv0 = U8 (runin1613)'
+            and values == list(range(1, 9)), f'#{index}: wrong external read or output mapping')
+
+    origins = work / 'splitter-154.origins'
+    reported = subprocess.run([driver, packet, '--origins', origins], capture_output=True,
+                              timeout=20)
+    require(reported.returncode == 0 and reported.stdout == plain.stdout,
+            f'#{index}: origin report changed the emitted region: {reported.stderr!r}')
+    expected = ''.join(f'{value} {index}\n' for value in range(9)).encode('ascii')
+    require(origins.read_bytes() == expected, f'#{index}: incorrect definition origins or order')
+    print(f'PASS #{index}: original-order origins include the external read and all eight outputs')
+
+
 def check_bad_shape(archive, driver, work, selection, bindings):
     for kind in sorted({row.kind for row in selection.records}):
         row = next(record for record in selection.records if record.kind == kind)
@@ -153,6 +175,7 @@ def execute(args):
         row = next(record for record in records if record.index == index)
         check_isolated_maker(candidate_archive, driver, work, cli, row, bindings, reference, denied)
     check_bad_shape(candidate_archive, driver, work, selection, bindings)
+    check_splitter_origins(candidate_archive, driver, work, selection, bindings)
     print(f'PASS packing: requested={len(indices)} executed={len(selection.records)} rejected={len(denied)}')
     if args.require_complete and denied:
         raise Rejected(f'{len(denied)} selected records cannot be emitted')

@@ -132,6 +132,8 @@ PYTHONPATH="$tc_main/tmp/pydeps" python -X utf8 -B native/si/check_run_families.
 
 将注册模块所在目录加入 `PYTHONPATH`。使用同一入口的 `--registry MODULE --selection KIND[,KIND...] --expected-count N`，已知拒因可用 `--expect-rejection RECORD=REASON` 固定。每个已观测输出要求同请求的发布与读者证据。段外 run 读者以及 refresh 读者保留在边界中。C++ 驱动拒绝有副作用的图。两路 O2 执行分别核对数值和整页字节。
 
+`run_family_test PREPARED --origins PATH` 另按已验证的原序写出无标题的 `valueId recordIndex` 文件，包含外部读取和中间定义。标准输出仍是逐 pin 的 `RESULT` 与发射区域。
+
 ## RV32IM 打包族复跑
 
 ```sh

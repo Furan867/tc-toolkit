@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <string_view>
 #include <utility>
 
 namespace {
@@ -11,7 +12,20 @@ using namespace tc::si;
 using namespace tc::si::test_input;
 using Pin = std::pair<std::uint32_t, std::uint32_t>;
 
-void emit_fixture(std::istream& input) {
+void write_origins(const char* path, const SemanticGraph& graph) {
+    std::ofstream output;
+    output.exceptions(std::ios::failbit | std::ios::badbit);
+    output.open(path, std::ios::binary);
+    for (const auto& step : graph.original_order) {
+        const auto id = std::get<ValueId>(step);
+        const auto& definition = graph.definitions.at(id.index);
+        require(definition.id == id, "origin report definition index mismatch");
+        output << id.index << ' ' << definition.origin.record_index << '\n';
+    }
+    output.close();
+}
+
+void emit_fixture(std::istream& input, const char* origins_path) {
     auto request = read_prepared_request(input, 4096, 16384);
     RunTemplateBindings bindings{request.identity, {}, {}, {}, {}};
     require(request.state_slots.empty(), "family fixture cannot observe state effects");
@@ -76,15 +90,17 @@ void emit_fixture(std::istream& input) {
         }
     }
     result += emit_run(graph, original_plan(graph));
+    if (origins_path) write_origins(origins_path, graph);
     std::cout << result;
 }
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 2, "usage: run_family_test PREPARED");
+        require(argc == 2 || (argc == 4 && std::string_view(argv[2]) == "--origins"),
+                "usage: run_family_test PREPARED [--origins PATH]");
         std::ifstream input(argv[1]);
-        emit_fixture(input);
+        emit_fixture(input, argc == 4 ? argv[3] : nullptr);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAIL family fixture: " << error.what() << '\n';

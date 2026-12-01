@@ -31,6 +31,9 @@ FLAGS = ['-std=c++20', '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-O2']
 SI_LABELS = {80: 'com_cc_input_buffer', 101: 'com_static_indexer'}
 SELECTIONS = {'legacy50': {101}, '80': {80}, '101': {101}, 'both': {80, 101}}
 EXPECTED_COUNTS = {'legacy50': 50, '80': 89, '101': 132, 'both': 221}
+EXPECTED_REJECTIONS = {
+    208: 'record #208: net 2880 read at line 10307 before settlement at line 10329',
+}
 
 
 @dataclass(frozen=True)
@@ -249,7 +252,12 @@ def emit_candidate(archive, driver, work, records, indices, bindings, denied):
         require(selection.records, 'all family records rejected')
         result = invoke(driver, work / 'accepted.prepared', prepared_text(archive, selection))
     require(result.returncode == 0, f'projected production graph rejected: {result.stderr.strip()}')
-    lines = result.stdout.splitlines()
+    region, values = emitted_region(result.stdout, selection)
+    return selection, region, values
+
+
+def emitted_region(stdout, selection):
+    lines = stdout.splitlines()
     mapping = []
     for line in lines[:len(selection.records)]:
         match = re.fullmatch(r'RESULT (\d+) (\d+)', line)
@@ -257,8 +265,7 @@ def emit_candidate(archive, driver, work, records, indices, bindings, denied):
         mapping.append(tuple(map(int, match.groups())))
     require([index for index, _ in mapping] == [row.index for row in selection.records],
             'native graph changed observed action order or output identity')
-    candidate = lines[len(mapping):]
-    return selection, candidate, [value for _, value in mapping]
+    return lines[len(mapping):], [value for _, value in mapping]
 
 
 def reference_body(archive, order):
@@ -390,33 +397,63 @@ def execute(args):
     run_dir = args.run.resolve()
     archive = export_run_archive(run_dir / 'request', board='rv32im', request_index=2)
     order = observed_order(archive)
-    indices, records, denied = read_selection(archive, order, run_dir, args.selection)
-    bindings = bind_ports(archive, run_dir, records, denied)
+    candidate_archive = replace(archive, source=b'')
+    indices, records, denied = read_selection(candidate_archive, order, run_dir, args.selection)
+    bindings = bind_ports(candidate_archive, run_dir, records, denied)
     driver = work / 'run_family_test.exe'
     subprocess.run(['g++', *FLAGS, 'native/si/run_plan.cc', 'native/si/run_templates.cc',
                     'native/si/run_family_test.cc', '-o', driver], check=True, timeout=60)
-    selection, candidate, values = emit_candidate(replace(archive, source=b''), driver, work,
-                                                  records, indices, bindings, denied)
+    selection, candidate, values = emit_candidate(candidate_archive, driver, work, records,
+                                                  indices, bindings, denied)
     raw_reference = reference_body(archive, order)
     reference = dict.fromkeys(indices, 'unverified port shape')
     for row in records:
         reference_check(row, raw_reference[row.index])
         reference[row.index] = 'matched'
-    print(f'PASS indexed original bodies {len(records)}/{len(indices)}', flush=True)
+    reference_counts = sum(status == 'matched' for status in reference.values())
+    print(f'PASS indexed original bodies {reference_counts}/{len(indices)}', flush=True)
     write_report(work / 'records.tsv', selection.records, archive, indices, denied, reference)
     for index, reason in sorted(denied.items()):
         print(f'REJECT #{index}: {reason}')
+    expected_rejections = {index: reason for index, reason in EXPECTED_REJECTIONS.items()
+                           if index in indices}
+    require(denied == expected_rejections and reference_counts == len(indices),
+            'unexpected record coverage or rejection reason; see records.tsv')
     check_negatives(archive, driver, work, selection, raw_reference)
     body = [line for row in selection.records for line in raw_reference[row.index]]
     for name, region, outputs, prefix in (
             ('candidate', candidate, [f'runv{value}' for value in values], 'runin'),
             ('reference', body, [f'vid{row.output.net}' for row in selection.records], 'vid')):
         build_and_run(work, cli, selection, name, program(selection, region, outputs, prefix))
+    if args.selection == 'both':
+        check_isolated_shift(candidate_archive, driver, work, cli, selection, bindings, raw_reference)
+    internal_reads = sum(row.source.net > 1 and row.source.net not in selection.external
+                         for row in selection.records)
     print(f'PASS {args.selection}: requested={len(indices)} executed={len(selection.records)} '
           f'rejected={len(denied)} external_nets={len(selection.external)} '
-          f'elapsed={perf_counter() - start:.3f}s')
+          f'internal_reads={internal_reads} elapsed={perf_counter() - start:.3f}s')
     if args.require_complete and denied:
         raise Rejected(f'{len(denied)} selected records cannot be emitted')
+
+
+def check_isolated_shift(archive, driver, work, cli, selection, bindings, reference):
+    # The archived upstream buffer supplies zero, so the composed run masks a sign reversal.
+    index = 417
+    row, = (row for row in selection.records if row.index == index)
+    isolated = project((row,), {index}, bindings, {})
+    opposite = replace(isolated, records=(replace(row, lsb_offset=-row.lsb_offset),))
+    distinguished = sum(expected_outputs(isolated, values) != expected_outputs(opposite, values)
+                        for _, values in input_vectors(isolated.external))
+    require(distinguished > 0, f'#{index}: isolated test does not distinguish shift direction')
+    result = invoke(driver, work / f'isolated-{index}.prepared', prepared_text(archive, isolated))
+    require(result.returncode == 0, f'#{index}: isolated graph rejected: {result.stderr.strip()}')
+    region, (value,) = emitted_region(result.stdout, isolated)
+    for name, body, outputs, prefix in (
+            ('candidate', region, [f'runv{value}'], 'runin'),
+            ('reference', reference[index], [f'vid{row.output.net}'], 'vid')):
+        source = program(isolated, body, outputs, prefix)
+        build_and_run(work, cli, isolated, f'isolated-{index}-{name}', source)
+    print(f'PASS isolated #{index}: {distinguished} vectors distinguish reversed shift direction')
 
 
 def check_negatives(archive, driver, work, selection, reference):

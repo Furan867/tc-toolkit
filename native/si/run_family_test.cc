@@ -1,6 +1,7 @@
 #include "prepared_run_test_input.hh"
 #include "run_templates.hh"
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -53,8 +54,16 @@ void emit_fixture(std::istream& input) {
     std::string result;
     for (const Action& action : graph.request.actions) {
         const auto id = outputs.at(action);
-        require(static_cast<std::uint32_t>(graph.definitions.at(id.index).width) ==
-                    output_widths.at(action.record_index), "family result width disagrees with output pin");
+        const auto& definition = graph.definitions.at(id.index);
+        require(static_cast<std::uint32_t>(definition.width) == output_widths.at(action.record_index),
+                "family result width disagrees with output pin");
+        const auto boundary = std::ranges::find_if(bindings.output_boundaries, [&](const auto& entry) {
+            return entry.record_index == action.record_index && entry.pin == 0;
+        });
+        require(boundary != bindings.output_boundaries.end() &&
+                    definition.boundary.complete == boundary->readers.complete &&
+                    definition.boundary.has_out_of_region_readers == boundary->readers.has_out_of_region_readers,
+                "family result did not preserve output boundary evidence");
         result += "RESULT " + std::to_string(action.record_index) + ' ' + std::to_string(id.index) + '\n';
     }
     std::cout << result << emit_run(graph, original_plan(graph));

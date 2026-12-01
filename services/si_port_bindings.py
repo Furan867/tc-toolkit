@@ -623,7 +623,7 @@ def classify_shared_actions(
     _require(len(order) == len(archive.records) and set(order) == set(range(len(order))),
              'shared action classification needs the complete request order')
     descriptors = _descriptors(root, archive)
-    ancestry = _ancestors(archive)
+    ancestry = _ancestors(archive.records)
     places = {index: position for position, index in enumerate(order)}
     by_record: dict[int, list[RunPort]] = defaultdict(list)
     by_net: dict[int, list[RunPort]] = defaultdict(list)

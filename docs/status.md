@@ -17,9 +17,8 @@
 
 单开按需除法此前取得四对有效实机结果，配对中位数 +3.71%，B 臂 48.735 Mtick/s。[除法验收](notes/2026-12-01-rv32im-division-live-ab.md)
 
-- RV32IM 四开已实际采纳。私有 PID 62284 加载同请求编译的 `2961754` 产物，入口 `0x58a0`。运行 21.000061 秒推进 1,208,441,071 拍，活动及复位 RAM 核对通过，复位回到 −1。CPU 19 条件下 12 轮基线的尾段波动为 4.81%–12.92%，超过 2% 上限，有效 A/A 为零对，正式提速待测。`6c1dc695` 准备依据逐核负载预注册下一批，在 rand-1 释放后接手。[四开诊断](../tmp/shared-run/high-concurrency/release-live/diagnostic-four-result.json) · [基线](../tmp/shared-run/high-concurrency/release-live/checkpoint.md)
-- rand-1 首访在私有 PID 39816 核实 16 个元件和实际 JIT。同一实机 SI 的四开和四关产物相同。首轮 SDK 双通道绑定失败。`28053c2` 改按永久 ID 和连线匹配，7 项测试通过。`b21cd848` 持有下一轮短实机租约，验第 0 至 3 拍、两个输出及复位。[首访](../tmp/shared-run/high-concurrency/noncpu-live/ref-01/repro.md) · [四开复编](../tmp/shared-run/high-concurrency/noncpu-live/first-si-check-oFJcDe/verified.sha256) · [修订入口](../tools/noncpu_rand/README.md)
-
+- RV32IM 四开已实际采纳。私有 PID 62284 加载同请求编译的 `2961754` 产物，入口 `0x58a0`。21.000061 秒推进 1,208,441,071 拍，实测 57.54 Mtick/s，RAM 及复位核对通过。CPU 19 的 12 次原序基线均超过 2% 尾段波动上限。`6c1dc695` 于 09:30:28 UTC 接手，按冻结的逐核负载排名选择 CPU 18，重新校准。[四开诊断](../tmp/shared-run/high-concurrency/release-live/diagnostic-four-result.json) · [新批次](../tmp/shared-run/high-concurrency/release-live-core/checkpoint.md)
+- rand-1 的实机 SI 四开与四关产物完全相同。`28053c2` 在两轮实机中配对编译与实际 JIT，并绑定两路 32 位信号。第 2、3 拍两路值均等于前一拍的期望，短验收失败，吞吐未采。`48935c7c` 对照同请求 SI 的反馈提交、延迟件缓存和刷新槽。私有存档摘要变化原因待核实。[双通道收据](../tmp/shared-run/high-concurrency/noncpu-live/revision2/ref-02-review.json) · [四开复编](../tmp/shared-run/high-concurrency/noncpu-live/first-si-check-oFJcDe/verified.sha256)
 
 ## 独立发射器
 

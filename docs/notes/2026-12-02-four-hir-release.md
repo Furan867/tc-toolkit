@@ -1,0 +1,20 @@
+# 私有 simplexc 四项优化试用 · 2026-12-02
+
+代码版本 `2961754`。编译器能根据实际读者跳过无需求的乘除，证明多个驱动不会同时启用时简化总线累积，并把逐位复制化为整字掩码。四项规则由同一份类型化代码驱动。默认配置保留原序。
+
+在私有副本已有的 `opt.ini` 中，将 `[opt]` 的 `compiler` 选为 `ours` 或 `ours_with_fallback`，逐项设置下列开关。每次编译请求重新读取配置。要恢复原序，将四项设为 `off` 并触发新的正常编译请求。
+
+```ini
+[opt]
+compiler = ours_with_fallback
+exclusive_buses = on
+fold_bit_broadcasts = on
+division_demand = on
+multiply_demand = on
+```
+
+普通 DLL 的 16 种开关组合均与对应 CLI 编译产物及入口一致。固定 RV32IM 真实 RAM，四开产物运行 262,144 拍，五个提交点的 PC、指令、寄存器和七个内存区摘要均与原序相同。诊断 ROM 的 18 个逐拍提交点也一致。[冻结 DLL、CLI 及复跑命令](../../tmp/shared-run/high-concurrency/four-hir/handoff.md)
+
+私有 rand-1 的首开请求已有板身份、编译和实际加载记录。使用同一份实机源码离线重编，四项均未命中，四开与四关的机器码、入口及跳板表完全相同。信号通道的实机核验仍在进行。[首开记录](../../tmp/shared-run/high-concurrency/noncpu-live/ref-01/repro.md) · [同源产物校验](../../tmp/shared-run/high-concurrency/noncpu-live/first-si-check-oFJcDe/verified.sha256)
+
+RV32IM 四开的实机配对结果以本轮校准和采样收据为准。[本轮实机记录](../../tmp/shared-run/high-concurrency/release-live/) · [此前单开除法的实测](2026-12-01-rv32im-division-live-ab.md)

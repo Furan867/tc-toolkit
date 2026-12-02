@@ -1,0 +1,381 @@
+#include <windows.h>
+
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include "board_bind.hh"
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+constexpr std::array<int64_t, 8> targets{0, 1, 2, 3, 1048576, 4294967294, 4294967295, 4294967296};
+constexpr unsigned sample_count = 45;
+constexpr uint8_t cycle_speed_command = 2;
+
+const TCHost* host = nullptr;
+TCBoardApiV4 boards{};
+tc::sim_channel::Api channels{};
+tc::simulation::Api simulation{};
+tc::TCSimGetSettingFn read_command = nullptr;
+const volatile float* frequency = nullptr;
+const volatile double* phase = nullptr;
+std::filesystem::path output;
+TCGameHandle board{};
+std::array<TCSimChannelV1, 2> signals{};
+
+struct Observation {
+    int64_t cycle{};
+    std::array<uint64_t, 2> values{};
+    unsigned stable_frames{};
+};
+struct Sample {
+    double time{};
+    double span{};
+    int64_t cycle{};
+    double hz{};
+    double phase{};
+};
+
+std::array<Observation, targets.size()> proof{};
+std::array<Sample, sample_count> samples{};
+std::size_t checkpoint = 0;
+std::size_t proof_count = 4;
+std::size_t sample_index = 0;
+Observation paused{};
+unsigned stable_frames = 0;
+Clock::time_point started;
+int64_t previous_cycle = -2;
+int64_t speed_millihz = 0;
+
+enum class Stage {
+    wait_for_capture, wait_for_proof, reset_before_proof, check_target,
+    reset_after_proof, wait_for_measure, measure, pause, reset_after_measure,
+    complete, failed,
+};
+Stage stage = Stage::wait_for_capture;
+
+void fail(const char* reason)
+{
+    if (stage == Stage::measure || stage == Stage::check_target)
+        tc::simulation::pause(simulation);
+    stage = Stage::failed;
+    host->log(host->context, reason);
+    std::ofstream error(output / "observation-error.txt");
+    error << reason << '\n';
+}
+
+template<class Write>
+bool publish(const char* name, Write write)
+{
+    const auto path = output / name;
+    auto part = path;
+    part += ".part";
+    std::ofstream file(part);
+    file << std::setprecision(17);
+    file << "{\"pid\":" << GetCurrentProcessId() << ",\"generation\":" << board.generation;
+    write(file);
+    file << "}\n";
+    file.close();
+    return file && MoveFileExW(part.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH) != 0;
+}
+
+bool requested(const char* marker)
+{
+    return GetFileAttributesW((output / marker).c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool same_board()
+{
+    TCGameHandle current{};
+    return boards.get_current(boards.context, &current) == TC_HANDLE_OK &&
+           current.generation == board.generation && current.token == board.token;
+}
+
+bool bind_board()
+{
+    const auto binding = rand_board::bind(boards, channels, simulation);
+    board = binding.board;
+    const bool diagnostic_written = publish("binding.json", [&](std::ostream& file) {
+        rand_board::write_diagnostic(file, binding);
+    });
+    if (binding.error) {
+        const std::string message = std::string("rand-1: board binding failed at ") + binding.error +
+                                    (diagnostic_written ? " (binding.json)" : " (diagnostic write failed)");
+        fail(message.c_str());
+        return false;
+    }
+    if (!diagnostic_written) {
+        fail("rand-1: cannot write binding.json");
+        return false;
+    }
+    for (std::size_t i = 0; i < signals.size(); ++i) {
+        const auto& signal = binding.signals[i];
+        const auto& channel = signal.candidates[*signal.selected].info;
+        signals[i] = {sizeof(TCSimChannelV1), TCSIM_CHANNEL_VERSION_1,
+                      channel.channel_id, channel.byte_offset, channel.bits, 0};
+    }
+    if (publish("board.json", [&](std::ostream& file) { rand_board::write_board(file, binding); }))
+        return true;
+    fail("rand-1: cannot write board.json");
+    return false;
+}
+
+bool begin_reset(Stage next)
+{
+    stable_frames = 0;
+    if (tc::simulation::reset(simulation) != TC_SIMULATION_OK)
+        return false;
+    stage = next;
+    return true;
+}
+
+bool begin_target()
+{
+    stable_frames = 0;
+    if (tc::simulation::runTo(simulation, targets[checkpoint]) != TC_SIMULATION_OK)
+        return false;
+    stage = Stage::check_target;
+    return true;
+}
+
+bool reset_stable(int64_t cycle)
+{
+    if (cycle == -1)
+        return ++stable_frames >= 3;
+    stable_frames = 0;
+    return false;
+}
+
+void observe_target(int64_t cycle)
+{
+    const auto target = targets[checkpoint];
+    if (cycle > target) {
+        fail("rand-1: SDK run exceeded the requested target");
+        return;
+    }
+    if (cycle != target) {
+        stable_frames = 0;
+        return;
+    }
+    uint32_t stable = 0;
+    Observation now{};
+    if (tc::simulation::sample(simulation, signals.data(), signals.size(), now.values.data(),
+                               &now.cycle, &stable) != TC_SIMULATION_OK) {
+        fail("rand-1: SDK state snapshot failed");
+        return;
+    }
+    if (!stable || now.cycle != target) {
+        stable_frames = 0;
+        return;
+    }
+    if (proof[checkpoint].values != now.values)
+        stable_frames = 0;
+    now.stable_frames = ++stable_frames;
+    proof[checkpoint] = now;
+    if (stable_frames < 3)
+        return;
+    std::ostringstream line;
+    line << "rand-1: cycle=" << now.cycle << " visible=" << now.values[0]
+         << " feedback=" << now.values[1];
+    host->log(host->context, line.str().c_str());
+    if (++checkpoint == proof_count) {
+        if (!begin_reset(Stage::reset_after_proof))
+            fail("rand-1: SDK reset after proof failed");
+    } else if (!begin_target()) {
+        fail("rand-1: SDK run request failed");
+    }
+}
+
+void write_observation(std::ostream& file, const Observation& row)
+{
+    file << "{\"cycle\":" << row.cycle << ",\"visible\":" << row.values[0]
+         << ",\"feedback\":" << row.values[1] << ",\"stable_frames\":"
+         << row.stable_frames << '}';
+}
+
+bool publish_proof()
+{
+    return publish("state.json", [](std::ostream& file) {
+        file << ",\"reset_before\":-1,\"reset_after\":-1,\"checkpoints\":[";
+        for (std::size_t i = 0; i < proof_count; ++i) {
+            if (i)
+                file << ',';
+            write_observation(file, proof[i]);
+        }
+        file << ']';
+    });
+}
+
+void sample_window()
+{
+    const auto before = Clock::now();
+    const double elapsed = std::chrono::duration<double>(before - started).count();
+    if (elapsed < static_cast<double>(sample_index + 1))
+        return;
+    const auto cycle = tc::simulation::cycle(simulation);
+    const double first_phase = *phase;
+    const double hz = *frequency;
+    const double last_phase = *phase;
+    const auto after = Clock::now();
+    if (read_command(cycle_speed_command) != speed_millihz || first_phase != last_phase ||
+        !std::isfinite(hz) || !std::isfinite(last_phase) ||
+        elapsed > static_cast<double>(sample_index + 1) + 0.15) {
+        fail("rand-1: missed fixed sampling slot or clock target changed");
+        return;
+    }
+    samples[sample_index++] = {elapsed, std::chrono::duration<double>(after - before).count(),
+                               cycle, hz, last_phase};
+    if (sample_index != samples.size())
+        return;
+    if (tc::simulation::pause(simulation) != TC_SIMULATION_OK) {
+        fail("rand-1: SDK pause request failed");
+        return;
+    }
+    stable_frames = 0;
+    stage = Stage::pause;
+}
+
+bool publish_samples()
+{
+    return publish("samples.json", [](std::ostream& file) {
+        file << ",\"clock_target_millihz\":" << speed_millihz << ",\"paused\":";
+        write_observation(file, paused);
+        file << ",\"reset_cycle\":-1,\"rows\":[";
+        const char* separator = "";
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            const auto& row = samples[i];
+            file << separator << "{\"slot\":" << i + 1 << ",\"t\":" << row.time
+                 << ",\"read_span\":" << row.span << ",\"cycle\":" << row.cycle
+                 << ",\"hz\":" << row.hz << ",\"phase\":" << row.phase << '}';
+            separator = ",";
+        }
+        file << ']';
+    });
+}
+
+void frame(void*, const TCFrame*)
+{
+    if (stage == Stage::complete || stage == Stage::failed)
+        return;
+    if (stage == Stage::wait_for_capture) {
+        if (requested("bind") && bind_board())
+            stage = Stage::wait_for_proof;
+        return;
+    }
+    if (!same_board()) {
+        fail("rand-1: board generation changed");
+        return;
+    }
+    if (stage == Stage::measure) {
+        sample_window();
+        return;
+    }
+    const auto cycle = tc::simulation::cycle(simulation);
+    switch (stage) {
+    case Stage::wait_for_proof:
+        if (requested("prove")) {
+            if (requested("prove-long"))
+                proof_count = targets.size();
+            if (!begin_reset(Stage::reset_before_proof))
+                fail("rand-1: SDK reset before proof failed");
+        }
+        break;
+    case Stage::reset_before_proof:
+        if (reset_stable(cycle) && !begin_target())
+            fail("rand-1: initial SDK run request failed");
+        break;
+    case Stage::check_target:
+        observe_target(cycle);
+        break;
+    case Stage::reset_after_proof:
+        if (reset_stable(cycle)) {
+            if (publish_proof())
+                stage = Stage::wait_for_measure;
+            else
+                fail("rand-1: cannot write state proof");
+        }
+        break;
+    case Stage::wait_for_measure:
+        if (requested("measure")) {
+            speed_millihz = read_command(cycle_speed_command);
+            started = Clock::now();
+            if (cycle != -1 || speed_millihz <= 0 ||
+                tc::simulation::runTo(simulation, INT64_MAX) != TC_SIMULATION_OK)
+                fail("rand-1: cannot start steady run at reset state");
+            else
+                stage = Stage::measure;
+        }
+        break;
+    case Stage::pause: {
+        uint32_t stable = 0;
+        Observation now{};
+        if (cycle != previous_cycle) {
+            stable_frames = 0;
+            previous_cycle = cycle;
+            break;
+        }
+        if (tc::simulation::sample(simulation, signals.data(), signals.size(), now.values.data(),
+                                   &now.cycle, &stable) != TC_SIMULATION_OK) {
+            fail("rand-1: paused SDK state snapshot failed");
+            break;
+        }
+        if (!stable || now.cycle != cycle) {
+            stable_frames = 0;
+            break;
+        }
+        if (paused.values != now.values)
+            stable_frames = 0;
+        now.stable_frames = ++stable_frames;
+        paused = now;
+        if (stable_frames >= 3 && !begin_reset(Stage::reset_after_measure))
+            fail("rand-1: SDK reset after measurement failed");
+        break;
+    }
+    case Stage::reset_after_measure:
+        if (reset_stable(cycle)) {
+            if (publish_samples())
+                stage = Stage::complete;
+            else
+                fail("rand-1: cannot write fixed window samples");
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+}  // namespace
+
+extern "C" TC_MOD_EXPORT int tc_mod_load(const TCHost* sdk, TCPlugin* plugin)
+{
+    wchar_t path[MAX_PATH]{};
+    const DWORD length = GetEnvironmentVariableW(L"TC_NONCPU_EVIDENCE", path, MAX_PATH);
+    if (!sdk || !plugin || sdk->api_version != TC_MOD_API_VERSION ||
+        plugin->size < sizeof(*plugin) || !sdk->log || !sdk->resolve_symbol ||
+        !sdk->query_service || !length || length >= MAX_PATH - 32)
+        return 1;
+    host = sdk;
+    output = path;
+    if (sdk->query_service(sdk->context, TC_SERVICE_BOARD, TC_BOARD_API_VERSION_4,
+                           &boards, sizeof(boards)) != TC_SERVICE_OK ||
+        boards.version != TC_BOARD_API_VERSION_4 || boards.size < sizeof(boards) ||
+        !boards.get_current || !boards.capture_objects || !boards.read_component ||
+        !boards.read_wire || !tc::simulation::table(sdk, &simulation) ||
+        !tc::sim_channel::table(sdk, &channels))
+        return 2;
+    read_command = reinterpret_cast<tc::TCSimGetSettingFn>(
+        sdk->resolve_symbol(sdk->context, "get_command_setting__modelZsimulator95types_u124"));
+    frequency = static_cast<volatile const float*>(sdk->resolve_symbol(
+        sdk->context, "sim_speed__presenterZutilities_u29531"));
+    phase = static_cast<volatile const double*>(sdk->resolve_symbol(
+        sdk->context, "last_speed_check__presenterZutilities_u29534"));
+    if (!read_command || !frequency || !phase)
+        return 3;
+    plugin->on_frame = frame;
+    host->log(host->context, "rand-1: SDK observer armed");
+    return 0;
+}

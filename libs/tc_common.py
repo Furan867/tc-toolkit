@@ -41,8 +41,8 @@ GAME_DLL_NAME = "compile.dll"
 GAME_REAL_DLL_NAME = "compile_real.dll"
 GAME_INSTALL_DIR_NAME = "Turing Complete"
 
-_APP_ID = "1444480"
-_ACF_NAME = f"appmanifest_{_APP_ID}.acf"
+STEAM_APP_ID = "1444480"
+_ACF_NAME = f"appmanifest_{STEAM_APP_ID}.acf"
 _STEAM_REG_KEY = r"Software\Valve\Steam"
 
 
@@ -107,6 +107,16 @@ def game_dir() -> pathlib.Path:
     if (found := _env_game_dir()) is not None:
         return found
 
+    try:
+        return steam_game_dir()
+    except RuntimeError as error:
+        raise RuntimeError(
+            f"{error} 手动指定：设环境变量 TC_GAME_DIR=<含 {GAME_EXE_NAME} 的目录>。"
+        ) from error
+
+
+def steam_game_dir() -> pathlib.Path:
+    """仅查 Steam 注册库，不读取 TC_GAME_DIR（可能指向私有副本）。"""
     roots = _library_roots()
     for root in roots:
         installed = root / "steamapps" / "common" / GAME_INSTALL_DIR_NAME
@@ -119,7 +129,6 @@ def game_dir() -> pathlib.Path:
     raise RuntimeError(
         f"找不到游戏安装目录：这些库里都没有 steamapps/{_ACF_NAME} + "
         f"steamapps/common/{GAME_INSTALL_DIR_NAME}/{GAME_EXE_NAME}：{tried}。"
-        f"手动指定：设环境变量 TC_GAME_DIR=<含 {GAME_EXE_NAME} 的目录>。"
     )
 
 
@@ -178,7 +187,11 @@ def game_build_id() -> str | None:
     appmanifest 在 `<库>/steamapps/` 下，即游戏目录的上两级；不是 Steam 装的
     目录（手拷的）读不到，返回 None。
     """
-    acf = game_dir().parent.parent / _ACF_NAME
+    return steam_build_id(game_dir())
+
+
+def steam_build_id(install_dir: pathlib.Path) -> str | None:
+    acf = install_dir.parent.parent / _ACF_NAME
     try:
         text = acf.read_text(encoding="utf-8", errors="replace")
     except OSError:

@@ -15,12 +15,14 @@ using Clock = std::chrono::steady_clock;
 constexpr std::array<int64_t, 8> targets{0, 1, 2, 3, 1048576, 4294967294, 4294967295, 4294967296};
 constexpr unsigned sample_count = 45;
 constexpr uint8_t cycle_speed_command = 2;
+constexpr int64_t uncapped_speed_millihz = 1000000000000;
 
 const TCHost* host = nullptr;
 TCBoardApiV4 boards{};
 tc::sim_channel::Api channels{};
 tc::simulation::Api simulation{};
 tc::TCSimGetSettingFn read_command = nullptr;
+tc::TCSimSetSettingFn write_command = nullptr;
 const volatile float* frequency = nullptr;
 const volatile double* phase = nullptr;
 std::filesystem::path output;
@@ -59,6 +61,8 @@ unsigned stable_frames = 0;
 Clock::time_point started;
 int64_t previous_cycle = -2;
 int64_t speed_millihz = 0;
+int64_t original_speed_millihz = 0;
+bool uncapped = false;
 
 enum class Stage {
     wait_for_capture, wait_for_proof, reset_before_proof, check_target, check_phase_refresh,
@@ -71,6 +75,8 @@ void fail(const char* reason)
 {
     if (stage == Stage::measure || stage == Stage::check_target)
         tc::simulation::pause(simulation);
+    if (uncapped)
+        write_command(cycle_speed_command, original_speed_millihz);
     stage = Stage::failed;
     host->log(host->context, reason);
     std::ofstream error(output / "observation-error.txt");
@@ -365,7 +371,8 @@ void sample_window()
 bool publish_samples()
 {
     return publish("samples.json", [](std::ostream& file) {
-        file << ",\"clock_target_millihz\":" << speed_millihz << ",\"paused\":";
+        file << ",\"clock_target_millihz\":" << speed_millihz
+             << ",\"original_clock_target_millihz\":" << original_speed_millihz << ",\"paused\":";
         write_observation(file, paused);
         file << ",\"reset_cycle\":-1,\"rows\":[";
         const char* separator = "";
@@ -432,9 +439,19 @@ void frame(void*, const TCFrame*)
         break;
     case Stage::wait_for_measure:
         if (requested("measure")) {
+            original_speed_millihz = read_command(cycle_speed_command);
+            if (phase_check && requested("measure-uncapped")) {
+                if (!write_command) {
+                    fail("rand-1: SDK command-setting alias unavailable");
+                    break;
+                }
+                uncapped = true;
+                write_command(cycle_speed_command, uncapped_speed_millihz);
+            }
             speed_millihz = read_command(cycle_speed_command);
             started = Clock::now();
             if (cycle != -1 || speed_millihz <= 0 ||
+                (uncapped && speed_millihz != uncapped_speed_millihz) ||
                 tc::simulation::runTo(simulation, INT64_MAX) != TC_SIMULATION_OK)
                 fail("rand-1: cannot start steady run at reset state");
             else
@@ -468,6 +485,10 @@ void frame(void*, const TCFrame*)
     }
     case Stage::reset_after_measure:
         if (reset_stable(cycle)) {
+            if (uncapped) {
+                write_command(cycle_speed_command, original_speed_millihz);
+                uncapped = false;
+            }
             if (publish_samples())
                 stage = Stage::complete;
             else
@@ -500,6 +521,9 @@ extern "C" TC_MOD_EXPORT int tc_mod_load(const TCHost* sdk, TCPlugin* plugin)
         return 2;
     read_command = reinterpret_cast<tc::TCSimGetSettingFn>(
         sdk->resolve_symbol(sdk->context, "get_command_setting__modelZsimulator95types_u124"));
+    if (sdk->resolve_alias)
+        write_command = reinterpret_cast<tc::TCSimSetSettingFn>(
+            sdk->resolve_alias(sdk->context, "sim.setting.set"));
     frequency = static_cast<volatile const float*>(sdk->resolve_symbol(
         sdk->context, "sim_speed__presenterZutilities_u29531"));
     phase = static_cast<volatile const double*>(sdk->resolve_symbol(

@@ -81,7 +81,7 @@ def stage_game(args, resident, stage):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(args.fixture / item['file'], target)
         require(digest(target) == item['sha256'], f'wrong staged asset: {relative}')
-    resident.package(game, OBSERVER, args.observer, ['log', 'services', 'symbol'])
+    resident.package(game, OBSERVER, args.observer, ['log', 'services', 'symbol', 'symbol_alias'])
     subprocess.run([args.loader / 'tcmod-cli.exe', game, 'apply', RESIDENT, ENTER_BOARD, OBSERVER],
                    check=True, timeout=20)
     require(digest(board) == case['board_sha256'], 'wrong staged rand-1 board')
@@ -113,10 +113,9 @@ def play(args, resident, stage, game, board, expected_board, fixture):
                LOCALAPPDATA=str(stage / 'home/AppData/Local'), TC_BENCH_EVIDENCE=str(capture),
                TC_NONCPU_EVIDENCE=str(out), TC_ENTER_BOARD_LOG='1')
     components, _, expected = fixture
-    if args.phase_check:
-        staged = out / 'circuit.staged.data'
-        shutil.copyfile(board, staged)
-        require(digest(staged) == expected_board, 'staged diagnostic board digest differs')
+    staged = out / 'circuit.staged.data'
+    shutil.copyfile(board, staged)
+    require(digest(staged) == expected_board, 'staged board digest differs')
     require_game_stopped(resident)
     with resident.private_process(game, env) as (process, pid):
         print(f'Private PID {pid}', flush=True)
@@ -127,13 +126,15 @@ def play(args, resident, stage, game, board, expected_board, fixture):
             before, first = resident.paired_visit(process, pid, log, capture, 1, 'sandbox', ((), ()))
             write_json(out / 'visits.json', [first])
             visit = inspect_first_visit(out, components)
-            if args.phase_check:
-                shutil.copyfile(board, out / 'circuit.after-open.data')
+            opened = out / 'circuit.after-open.data'
+            shutil.copyfile(board, opened)
+            source = capture / first['source']
+            save = check_open_save(staged, opened, source)
+            write_json(out / 'first-open-save.json', save)
             (out / 'bind').touch(exist_ok=False)
             board_info = load(wait_file(resident, process, out, 'board.json', 8))
             generation = check_board(board_info, components, pid)
             if args.phase_check:
-                source = capture / first['source']
                 state_bytes, slots = read_layout(source)
                 require(digest(source) == visit['source'] and resident.snapshot(capture) == before,
                         'same-request source or capture changed before diagnostics')
@@ -159,32 +160,29 @@ def play(args, resident, stage, game, board, expected_board, fixture):
                 report = phase_report(load(out / 'phase.json'), expected, pid, generation)
                 write_json(out / 'phase-oracle.json', report)
                 check_phase_state(report, proof, pid, generation)
-                opened = out / 'circuit.after-open.data'
-                save = check_open_save(staged, opened, source)
-                write_json(out / 'phase-save.json', save)
-                require(digest(board) == save['after_open_sha256'],
-                        'private board changed after first open')
             else:
                 check_state(proof, expected, pid, generation)
+            require(digest(board) == save['after_open_sha256'],
+                    'private board changed after first open')
             if args.measure:
+                if args.uncapped:
+                    (out / 'measure-uncapped').touch(exist_ok=False)
                 (out / 'measure').touch(exist_ok=False)
                 wait_file(resident, process, out, 'samples.json', 52)
             require(resident.snapshot(capture) == before, 'compile or JIT changed during the run')
+            require(digest(board) == save['after_open_sha256'],
+                    'private board changed after first open')
             if args.phase_check:
-                require(digest(board) == save['after_open_sha256'],
-                        'private board changed after first open')
                 result = dict(visit, generation=generation, semantic_targets=list(range(4)),
                               semantic_source='SI-validated Delay commit and caches plus refreshed wires')
                 if args.measure:
                     result['readings'] = score(load(out / 'samples.json'), pid, generation,
                                                load_oracle(args.fixture))
             else:
-                require(digest(board) == expected_board, 'private board bytes changed')
                 result = inspect_visit(args.fixture, out)
             write_json(out / 'result.json', result)
         finally:
-            if args.phase_check:
-                shutil.copyfile(board, out / 'circuit.before-exit.data')
+            shutil.copyfile(board, out / 'circuit.before-exit.data')
             if log.is_file():
                 shutil.copyfile(log, out / 'loader.log')
             write_json(out / 'private-inputs.json', {
@@ -210,7 +208,11 @@ def main():
     parser.add_argument('--measure', action='store_true', help='sample the 45 second fixed window')
     parser.add_argument('--phase-check', action='store_true',
                         help='log same-request Delay slots and explicitly refresh the final short target')
+    parser.add_argument('--uncapped', action='store_true',
+                        help='request the SDK performance probe clock for this measurement')
     args = parser.parse_args()
+    require(not args.uncapped or (args.phase_check and args.measure),
+            '--uncapped requires --phase-check and --measure')
     require(not args.phase_check or not args.long_proof,
             '--phase-check only supports the four short proof targets')
     args.output = args.output.resolve()

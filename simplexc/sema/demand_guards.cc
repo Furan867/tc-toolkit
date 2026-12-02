@@ -260,51 +260,59 @@ HNode emit_guard(const Formula& formula, const std::vector<const HNode*>& condit
     return std::move(*guard);
 }
 
-struct DemandRoot {
-    std::size_t at;
-    HNode initializer;
-};
-
-void rewrite_demand(HNode& block, std::span<DemandRoot> roots, HNode guard,
-                    std::string_view temp_prefix, Bindings& bindings) {
+void rewrite_pair(HNode& block, const Division& first, const Division& second, HNode guard,
+                  Bindings& bindings) {
     HNode branch;
     branch.kind = K::If;
-    branch.span = roots.front().initializer.span;
+    branch.span = first.operation->span;
     HNode body;
     body.kind = K::Block;
     body.span = branch.span;
     std::vector<HNode> prefix;
-    for (auto& [at, initializer] : roots) {
+    std::array<HNode, 2> replacements;
+    const std::array divisions{&first, &second};
+    for (std::size_t i = 0; i < divisions.size(); ++i) {
+        const Division& division = *divisions[i];
+        HNode op = *division.operation;
+        op.kids = {*division.lhs, *division.rhs};
         HNode temp;
         temp.kind = K::VarDecl;
-        temp.span = initializer.span;
-        temp.ty = initializer.ty;
-        temp.name = std::string(temp_prefix) + std::to_string(bindings.names.size());
+        temp.span = op.span;
+        temp.ty = op.ty;
+        temp.name = "__division_demand_" + std::to_string(bindings.names.size());
         while (!bindings.names.insert(temp.name).second) temp.name += '_';
         HNode zero;
-        zero.span = initializer.span;
-        zero.ty = initializer.ty;
+        zero.span = op.span;
+        zero.ty = op.ty;
         temp.kids.push_back(std::move(zero));
         HNode local;
         local.kind = K::Local;
-        local.span = initializer.span;
-        local.ty = initializer.ty;
+        local.span = op.span;
+        local.ty = op.ty;
         local.name = temp.name;
         HNode assign;
         assign.kind = K::Assign;
-        assign.span = initializer.span;
-        assign.kids = {local, std::move(initializer)};
+        assign.span = op.span;
+        assign.kids = {local, std::move(op)};
         prefix.push_back(std::move(temp));
         body.kids.push_back(std::move(assign));
-        block.kids[at].kids[0] = std::move(local);
+        replacements[i] = std::move(local);
+    }
+    for (std::size_t i = 0; i < divisions.size(); ++i) {
+        block.kids[divisions[i]->at].kids[0] = std::move(replacements[i]);
     }
     branch.kids = {std::move(guard), std::move(body)};
     prefix.push_back(std::move(branch));
-    block.kids.insert(block.kids.begin() + roots.front().at,
+    block.kids.insert(block.kids.begin() + first.at,
                       std::make_move_iterator(prefix.begin()), std::make_move_iterator(prefix.end()));
 }
 
-using GuardDecision = std::variant<HNode, std::string_view>;
+struct GuardProof {
+    Formula demand;
+    std::vector<const HNode*> conditions;
+};
+
+using GuardDecision = std::variant<GuardProof, std::string_view>;
 
 GuardDecision prove_guard(const HNode& block, std::span<const std::size_t> roots,
                           const Definitions& definitions) {
@@ -344,13 +352,7 @@ GuardDecision prove_guard(const HNode& block, std::span<const std::size_t> roots
             }
         }
     }
-    return emit_guard(demand, reads.conditions);
-}
-
-HNode resolved_division(const Division& division) {
-    HNode op = *division.operation;
-    op.kids = {*division.lhs, *division.rhs};
-    return op;
+    return GuardProof{std::move(demand), std::move(reads.conditions)};
 }
 
 void plan_divisions(HNode& node, Bindings& bindings, std::vector<std::string>& report) {
@@ -380,10 +382,9 @@ void plan_divisions(HNode& node, Bindings& bindings, std::vector<std::string>& r
             const std::string location = std::to_string(first.operation->span.line) + "/" +
                                          std::to_string(second.operation->span.line);
             auto decision = prove_guard(node, std::array{first.at, second.at}, definitions);
-            if (auto* guard = std::get_if<HNode>(&decision)) {
-                std::array roots{DemandRoot{first.at, resolved_division(first)},
-                                 DemandRoot{second.at, resolved_division(second)}};
-                rewrite_demand(node, roots, std::move(*guard), "__division_demand_", bindings);
+            if (const auto* proof = std::get_if<GuardProof>(&decision)) {
+                rewrite_pair(node, first, second, emit_guard(proof->demand, proof->conditions),
+                             bindings);
                 report.push_back(location + " gated shared U32 division");
                 return;
             }
@@ -428,6 +429,7 @@ bool place_product_at_join(HNode& block, std::size_t root, const Definitions& de
     for (std::size_t i = root + 1; i < block.kids.size(); ++i) {
         const HNode& st = block.kids[i];
         if (!reads_names(st, delayed)) continue;
+        // A later reader would lose the delayed binding when the join exits.
         if (join_at != block.kids.size()) return false;
         if (st.kind == K::VarDecl && definitions.contains(st.name) &&
             pure_integer(st.kids[0]) && available(st.kids[0], definitions, i)) {

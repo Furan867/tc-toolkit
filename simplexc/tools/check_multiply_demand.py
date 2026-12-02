@@ -16,6 +16,9 @@ SOURCE = '''def unknown() None {
 def bump($value: U64) None {
     value += 1
 }
+def bump_out($value: U32) None {
+    value += 1
+}
 run_sim: while true {
     let left = load(<U64>, Ptr 0x18000000000)
     let right = load(<U64>, Ptr 0x18000000008)
@@ -58,6 +61,8 @@ def shapes():
 
     return {
         'two-readers': case(),
+        'false-arm': case(source=pure.replace('second ? from_product : U64 17',
+                                              'second ? U64 17 : from_product')),
         'product-chain': case(product='(left * right) * left'),
         'strict-reader': case(between=strict, decision='unconditional reader'),
         'complementary-readers': case(
@@ -67,6 +72,15 @@ def shapes():
         'guarded-store': case(
             source=pure.replace('output_low ^= U32 selected',
                                 'store(Ptr 0x18000000030, U32 selected)'),
+            decision='no exclusive local assignment join'),
+        'escaped-destination': case(
+            source=pure.replace('var output_high = U32 87',
+                                'var output_high = U32 87\n    bump_out(output_high)'),
+            decision='no exclusive local assignment join'),
+        'reader-after-join': case(
+            source=pure.replace('    store(Ptr 0x18000000030, output_low)',
+                                '    if second { output_low ^= U32 both }\n'
+                                '    store(Ptr 0x18000000030, output_low)'),
             decision='no exclusive local assignment join'),
         'late-guard': case(source=late, between=GUARDS,
                            decision='guard lacks a stable reaching version'),

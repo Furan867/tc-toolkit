@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
+import subprocess
 import sys
 
 from check_division_demand import BUILD, ROOT, STDLIB, require, run, sha, visible
@@ -121,15 +123,16 @@ def build_arms(source, work, baseline_sha, strict):
     return arms
 
 
-def install_sites(script, sim, blob, info):
+def install_sites(script, sim, blob, info, tick=None):
     offset = info['offset']
     address = sim.code_alloc + offset
     opcode = bytes.fromhex(info['opcode'])
     start = info['header_len'] + offset
     require(blob[start:start + len(opcode)] == opcode, 'blob site bytes differ')
     require(ctypes.string_at(address, len(opcode)) == opcode, 'host site bytes differ')
-    commands = (f'break *{address:#x}', 'commands', 'silent',
-                'printf "MUL_SITE\\n"', 'continue', 'end')
+    hit = ('printf "MUL_SITE\\n"' if tick is None else
+           f'printf "MUL_SITE %d\\n", *(int *){ctypes.addressof(tick):#x}')
+    commands = (f'break *{address:#x}', 'commands', 'silent', hit, 'continue', 'end')
     script.write_text('\n'.join(commands) + '\n', encoding='ascii')
 
 
@@ -139,10 +142,14 @@ def run_child(kind, prior, script, site, flags):
         probe = importlib.import_module('host_probe')
         info = json.loads(site.read_text(encoding='ascii'))
 
-        def breakpoint(sim, blob, _tick, _inline):
-            install_sites(script, sim, blob, info)
+        def breakpoint(sim, blob, tick, _inline):
+            install_sites(script, sim, blob, info, tick)
 
         probe.breakpoint_file = breakpoint
+        # RV32M words with funct3 0..3 are MUL, MULH, MULHSU and MULHU.
+        mul_ticks = [tick for tick, (word,) in enumerate(struct.iter_unpack('<I', probe.rom()))
+                     if word & 0xfe00407f == 0x02000033]
+        print('ALU_ROM_MUL_TICKS ' + json.dumps(mul_ticks), flush=True)
     else:
         probe = importlib.import_module('probe')
         if script:
@@ -179,11 +186,15 @@ def replay(stem, prior, label, flags, kind='rv32im', debug=False):
     if debug:
         require(any('exited normally' in row for row in lines) and script.is_file(),
                 f'{log}: debugger did not complete')
-    count = sum(row == 'MUL_SITE' for row in lines)
     if kind == 'alu':
         require(any(row.startswith('HOST PASS: 24 ticks') for row in lines),
                 f'{log}: diagnostic oracle failed')
-        return [], count
+        prefix = 'ALU_ROM_MUL_TICKS '
+        ticks, = [json.loads(row.removeprefix(prefix)) for row in lines
+                  if row.startswith(prefix)]
+        hits = [int(row.split()[1]) for row in lines if row.startswith('MUL_SITE ')]
+        return ticks, hits
+    count = sum(row == 'MUL_SITE' for row in lines)
     rows = [json.loads(row) for row in lines if row.startswith('{')]
     require({'phase': 'close', 'result': 'exited_clean'} in rows, f'{log}: host exit')
     target = int(flags[-2] if flags[-1] == '--fixture' else flags[-1])
@@ -222,13 +233,13 @@ def check_rv32im(asset, prior, work):
 def check_alu(source, prior, work):
     require(sha(source) == ALU_SOURCE_SHA, 'unexpected ALU SI')
     arms = build_arms(source, work, ALU_BASELINE_SHA, strict=False)
-    results = []
     for stem in arms:
-        _, count = replay(stem, prior, 'diagnostic', [artifact(stem, '.bin')],
-                          kind='alu', debug=True)
-        results.append(count)
-        print(f'{stem.name}: ALU product count {count}', flush=True)
-    require(results == [24, 6], f'ALU multiply counts differ: {results}')
+        ticks, hits = replay(stem, prior, 'diagnostic', [artifact(stem, '.bin')],
+                             kind='alu', debug=True)
+        expected = list(range(24)) if stem.name == 'off' else ticks
+        require(0 < len(ticks) < 24 and hits == expected,
+                f'{stem.name}: ALU multiply ticks {hits} vs {expected}')
+        print(f'{stem.name}: ALU product count {len(hits)}, ticks {hits}', flush=True)
 
 
 def main():
@@ -258,7 +269,7 @@ def main():
         if args.alu_source:
             os.environ['TC_GAME_DIR'] = str(args.asset.resolve() / 'game')
             check_alu(args.alu_source.resolve(), args.alu_probe_dir.resolve(), work / 'alu')
-    except (OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f'FAIL {exc}', file=sys.stderr)
         return 1
     return 0

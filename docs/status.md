@@ -1,21 +1,23 @@
 # 状态
 
-恢复先读[战略](strategy.md)、[技术设计](notes/2026-11-29-tc-execution-plan-design.md)、[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)和[共用接口](superpowers/plans/2026-12-01-shared-run-interface.md)。
+恢复先读[战略](strategy.md)、[技术设计](notes/2026-11-29-tc-execution-plan-design.md)、[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)和[共用接口](superpowers/plans/2026-12-01-shared-run-interface.md)。改游戏、配置或回滚前读 [Steam 安装交接](notes/2026-12-02-steam-deployment-handoff.md)。
 
-## 交付目标
+## 目标与交付停点
 
-2026-12-02 08:11:50–10:11:50 UTC 提高 Turing Complete 2.x 通用电路实机吞吐，保留默认语义。RV32IM-11-19 的阶段检查点是两项实测中位数均达 100 MHz，另验代表性非 CPU 板。私有实机同一时段只交给一名控制者，旧 `simctl` 继续兼容。后续校准保留 45 秒单轮与 +15…+45 秒取样窗，先取得四对有效 A/A，再用四对 AB/BA 验两项净收益。
+提高 Turing Complete 2.x 通用电路的实际仿真吞吐，保留默认语义。RV32IM-11-19 的阶段点为两项测量中位数均达到 100 MHz，另验非 CPU 代表板。2026-12-02 北京时间 16:11:50–18:11:50 的时间盒已结束。窗口内冻结可复跑产物和私有实机结果，Steam 安装在窗后完成。当前没有活动子任务或私有实机租约。启动下一轮前明确达到什么算交付、检查点和测量停点，并给 Steam 部署核验及用户交接保留时间。
 
-## 技术模型与实现停点
+## 普通游戏的状态
 
-- 长期路线是独立 `mode_run` 发射。复用游戏 `preorder` 准备的拓扑、布局与原生动作顺序，按 `PreparedRequest → SemanticGraph → ExecutionPlan → emit_run → 普通 SI → simplexc/O2` 工作。每次定义有版本，读者包括守卫、诊断及效果。验证早读晚写、refresh 缓存、回放和首停拍全部提交。生成候选完成整请求校验后再替换，失败回退原版。整板原 run 发射零调用及实际采纳仍待验，旧档缺 RV32IM／Counter 的 692／53 个原生下标。[发射顺序](notes/2026-12-01-emission-order/README.md)
-- S1 共用模型已贯通。最大 RV32IM 混合回放含 545 条重发射、89 条空动作、58 条沿用原块，另一份四族独立投影替换 464 条。离线整请求回退与下一请求恢复通过。指标均限各自归档。[复跑](../simplexc/tools/splice_rv32im_families.md)
-- 当前实机短线固定原游戏 SI，在 simplexc 的类型化中间表示依次执行 `exclusive_buses`、`fold_bit_broadcasts`、`division_demand`、`multiply_demand`。私有普通后端 `2961754` 逐请求读取 `[opt]`，四项默认关闭。16 种配置与 CLI 的机器码和入口一致，真实 RAM 离线 262144 拍及诊断 18 拍等价。[发布与复跑](notes/2026-12-02-four-hir-release.md)
-- `735bab8` 保存具名 SDK。私有首开 Sandbox 已核同请求实际 JIT。无按键运行、暂停、复位通过。切板及切回可看到 Board 代际变化，两次未见新编译或 JIT，实机对照目前每轮独立首开。[控制工具](../tools/resident_board_control/README.md)
+- Steam 构建 `25294874` 的正式安装已换 `compile.dll`，保留原厂 `compile_real.dll`。由 `18070f5` 的普通 `hook` 目标构建，实际安装对同一 RV32IM 归档 SI 通过原厂、四关、四开离线核验，四关和四开各自匹配已归档产物。最近检查是 2026-12-02 19:14 北京时间，`opt.ini` 选 `ours_with_fallback`，四项已开启。重新接手要查实时配置和 PID。备份、安装摘要和日志位置见 [Steam 安装交接](notes/2026-12-02-steam-deployment-handoff.md)。
+- 游戏生成 SI，simplexc 在编译时按 `[opt]` 使用 `exclusive_buses`、`fold_bit_broadcasts`、`division_demand`、`multiply_demand`。四项对应 CLI 参数。用户要在自己的 Steam 游戏自由验证。后续操作入口用 Python，供 pwsh 调用。说明先交待部署层、配置和回退。用户要求简短负责人汇报，文件名后给可复制的纯文本路径。
 
-## 实机证据与交付停点
+## 已核性能与尚缺的证据
 
-- 正式通过的最新结果是单开按需除法，四对配对中位数 +3.71%，B 臂 48.735 Mtick/s。旧四总线＋位复制实验为 46.445→57.974 MHz（+24.82%），两因素尚无各自吞吐归因。当前四开已在私有 PID 62284 加载，入口 `0x58a0`，诊断 21 秒为 57.54 Mtick/s，实际 RAM 和复位通过。[除法验收](notes/2026-12-01-rv32im-division-live-ab.md) · [历史复算](../tmp/shared-run/high-concurrency/bus-factor/README.md) · [四开实机](../tmp/shared-run/high-concurrency/release-live/diagnostic-four-result.json)
-- 四开正式收益未测定。CPU 19 的 12 次及 CPU 18 的 9 次原序均超过 2% 尾段波动上限，有效 A/A 均为零。换核把尾段波动中位数从 9.30% 降至 5.82%。`6c1dc695` 已于 09:39:35 UTC 清理实机，并复算采样与计数器。本批结束。[原批](../tmp/shared-run/high-concurrency/release-live/checkpoint.md) · [CPU 18 样本](../tmp/shared-run/high-concurrency/release-live-core/aa/result.json) · [释放凭证](../tmp/shared-run/high-concurrency/release-live-core/lease-released.json)
-- rand-1 的实机 SI 四开与四关产物相同。主线 `f297560` 核对同请求 JIT、0–3 拍的反馈提交和输出缓存，以及刷新后两路线值。45 秒实机轮显示 10.059 kHz，实际 9,992 拍/s，配置上限 10 kHz。全速入口已构建和暂存验证。09:46:21 UTC 已交回私有实机。[复跑入口与读数](../tmp/shared-run/high-concurrency/noncpu-live/phase-check/README.md) · [归还](../tmp/shared-run/high-concurrency/noncpu-live/phase-check/lease-released.json)
-- CPU 18 固定窗新批完成四对 A/A，噪声带分别 2.00% 和 2.385%。三对 AB/BA 均超过噪声带，配对增益中位数约 +32.63% 主频和 +32.91% 实际拍率，B 臂实际拍率中位数 56.171 Mtick/s。机器码形状与线程识别拒收耗尽 20 次启动预算，四对验收尚缺一对。10:10:23 UTC 已释放实机。四项继续默认关闭，100 MHz 检查点未到。[预注册与复跑](../tmp/shared-run/high-concurrency/release-live-window/README.md) · [配对收据](../tmp/shared-run/high-concurrency/release-live-window/ab/result.json)
+- `2961754` 的私有包 16 种开关组合与 CLI 的产物一致，四开通过实际 RAM 262144 拍及诊断 18 拍离线对照。私有 PID 62284 已加载同请求四开机器码，诊断为 57.54 Mtick/s。旧两批 21 次基线均超尾段波动上限。独立固定窗新批建立四对 A/A，测得三对 AB/BA 的配对增益中位数 +32.63% 主频、+32.91% 实际拍率，实际拍率 A、B 中位数 42.307、56.171 Mtick/s。20 次启动耗尽，四对验收还缺一对，100 MHz 未到。[四项优化交付](notes/2026-12-02-four-hir-release.md) · [本批终态](../tmp/shared-run/high-concurrency/release-live-window/checkpoint.md)
+- 此前单开按需除法有四对正式验收，+3.71%，B 臂 48.735 Mtick/s。旧四总线＋位复制实验 +24.82%，单项吞吐未归因，和当前组合的收益各自按对应版本与测量条件引用。[除法验收](notes/2026-12-01-rv32im-division-live-ab.md) · [旧组合](../tmp/shared-run/high-concurrency/bus-factor/README.md)
+- rand-1 已核实机同请求 JIT、0–3 拍的逻辑提交及刷新后线值。四开和四关产物相同，45 秒内实测约 9,992 拍/s，设置上限 10 kHz。全速测量入口已构建并验证暂存，下一步是实机读回时钟并验证全速。[复跑与证据](../tmp/shared-run/high-concurrency/noncpu-live/phase-check/README.md)
+- `735bab8` 的私有具名 SDK 支持首次开板的同请求 JIT 核验、无按键运行、暂停和复位。SDK 切板产生新代际，切换两次均未观察到新编译；私有测量用独立首开。每负载固定 45 秒、+15…+45 秒取窗，先四对 A/A 再四对 AB/BA。一个私有实机控制者，旧 `simctl` 继续兼容。[控制工具](../tools/resident_board_control/README.md)
+
+## 独立 SI 发射
+
+`PreparedRequest → SemanticGraph → ExecutionPlan → emit_run → 普通 SI → simplexc/O2` 已离线贯通。最大 RV32IM 混合回放为 545 条重发射、89 条空动作、58 条原块。原序及失败后整请求回退、下一请求恢复有离线判据。当前可执行入口面向归档。游戏接入、整板原 run 发射零调用及实际采纳待验，旧档缺 RV32IM／Counter 的 692／53 个原生下标。保留缓存、回放和首停拍提交。[离线入口](../simplexc/tools/splice_rv32im_families.md) · [顺序取证](notes/2026-12-01-emission-order/README.md)

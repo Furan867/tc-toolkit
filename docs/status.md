@@ -13,9 +13,9 @@
 - 当前实机短线固定原游戏 SI，在 simplexc 的类型化中间表示依次执行 `exclusive_buses`、`fold_bit_broadcasts`、`division_demand`、`multiply_demand`。私有普通后端 `2961754` 逐请求读取 `[opt]`，四项默认关闭。16 种配置与 CLI 的机器码和入口一致，真实 RAM 离线 262144 拍及诊断 18 拍等价。[发布与复跑](notes/2026-12-02-four-hir-release.md)
 - `735bab8` 保存具名 SDK。私有首开 Sandbox 已核同请求实际 JIT。无按键运行、暂停、复位通过。切板及切回可看到 Board 代际变化，两次未见新编译或 JIT，实机对照目前每轮独立首开。[控制工具](../tools/resident_board_control/README.md)
 
-## 实机证据和当前交接（09:50 UTC）
+## 实机证据与交付停点
 
 - 正式通过的最新结果是单开按需除法，四对配对中位数 +3.71%，B 臂 48.735 Mtick/s。旧四总线＋位复制实验为 46.445→57.974 MHz（+24.82%），两因素尚无各自吞吐归因。当前四开已在私有 PID 62284 加载，入口 `0x58a0`，诊断 21 秒为 57.54 Mtick/s，实际 RAM 和复位通过。[除法验收](notes/2026-12-01-rv32im-division-live-ab.md) · [历史复算](../tmp/shared-run/high-concurrency/bus-factor/README.md) · [四开实机](../tmp/shared-run/high-concurrency/release-live/diagnostic-four-result.json)
 - 四开正式收益未测定。CPU 19 的 12 次及 CPU 18 的 9 次原序均超过 2% 尾段波动上限，有效 A/A 均为零。换核把尾段波动中位数从 9.30% 降至 5.82%。`6c1dc695` 已于 09:39:35 UTC 清理实机，并复算采样与计数器。本批结束。[原批](../tmp/shared-run/high-concurrency/release-live/checkpoint.md) · [CPU 18 样本](../tmp/shared-run/high-concurrency/release-live-core/aa/result.json) · [释放凭证](../tmp/shared-run/high-concurrency/release-live-core/lease-released.json)
 - rand-1 的实机 SI 四开与四关产物相同。主线 `f297560` 核对同请求 JIT、0–3 拍的反馈提交和输出缓存，以及刷新后两路线值。45 秒实机轮显示 10.059 kHz，实际 9,992 拍/s，配置上限 10 kHz。全速入口已构建和暂存验证。09:46:21 UTC 已交回私有实机。[复跑入口与读数](../tmp/shared-run/high-concurrency/noncpu-live/phase-check/README.md) · [归还](../tmp/shared-run/high-concurrency/noncpu-live/phase-check/lease-released.json)
-- `0dc54f0a` 于 09:47:46 UTC 取得唯一实机锁，控制 PID 3652。运行 CPU 18 的独立固定窗重复性对照，保留旧尾段极差与趋势，按 30 秒窗双读数先验四对 A/A，再验 AB/BA。单轮旧尾段门结果继续按原协议判定。重复准备的 `1b04bfa7` 已撤回接手，CPU 5 边线保留预注册。截止 10:11:50 UTC，核对资料和退出状态。[当前批次](../tmp/shared-run/high-concurrency/release-live-window/README.md) · [实际控制锁收据](../tmp/shared-run/high-concurrency/release-live-window/lease-acquired.json)
+- CPU 18 固定窗新批完成四对 A/A，噪声带分别 2.00% 和 2.385%。三对 AB/BA 均超过噪声带，配对增益中位数约 +32.63% 主频和 +32.91% 实际拍率，B 臂实际拍率中位数 56.171 Mtick/s。机器码形状与线程识别拒收耗尽 20 次启动预算，四对验收尚缺一对。10:10:23 UTC 已释放实机。四项继续默认关闭，100 MHz 检查点未到。[预注册与复跑](../tmp/shared-run/high-concurrency/release-live-window/README.md) · [配对收据](../tmp/shared-run/high-concurrency/release-live-window/ab/result.json)

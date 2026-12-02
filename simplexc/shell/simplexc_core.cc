@@ -34,7 +34,7 @@
 #include "frontend/frontend.hh"
 #include "sema/analyze.hh"
 #include "sema/bit_broadcast.hh"
-#include "sema/division_demand.hh"
+#include "sema/demand_guards.hh"
 #include "shell/embedded_objs.hh"
 
 namespace sx = simplexc;

@@ -114,7 +114,7 @@ set(SIMPLEXC_CORE_SOURCES
   "${SIMPLEXC_ROOT}/simplexc/codegen/llvm_ffi.cc"
   "${SIMPLEXC_ROOT}/simplexc/sema/analyze.cc"
   "${SIMPLEXC_ROOT}/simplexc/sema/bit_broadcast.cc"
-  "${SIMPLEXC_ROOT}/simplexc/sema/division_demand.cc"
+  "${SIMPLEXC_ROOT}/simplexc/sema/demand_guards.cc"
   "${SIMPLEXC_ROOT}/simplexc/sema/layout.cc"
   "${SIMPLEXC_ROOT}/simplexc/sema/types.cc"
 )

@@ -1,3 +1,5 @@
+declare i32 @llvm.umin.i32(i32, i32)
+
 define i32 @tick(i32 %input, ptr %state, i1 %stop) {
 entry:
   br label %start
@@ -10,7 +12,8 @@ start:
 
 update:
   %old = load volatile i32, ptr %state, align 4
-  %changed = add i32 %old, 2
+  %added = add i32 %old, 2
+  %changed = call i32 @llvm.umin.i32(i32 %added, i32 1234)
   store volatile i32 %changed, ptr %state, align 4
   br label %choose
 

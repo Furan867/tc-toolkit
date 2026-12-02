@@ -178,20 +178,42 @@ void check_case(const std::filesystem::path& src) {
     std::cout << "  改期望之前先回 docs/facts/semantics.md 判哪一边对\n";
 }
 
-bool check_decoder_dispatch(const std::string& fixture, bool should_version) {
+struct IntrinsicAttribute {
+    std::string name;
+    bool on_call_site;
+};
+
+void check_decoder_dispatch(const std::string& fixture, bool should_version,
+                            std::optional<IntrinsicAttribute> attribute = std::nullopt) {
     const auto path = cases_dir().parent_path() / "decoder_dispatch" / (fixture + ".ll");
+    const auto test_name = attribute ? fixture + " " + attribute->name +
+        (attribute->on_call_site ? " on call site" : " on callee") : fixture;
     std::string ir;
     if (!read_text(path.string(), &ir)) {
-        bad(fixture + " unreadable");
-        return false;
+        bad(test_name + " unreadable");
+        return;
     }
     sx::Context context;
     sx::Message message;
     const auto buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(ir.data(), ir.size(), fixture.c_str());
     LLVMModuleRef raw = nullptr;
     if (LLVMParseIRInContext(context.get(), buffer, &raw, message.out())) {
-        bad(fixture + " " + message.str());
-        return false;
+        bad(test_name + " " + message.str());
+        return;
+    }
+    if (attribute) {
+        const auto intrinsic = LLVMGetNamedFunction(raw, "llvm.umin.i32");
+        const auto use = intrinsic ? LLVMGetFirstUse(intrinsic) : nullptr;
+        const auto kind = LLVMGetEnumAttributeKindForName(attribute->name.data(), attribute->name.size());
+        if (!use || LLVMGetNextUse(use) || !LLVMIsACallInst(LLVMGetUser(use)) || !kind) {
+            bad(test_name + " missing a unique intrinsic call or attribute kind");
+            LLVMDisposeModule(raw);
+            return;
+        }
+        const auto index = static_cast<LLVMAttributeIndex>(LLVMAttributeFunctionIndex);
+        const auto flag = LLVMCreateEnumAttribute(context.get(), kind, 0);
+        if (attribute->on_call_site) LLVMAddCallSiteAttribute(LLVMGetUser(use), index, flag);
+        else LLVMAddAttributeAtIndex(intrinsic, index, flag);
     }
     std::string error;
     const bool input_valid = sx::verify_module(raw, &error);
@@ -201,26 +223,25 @@ bool check_decoder_dispatch(const std::string& fixture, bool should_version) {
     const auto transformed = sx::print_module(raw);
     LLVMDisposeModule(raw);
     if (!input_valid || !output_valid) {
-        bad(fixture + " " + error);
-        return false;
+        bad(test_name + " " + error);
+        return;
     }
     if (report.has_value() != should_version) {
-        bad(fixture + " unexpected versioning decision");
-        return false;
+        bad(test_name + " unexpected versioning decision");
+        return;
     }
     if (!should_version && transformed != original) {
-        bad(fixture + " rejection changed IR");
-        return false;
+        bad(test_name + " rejection changed IR");
+        return;
     }
     if (report && (report->cases != 2 || report->controls != 2 ||
                    !transformed.contains("switch i32 %decoder.frozen, label %decoder.default") ||
                    !transformed.contains("[ %decoder.liveout, %latch ]") ||
                    !transformed.contains("icmp ne i32 %decoder.frozen, 7"))) {
-        bad(fixture + " incorrect dispatch, fallback or latch input");
-        return false;
+        bad(test_name + " incorrect dispatch, fallback or latch input");
+        return;
     }
-    ok(fixture);
-    return true;
+    ok(test_name);
 }
 
 int dump_only(const std::string& path) {
@@ -266,6 +287,10 @@ int main(int argc, char** argv) {
     check_decoder_dispatch("live_out_across_latch", true);
     check_decoder_dispatch("reject_external_phi_use", false);
     check_decoder_dispatch("reject_opaque_call", false);
+    for (const char* attribute : {"noduplicate", "convergent"}) {
+        check_decoder_dispatch("live_out_across_latch", false, IntrinsicAttribute{attribute, true});
+        check_decoder_dispatch("live_out_across_latch", false, IntrinsicAttribute{attribute, false});
+    }
 
     if (g_failed != 0) {
         std::cout << g_failed << " 个用例失败\n";

@@ -51,6 +51,17 @@ struct FunctionGraph {
     }
 };
 
+bool has_duplication_constraint(Value call, Value callee) {
+    const auto index = static_cast<LLVMAttributeIndex>(LLVMAttributeFunctionIndex);
+    const auto noduplicate = LLVMGetEnumAttributeKindForName("noduplicate", sizeof("noduplicate") - 1);
+    const auto convergent = LLVMGetEnumAttributeKindForName("convergent", sizeof("convergent") - 1);
+    for (auto kind : {noduplicate, convergent}) {
+        if (LLVMGetCallSiteEnumAttribute(call, index, kind) ||
+            LLVMGetEnumAttributeAtIndex(callee, index, kind)) return true;
+    }
+    return false;
+}
+
 bool clonable(Value inst) {
     if (LLVMHasMetadata(inst) || LLVMGetFirstDbgRecord(inst)) return false;
     switch (LLVMGetInstructionOpcode(inst)) {
@@ -67,7 +78,8 @@ bool clonable(Value inst) {
         case LLVMCall: {
             if (LLVMGetNumOperandBundles(inst) || LLVMIsTailCall(inst)) return false;
             auto callee = LLVMGetCalledValue(inst);
-            if (!LLVMIsAFunction(callee) || !LLVMGetIntrinsicID(callee)) return false;
+            if (!LLVMIsAFunction(callee) || !LLVMGetIntrinsicID(callee) ||
+                has_duplication_constraint(inst, callee)) return false;
             const auto intrinsic = name(callee);
             return intrinsic.rfind("llvm.umin.", 0) == 0 || intrinsic.rfind("llvm.umax.", 0) == 0 ||
                    intrinsic.rfind("llvm.smin.", 0) == 0 || intrinsic.rfind("llvm.smax.", 0) == 0;

@@ -35,7 +35,9 @@ py tools/perf_opt/steam_deploy.py verify "$backup/deployment.json"
 py tools/perf_opt/steam_deploy.py configure four          # 四开基线
 py tools/perf_opt/steam_deploy.py configure four-decoder  # 四开 + decoder_dispatch
 py tools/perf_opt/steam_deploy.py configure decoder-selection  # 增加选择网络
-py tools/perf_opt/steam_deploy.py configure clustered-selection  # 再增加重叠掩码译码
+py tools/perf_opt/steam_deploy.py configure clustered-selection  # 七项基线，关闭本轮两项
+py tools/perf_opt/steam_deploy.py configure host-bmi  # 日常档，使用本机支持的 BMI 指令
+py tools/perf_opt/steam_deploy.py configure general  # 同时尝试逐位表达式的整字还原
 py tools/perf_opt/steam_deploy.py configure ref           # 回原厂编译器
 ```
 

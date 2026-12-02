@@ -1,15 +1,13 @@
 # 状态
 
-## 当前交付
+## 日常游戏
 
-RV32IM-11-19 已超过 100 MHz 阶段目标。最终同一 DLL 的四对 AB/BA 实机测得原四项与七项组合的显示主频中位数为 62.835、120.736 MHz，实际拍率中位数为 62.781、120.660 Mtick/s。四对实际拍率增益中位数 +92.34%。首开使用真实程序与设备 RAM，核过同请求机器码采纳。另一次六项与七项测试的七项实际中位数为 121.470 Mtick/s。
+正式 Steam 构建 `25294874` 使用 `host-bmi` 档。在七项基线上按处理器能力选择原生整数位操作。逐位表达式的整字还原作为 `general` 档额外开启。正式进程 PID 58936 的请求已与 CLI 产物及游戏可执行内存逐字节核验。
 
-正式 Steam 构建 `25294874` 使用原游戏 SI 发射和 simplexc。已配置 `clustered-selection`，即此前四项加 `selection_networks`、`decoder_dispatch`、`clustered_decoder_dispatch`。普通启动后已核 DLL 路径、摘要、首个编译请求及可执行内存中的全部 `.text`。本轮起点 `849fc1e` 有独立 Git 基线。
+## 多板实测
 
-[发布报告、正确性、复跑及关闭与回退](notes/2026-12-02-general-simulation-release.md) · [用户操作命令](../tools/perf_opt/README.md) · [原始实机收据及独立复算](../tmp/sim-1947/live/final-private/README.md) · [宿主热点](../tmp/sim-1947/final-hotspots/README.md)
+手动 RV32 原配程序的日常档实机为 71.843 → 74.424 Mtick/s，四对配对中位 +3.74%。两块反馈板的日常档基本持平。四份留出 CPU 的日常档回放配对中位 +1.02% 至 +3.42%。整字还原在集中逐位运算的合成电路有明显收益，在手动 RV32 上与 BMI 叠加有重复退化。对未知电路的普遍显著提速仍待实现与验证。
 
-## 下一步
+[实机与留出回放、适用范围、部署和回退](notes/2026-12-02-multiboard-general-release.md) · [日常配置命令](../tools/perf_opt/README.md) · [实机原始结果和复跑](../tmp/general-2207/live/README.md) · [回放与对照](../tmp/general-2207/holdout/README.md)
 
-七项组合的剩余热点集中在设备 RAM、屏幕槽、PC 状态更新和取指的共同路径。需要进一步分辨写入、地址依赖和取指的耗时，并测更多非 CPU 电路的全速吞吐。rand-1 和 byte_lsr 已核反馈、刷新和首停拍。多级分派另有小幅离线收益，尚无相对正式七项的实机验收。
-
-历史架构、独立 SI 重发射与早期实验见[优化审视交接](notes/2026-12-02-simulation-optimization-review-handoff.md)、[前次 Steam 交接](notes/2026-12-02-steam-deployment-handoff.md)及[策略](strategy.md)。
+本轮起点 `baseline/general-2207`（`7433192`），原七项发布记录见[前次交付](notes/2026-12-02-general-simulation-release.md)。后续验证应扩展到独立未知板，分别归因反馈、状态访存和纯组合计算的实际成本。

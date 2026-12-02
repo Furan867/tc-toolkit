@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <wchar.h>
 
 #include "facility_host.h"
@@ -42,6 +43,8 @@ static wchar_t evidence_dir[MAX_PATH];
 static button_fn original_button;
 static jit_fn original_jit;
 static compile_fn original_compile;
+static INIT_ONCE reference_once = INIT_ONCE_STATIC_INIT;
+static bool ensure_reference(void);
 static uintptr_t image_base;
 static volatile LONG64 first_menu_ms;
 static volatile LONG64 sandbox_last_ms;
@@ -176,6 +179,7 @@ static void on_jit(const nim_string* blob, int entry) {
 
 __declspec(dllexport) compile_result* compile(compile_result* result, const nim_string* source,
                                              int flags) {
+    if (!ensure_reference()) abort();
     compile_result* actual = original_compile(result, source, flags);
     if (InterlockedCompareExchange(&entered, 0, 0) == 0) return actual;
     bench_bytes bytes;
@@ -208,18 +212,58 @@ static compile_fn resolve_reference(void) {
     return real == NULL ? NULL : (compile_fn)(uintptr_t)GetProcAddress(real, "compile");
 }
 
-int tc_facility_main(const tc_config* cfg) {
-    (void)cfg;
+static BOOL CALLBACK init_reference(PINIT_ONCE once, PVOID parameter, PVOID* context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    original_compile = resolve_reference();
+    return original_compile != NULL;
+}
+
+static bool ensure_reference(void) {
+    return InitOnceExecuteOnce(&reference_once, init_reference, NULL, NULL) != 0;
+}
+
+static int prepare_capture(void) {
     const DWORD len = GetEnvironmentVariableW(L"TC_BENCH_EVIDENCE", evidence_dir, MAX_PATH);
     if (len == 0 || len >= MAX_PATH - 64) return TC_START_NO_CONFIG;
     const DWORD attrs = GetFileAttributesW(evidence_dir);
     if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
         (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return TC_START_NO_CONFIG;
-    original_compile = resolve_reference();
-    if (original_compile == NULL) return TC_START_NO_CONFIG;
+    if (!ensure_reference()) return TC_START_NO_CONFIG;
     image_base = (uintptr_t)GetModuleHandleW(NULL);
+    return image_base ? TC_START_OK : TC_START_BUILD_MISMATCH;
+}
+
+static int install_jit_capture(void) {
+    forward_hook* jit_hook = NULL;
+    void* original = NULL;
+    if (forward_hook_install((void*)(image_base + jit_rva), (void*)on_jit,
+                             jit_prologue, sizeof jit_prologue, sizeof jit_prologue,
+                             &jit_hook, &original) != 0) return TC_START_BUILD_MISMATCH;
+    original_jit = (jit_fn)(uintptr_t)original;
+    return TC_START_OK;
+}
+
+/* A private SDK playtest owns board selection; the recorder must not press
+   the Sandbox button a second time. Call on the game thread before opening. */
+__declspec(dllexport) int tc_bench_start_capture(void) {
+    if (original_jit != NULL) return TC_START_ALREADY_STARTED;
+    const int prepared = prepare_capture();
+    if (prepared != TC_START_OK) return prepared;
+    const int installed = install_jit_capture();
+    if (installed != TC_START_OK) return installed;
+    InterlockedExchange(&entered, 1);
+    publish_stage();
+    return TC_START_OK;
+}
+
+int tc_facility_main(const tc_config* cfg) {
+    (void)cfg;
+    const int prepared = prepare_capture();
+    if (prepared != TC_START_OK) return prepared;
     const HMODULE engine = GetModuleHandleW(L"game_engine.dll");
-    if (image_base == 0 || engine == NULL) return TC_START_BUILD_MISMATCH;
+    if (engine == NULL) return TC_START_BUILD_MISMATCH;
     const FARPROC button = GetProcAddress(engine, "igInvisibleButton");
     if (button == NULL) return TC_START_BUILD_MISMATCH;
     forward_hook* hook = NULL;
@@ -228,14 +272,11 @@ int tc_facility_main(const tc_config* cfg) {
                              button_prologue, sizeof button_prologue, sizeof button_prologue,
                              &hook, &original) != 0) return TC_START_BUILD_MISMATCH;
     original_button = (button_fn)(uintptr_t)original;
-    forward_hook* jit_hook = NULL;
-    if (forward_hook_install((void*)(image_base + jit_rva), (void*)on_jit,
-                             jit_prologue, sizeof jit_prologue, sizeof jit_prologue,
-                             &jit_hook, &original) != 0) {
+    const int installed = install_jit_capture();
+    if (installed != TC_START_OK) {
         forward_hook_disable(hook);
-        return TC_START_BUILD_MISMATCH;
+        return installed;
     }
-    original_jit = (jit_fn)(uintptr_t)original;
     publish_stage();
     return TC_START_OK;
 }

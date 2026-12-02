@@ -101,3 +101,22 @@ def phase_report(receipt, expected, pid, generation):
                     for row in targets],
         'after_explicit_refresh': compare(receipt['after_explicit_refresh'], 3),
     }
+
+
+def check_phase_state(report, proof, pid, generation):
+    require((proof['pid'], proof['generation']) == (pid, generation) and
+            proof['reset_before'] == proof['reset_after'] == -1,
+            'phase proof identity or reset differs')
+    for row, reading in zip(report['targets'], proof['checkpoints'], strict=True):
+        target = row['target']
+        compare = row['oracle_comparison']
+        actual = compare['actual']
+        require(row['sdk_target'] == row['sdk_effective'] == target and
+                row['sdk_start'] == target - 1 and row['sdk_slice'] == 0 and
+                compare['cycle_matches_target'], f'cycle {target}: SDK target boundary differs')
+        require(all(reading[key] == actual[key] for key in ('cycle', 'visible', 'feedback')) and
+                reading['stable_frames'] >= 3, f'cycle {target}: phase and wire receipts differ')
+        require(compare['delay_slots_match_si'], f'cycle {target}: Delay commit or cache differs')
+    after = report['after_explicit_refresh']
+    require(after['cycle_matches_target'] and after['wires_match_oracle'] and
+            after['delay_slots_match_si'], 'explicit refresh did not expose oracle state at target 3')

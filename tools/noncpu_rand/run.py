@@ -16,8 +16,9 @@ import time
 from types import SimpleNamespace
 
 from evidence import (check_board, check_state, digest, inspect_first_visit,
-                      inspect_visit, load, load_fixture, require)
-from phase import PHASE_FIELDS, phase_report, read_layout
+                      inspect_visit, load, load_fixture, load_oracle, require, score)
+from phase import PHASE_FIELDS, check_phase_state, phase_report, read_layout
+from phase_save import check_open_save
 
 OBSERVER = 'test.noncpu-rand-observer'
 RESIDENT = 'test.resident-board-control'
@@ -157,13 +158,29 @@ def play(args, resident, stage, game, board, expected_board, fixture):
                         'same-request source or capture changed during diagnostics')
                 report = phase_report(load(out / 'phase.json'), expected, pid, generation)
                 write_json(out / 'phase-oracle.json', report)
-            check_state(proof, expected, pid, generation)
+                check_phase_state(report, proof, pid, generation)
+                opened = out / 'circuit.after-open.data'
+                save = check_open_save(staged, opened, source)
+                write_json(out / 'phase-save.json', save)
+                require(digest(board) == save['after_open_sha256'],
+                        'private board changed after first open')
+            else:
+                check_state(proof, expected, pid, generation)
             if args.measure:
                 (out / 'measure').touch(exist_ok=False)
                 wait_file(resident, process, out, 'samples.json', 52)
             require(resident.snapshot(capture) == before, 'compile or JIT changed during the run')
-            require(digest(board) == expected_board, 'private board bytes changed')
-            result = inspect_visit(args.fixture, out)
+            if args.phase_check:
+                require(digest(board) == save['after_open_sha256'],
+                        'private board changed after first open')
+                result = dict(visit, generation=generation, semantic_targets=list(range(4)),
+                              semantic_source='SI-validated Delay commit and caches plus refreshed wires')
+                if args.measure:
+                    result['readings'] = score(load(out / 'samples.json'), pid, generation,
+                                               load_oracle(args.fixture))
+            else:
+                require(digest(board) == expected_board, 'private board bytes changed')
+                result = inspect_visit(args.fixture, out)
             write_json(out / 'result.json', result)
         finally:
             if args.phase_check:
@@ -194,8 +211,8 @@ def main():
     parser.add_argument('--phase-check', action='store_true',
                         help='log same-request Delay slots and explicitly refresh the final short target')
     args = parser.parse_args()
-    require(not args.phase_check or not (args.long_proof or args.measure),
-            '--phase-check runs only the four short targets')
+    require(not args.phase_check or not args.long_proof,
+            '--phase-check only supports the four short proof targets')
     args.output = args.output.resolve()
     resident = load_resident(args.resident, args.repo)
     fixture = load_fixture(args.fixture)

@@ -17,4 +17,4 @@ multiply_demand = on
 
 私有 rand-1 的首开请求已有板身份、编译和实际加载记录。使用同一份实机源码离线重编，四项均未命中，四开与四关的机器码、入口及跳板表完全相同。信号通道的实机核验仍在进行。[首开记录](../../tmp/shared-run/high-concurrency/noncpu-live/ref-01/repro.md) · [同源产物校验](../../tmp/shared-run/high-concurrency/noncpu-live/first-si-check-oFJcDe/verified.sha256)
 
-RV32IM 四开的实机配对结果以本轮校准和采样收据为准。[本轮实机记录](../../tmp/shared-run/high-concurrency/release-live/) · [此前单开除法的实测](2026-12-01-rv32im-division-live-ab.md)
+私有 RV32IM 在 PID 62284 加载四开的机器码，入口为 `0x58a0`。两次采样相隔 21.000061 秒，共推进 1,208,441,071 拍，折合 57.54 Mtick/s。暂停、复位后重新核对 RAM，拍号回到 −1。CPU 19 的 12 次原序基线均超过预注册的 2% 尾段波动上限，有效配对为零，四开相对提速仍待有效对照。[实机运行收据](../../tmp/shared-run/high-concurrency/release-live/diagnostic-four-result.json) · [基线样本及复跑命令](../../tmp/shared-run/high-concurrency/release-live/checkpoint.md) · [此前单开除法的实测](2026-12-01-rv32im-division-live-ab.md)

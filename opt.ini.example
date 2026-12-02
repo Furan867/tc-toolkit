@@ -36,6 +36,7 @@ multiply_demand = off
 exclusive_buses = off
 decoder_dispatch = off
 selection_networks = off
+recover_bit_lanes = off
 ; 两个译码开关同时开启时优先尝试组合分派。找不到合适的组合时继续尝试单译码分派。
 clustered_decoder_dispatch = off
 ; 用本机 CPUID 报告支持的 BMI1/BMI2 发射机器码。

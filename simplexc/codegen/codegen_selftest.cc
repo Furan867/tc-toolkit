@@ -39,6 +39,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -259,6 +260,40 @@ void check_decoder_dispatch(const std::string& fixture, bool should_version,
     ok(test_name);
 }
 
+void check_bit_lanes(const std::string& fixture, std::size_t expected_removed) {
+    const auto test_name = "bit_lanes/" + fixture;
+    const auto path = cases_dir().parent_path() / "bit_lanes" / (fixture + ".ll");
+    std::string ir;
+    if (!read_text(path.string(), &ir)) {
+        bad(test_name + " unreadable");
+        return;
+    }
+    sx::Context context;
+    sx::Message message;
+    const auto buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(ir.data(), ir.size(), fixture.c_str());
+    LLVMModuleRef raw = nullptr;
+    if (LLVMParseIRInContext(context.get(), buffer, &raw, message.out())) {
+        bad(test_name + " " + message.str());
+        return;
+    }
+    const std::unique_ptr<LLVMOpaqueModule, decltype(&LLVMDisposeModule)> module(raw, LLVMDisposeModule);
+    const auto original = sx::print_module(raw);
+    const auto report = cg::recover_bit_lanes(raw);
+    const auto transformed = sx::print_module(raw);
+    std::string error;
+    if (!sx::verify_module(raw, &error)) {
+        bad(test_name + " " + error);
+    } else if (expected_removed == 0 && (report.roots != 0 || original != transformed)) {
+        bad(test_name + " rejected rewrite modified IR");
+    } else if (expected_removed != 0 && (report.roots != 1 || report.removed != expected_removed ||
+               report.inserted != 0 || !transformed.contains("ret i8 %input") ||
+               !transformed.contains("store volatile i8 %low"))) {
+        bad(test_name + " incorrect removal of shared operands");
+    } else {
+        ok(test_name);
+    }
+}
+
 int dump_only(const std::string& path) {
     try {
         std::cout << ir_of(path);
@@ -314,6 +349,9 @@ int main(int argc, char** argv) {
     }
     check_decoder_dispatch("reject_cluster_side_entry", false, cg::DecoderDispatchMode::Clustered);
     check_decoder_dispatch("reject_cluster_limits", false, cg::DecoderDispatchMode::Clustered);
+    check_bit_lanes("equal_cost_blend", 0);
+    check_bit_lanes("repack_with_live_lane", 2);
+    check_bit_lanes("retain_cross_block_producers", 0);
 
     if (g_failed != 0) {
         std::cout << g_failed << " 个用例失败\n";

@@ -2622,21 +2622,40 @@ void Program::emit_main() {
 
 std::string Program::ir_text() const { return print_module(module()); }
 
-std::vector<uint8_t> Program::emit_object(DecoderDispatchMode dispatch, DecoderDispatchReport* report) {
+std::vector<uint8_t> Program::emit_object(DecoderDispatchMode dispatch, DecoderDispatchReport* report,
+                                          BitLaneReport* bit_lanes) {
     std::string err;
     std::unique_ptr<TargetMachine> tm(TargetMachine::create(kTriple, &err));
     if (!tm) throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, err};
-    if (!verify_module(module(), &err)) throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, "IR 校验失败：" + err};
-    if (!tm->run_passes(module(), "default<O2>", &err)) throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, err};
+    auto code = module();
+    if (!verify_module(code, &err)) throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, "IR 校验失败：" + err};
+    std::unique_ptr<LLVMOpaqueModule, decltype(&LLVMDisposeModule)> lane_module(nullptr, LLVMDisposeModule);
+    if (bit_lanes) {
+        // Running promotion separately can perturb O2 even when no lane tree is recovered.
+        lane_module.reset(LLVMCloneModule(code));
+        if (!tm->run_passes(lane_module.get(), "function(mem2reg)", &err)) {
+            throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, "bit lanes: " + err};
+        }
+        *bit_lanes = recover_bit_lanes(lane_module.get());
+        if (bit_lanes->roots != 0) {
+            code = lane_module.get();
+            if (!verify_module(code, &err)) {
+                throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, "bit lanes: " + err};
+            }
+        } else {
+            lane_module.reset();
+        }
+    }
+    if (!tm->run_passes(code, "default<O2>", &err)) throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, err};
     if (dispatch != DecoderDispatchMode::Off) {
-        auto versioned = version_decoder_dispatch(module(), dispatch);
+        auto versioned = version_decoder_dispatch(code, dispatch);
         if (!versioned && dispatch == DecoderDispatchMode::Clustered) {
-            versioned = version_decoder_dispatch(module());
+            versioned = version_decoder_dispatch(code);
         }
         if (versioned) {
-            if (!verify_module(module(), &err) ||
-                !tm->run_passes(module(), "function(sccp),default<O2>", &err) ||
-                !verify_module(module(), &err)) {
+            if (!verify_module(code, &err) ||
+                !tm->run_passes(code, "function(sccp),default<O2>", &err) ||
+                !verify_module(code, &err)) {
                 throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, "decoder_dispatch: " + err};
             }
             if (report) *report = *versioned;
@@ -2651,7 +2670,7 @@ std::vector<uint8_t> Program::emit_object(DecoderDispatchMode dispatch, DecoderD
         }
     }
     std::vector<uint8_t> out;
-    if (!tm->emit_object(module(), &out, &err)) throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, err};
+    if (!tm->emit_object(code, &out, &err)) throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, err};
     return out;
 }
 

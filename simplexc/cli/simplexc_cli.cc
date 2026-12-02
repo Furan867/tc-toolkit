@@ -393,7 +393,7 @@ void usage() {
                "                    [--exclusive-buses] [--selection-networks]\n"
                "                    [--entry 0xXXXX] [--fold-bit-broadcasts] [--division-demand]\n"
                "                    [--multiply-demand] [--decoder-dispatch] [--clustered-decoder-dispatch]\n"
-               "                    [--host-bmi-codegen] [--list-unsupported] [--verbose]\n");
+               "                    [--host-bmi-codegen] [--recover-bit-lanes] [--list-unsupported] [--verbose]\n");
 }
 
 }  // namespace
@@ -406,7 +406,7 @@ int main(int argc, char** argv) {
   uint64_t entry_override = 0;
   bool has_entry_override = false;
   bool exclusive_buses = false, selection_networks = false;
-  bool host_bmi_codegen = false;
+  bool host_bmi_codegen = false, recover_bit_lanes = false;
   auto dispatch = cg::DecoderDispatchMode::Off;
 
   for (int i = 1; i < argc; ++i) {
@@ -438,6 +438,8 @@ int main(int argc, char** argv) {
       exclusive_buses = true;
     } else if (a == "--selection-networks") {
       selection_networks = true;
+    } else if (a == "--recover-bit-lanes") {
+      recover_bit_lanes = true;
     } else if (a == "--debug-info") {
       debug_info = true;
     } else if (a == "--fold-bit-broadcasts") {
@@ -644,7 +646,14 @@ int main(int argc, char** argv) {
     }
 
     cg::DecoderDispatchReport decoder_report{};
-    std::vector<uint8_t> obj = prog.emit_object(dispatch, &decoder_report);
+    cg::BitLaneReport bit_lane_report{};
+    std::vector<uint8_t> obj = prog.emit_object(dispatch, &decoder_report,
+                                                recover_bit_lanes ? &bit_lane_report : nullptr);
+    if (recover_bit_lanes) {
+      std::cerr << "[recover-bit-lanes] roots=" << bit_lane_report.roots
+                << " removed=" << bit_lane_report.removed
+                << " inserted=" << bit_lane_report.inserted << '\n';
+    }
     if (dispatch != cg::DecoderDispatchMode::Off && verbose) {
       std::cerr << "[decoder-dispatch] cases=" << decoder_report.cases
                 << " controls=" << decoder_report.controls

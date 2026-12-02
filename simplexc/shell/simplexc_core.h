@@ -58,6 +58,7 @@ enum simplexc_compile_option {
     SIMPLEXC_HIR_SELECTION_NETWORKS = 1u << 5,
     SIMPLEXC_CLUSTERED_DECODER_DISPATCH = 1u << 6,
     SIMPLEXC_HOST_BMI_CODEGEN = 1u << 7,
+    SIMPLEXC_RECOVER_BIT_LANES = 1u << 8,
 };
 
 const char* simplexc_compile_with_options(const char* src, long long src_len,

@@ -83,6 +83,18 @@ python -B -X utf8 simplexc/tools/check_noncpu_archives.py `
 
 `--work` 须为新目录。它保存 `result.json`、每臂的编译命令、诊断、产物及 `host.jsonl`。宿主在 Python 进程内执行离线产物。rand-1 核对归档原厂 JIT、四关和候选的复位、首停拍、反馈提交及刷新前后线值。`byte_lsr` 使用语料 `133.si`，核对八种移位选择和第 2048 拍关卡停机提交。四开的总线命中可查 `byte_lsr/candidate/compile.stderr` 中 `simplified=1` 与 `drivers=8`，及 `result.json` 中的 `blob_changed`。不同开关组合可各用一个新目录运行。
 
+### 逐位运算恢复
+
+CLI 加 `--recover-bit-lanes`，或在自研 DLL 的 `[opt]` 设置 `recover_bit_lanes = on`。默认关闭。
+
+```sh
+cmake --build simplexc/build/cmake -j2 --target simplexc_cli hook codegen_selftest
+simplexc/build/codegen_selftest.exe
+python -B -X utf8 simplexc/tools/check_bit_lanes.py --work tmp/bit-lanes-check
+```
+
+随机电路判据逐字节核对整页状态，记录开关两侧的 `.text` 大小。可用 `--seed` 和 `--widths` 另测一组电路。
+
 ## 接口与设计
 
 - **接口冻结版 1.4**：`docs/specs/2026-10-15-simplexc-interfaces.md`（改它 = 改契约，要登记版本号）

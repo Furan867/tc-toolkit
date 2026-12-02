@@ -23,6 +23,7 @@
 #include "../sema/errors.hh"
 #include "../sema/hir.hh"
 #include "../sema/types.hh"
+#include "bit_lanes.hh"
 #include "llvm_ffi.hh"
 #include "codegen_ctx.hh"
 #include "decoder_dispatch.hh"
@@ -297,7 +298,8 @@ public:
     void build();
     std::string ir_text() const;
     std::vector<uint8_t> emit_object(DecoderDispatchMode dispatch = DecoderDispatchMode::Off,
-                                     DecoderDispatchReport* report = nullptr);
+                                     DecoderDispatchReport* report = nullptr,
+                                     BitLaneReport* bit_lanes = nullptr);
 
 private:
     void make_types();

@@ -231,7 +231,10 @@ extern "C" const char* simplexc_compile_with_options(
     auto dispatch = cg::DecoderDispatchMode::Off;
     if (compile_options & SIMPLEXC_CLUSTERED_DECODER_DISPATCH) dispatch = cg::DecoderDispatchMode::Clustered;
     else if (compile_options & SIMPLEXC_DECODER_DISPATCH) dispatch = cg::DecoderDispatchMode::Single;
-    std::vector<uint8_t> module_obj = prog.emit_object(dispatch);
+    cg::BitLaneReport bit_lane_report{};
+    const bool recover_bit_lanes = (compile_options & SIMPLEXC_RECOVER_BIT_LANES) != 0;
+    std::vector<uint8_t> module_obj = prog.emit_object(dispatch, nullptr,
+                                                       recover_bit_lanes ? &bit_lane_report : nullptr);
 
     Win32Resolver resolver;
     tc::AsmResult assembled = tc::assemble(assemble_inputs(std::move(module_obj)), "__tc_entry",

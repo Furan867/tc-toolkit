@@ -9,6 +9,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 import evidence
+import phase
+import phase_save
 import run
 
 FIXTURE = Path(os.environ['TC_NONCPU_FIXTURE'])
@@ -79,6 +81,68 @@ class RandLiveEvidenceTests(unittest.TestCase):
         rows[-1]['feedback'] = rows[-2]['feedback']
         with self.assertRaisesRegex(ValueError, '4294967296'):
             evidence.check_state(proof, self.expected, 123, 3)
+
+    def test_phase_proof_uses_commit_cache_and_explicit_refresh(self):
+        phase_run = os.environ.get('TC_NONCPU_PHASE_RUN')
+        if not phase_run:
+            self.skipTest('TC_NONCPU_PHASE_RUN is required for captured phase regression')
+        phase_run = Path(phase_run)
+        source = phase_run / 'capture/compile-000001.si'
+        self.assertEqual(phase.read_layout(source), (369, dict(zip(
+            phase.PHASE_FIELDS, (302, 350, 358, 362, 366, 367), strict=True))))
+        receipt = evidence.load(phase_run / 'phase.json')
+        proof = evidence.load(phase_run / 'state.json')
+        pid, generation = proof['pid'], proof['generation']
+        report = phase.phase_report(receipt, self.expected, pid, generation)
+        phase.check_phase_state(report, proof, pid, generation)
+        self.assertFalse(report['targets'][3]['oracle_comparison']['wires_match_oracle'])
+        self.assertTrue(report['after_explicit_refresh']['wires_match_oracle'])
+        with self.assertRaisesRegex(ValueError, 'SDK'):
+            evidence.check_state(proof, self.expected, pid, generation)
+        mutations = (
+            (('targets', 3, 'sdk_effective'), 'target boundary'),
+            (('targets', 3, 'before_explicit_refresh', 'word_memory'), 'Delay commit or cache'),
+            (('targets', 3, 'before_explicit_refresh', 'boot_cache'), 'Delay commit or cache'),
+            (('after_explicit_refresh', 'feedback'), 'explicit refresh'),
+        )
+        for path, error in mutations:
+            with self.subTest(path=path):
+                wrong = copy.deepcopy(receipt)
+                cell = wrong
+                for key in path[:-1]:
+                    cell = cell[key]
+                cell[path[-1]] ^= 1
+                report = phase.phase_report(wrong, self.expected, pid, generation)
+                with self.assertRaisesRegex(ValueError, error):
+                    phase.check_phase_state(report, proof, pid, generation)
+        with TemporaryDirectory() as directory:
+            wrong = Path(directory) / 'wrong.si'
+            text = source.read_text(encoding='utf-8')
+            wrong.write_text(text.replace('+ 362, value_8', '+ 358, value_8'), encoding='utf-8')
+            with self.assertRaises(ValueError):
+                phase.read_layout(wrong)
+
+    def test_first_open_save_rejects_wire_record_changes(self):
+        phase_run = os.environ.get('TC_NONCPU_PHASE_RUN')
+        if not phase_run:
+            self.skipTest('TC_NONCPU_PHASE_RUN is required for captured save regression')
+        from cramjam import snappy
+
+        phase_run = Path(phase_run)
+        staged = phase_run / 'circuit.staged.data'
+        opened = phase_run / 'circuit.after-open.data'
+        source = phase_run / 'capture/compile-000001.si'
+        report = phase_save.check_open_save(staged, opened, source)
+        self.assertEqual(opened.read_bytes(), (phase_run / 'circuit.before-exit.data').read_bytes())
+        self.assertEqual(report['header_changes']['clock_speed'], [0, 10_000_000])
+        self.assertEqual(report['icon_bytes'], [0, 512])
+        raw = bytearray(snappy.decompress_raw(opened.read_bytes()[1:]))
+        raw[-6] ^= 1
+        with TemporaryDirectory() as directory:
+            wrong = Path(directory) / 'wrong.data'
+            wrong.write_bytes(b'\x10' + bytes(snappy.compress_raw(raw)))
+            with self.assertRaisesRegex(ValueError, 'changed rand-1 component, wire or metadata'):
+                phase_save.check_open_save(staged, wrong, source)
 
     def sample_record(self):
         oracle = evidence.load_oracle(FIXTURE)

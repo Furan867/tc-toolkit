@@ -1,4 +1,6 @@
-# rand-1 Sandbox 信号绑定
+# rand-1 Sandbox 信号绑定与测量
+
+当前实机入口为 `--phase-check --measure`。它用同请求 SI 定位反馈提交和输出缓存，显式刷新后核对线值。已完成的 45 秒实机轮受 10 kHz 配置限制。`--phase-check --measure --uncapped` 已通过暂存检查。完整结果、构建和私有复跑命令见[相位与测量记录](../../tmp/shared-run/high-concurrency/noncpu-live/phase-check/README.md)。
 
 `ref-01` 离线复验通过了 PID 39816 的首次 Sandbox 编译与实际 JIT 字节配对，入口为 8495，SI 的 16 个永久 ID 和类别均匹配。该轮只留下聚合绑定错误，`board.json` 缺失。Loader 日志记录了板句柄在进入板场景时保留。`tc-modloader@fd494ab` 的 `docs/sdk/services.md`「Board V3」记录首开对象序列含 `kind == 0` 槽，因此旧观察器比较原始枚举长度和 16 个活元件会拒绝这种正常截面。该轮的实际枚举计数和逐通道返回值仍待实机复采。
 
@@ -62,4 +64,4 @@ python -B -X utf8 "$tools_src/evidence.py" --fixture "$fixture" inspect \
   --run "$revision/ref-02"
 ```
 
-首轮检查 `binding.json`、`board.json`、`state.json`。实际 32 位通道可用性和仿真刷新采样相位仍待此轮验证。带原始 `--measure` 的 45 秒采样可在短轮通过后另开一次。
+上述命令复核 `revision2` 的原始信号绑定诊断。当前实机命令与全速验证入口见页首。

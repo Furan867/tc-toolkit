@@ -64,6 +64,25 @@ python simplexc/tools/check_counter_archive.py --compiler simplexc --archive <re
 
 每侧各以无探针和同一探针执行一次连续 run。判据核对无探针最终提交，以及探针的 383 拍输出、有效性、旧缓存、下拍状态和输入。工作目录保留编译配置与输入摘要、产物及其摘要、最终提交和逐拍记录。
 
+### rand-1 与 byte_lsr 离线验收
+
+在 Windows 上从仓库根运行。`--cli` 指定发布候选，`--flag=--开关名` 每项传一次。参照臂使用同一 CLI 的默认配置。`--objs-dir` 默认取 CLI 同目录的 `objs`，`--stdlib` 默认取工作树的标准库前缀。
+
+```powershell
+$main = 'D:/home/code-proj/Agent/proj/tc/tc-toolkit'
+$archive = "$main/tmp/shared-run/high-concurrency"
+python -B -X utf8 simplexc/tools/check_noncpu_archives.py `
+  --cli "$main/simplexc/build/simplexc_cli.exe" `
+  --rand-archive "$archive/noncpu-live/revision2/ref-02-controls" `
+  --rand-fixture "$archive/noncpu" `
+  --host-dll "$main/tmp/bench-sim/rv32im-live-02/game/compile_real.dll" `
+  --work tmp/noncpu-release-check `
+  --flag=--exclusive-buses --flag=--fold-bit-broadcasts `
+  --flag=--division-demand --flag=--multiply-demand
+```
+
+`--work` 须为新目录。它保存 `result.json`、每臂的编译命令、诊断、产物及 `host.jsonl`。宿主在 Python 进程内执行离线产物。rand-1 核对归档原厂 JIT、四关和候选的复位、首停拍、反馈提交及刷新前后线值。`byte_lsr` 使用语料 `133.si`，核对八种移位选择和第 2048 拍关卡停机提交。四开的总线命中可查 `byte_lsr/candidate/compile.stderr` 中 `simplified=1` 与 `drivers=8`，及 `result.json` 中的 `blob_changed`。不同开关组合可各用一个新目录运行。
+
 ## 接口与设计
 
 - **接口冻结版 1.4**：`docs/specs/2026-10-15-simplexc-interfaces.md`（改它 = 改契约，要登记版本号）

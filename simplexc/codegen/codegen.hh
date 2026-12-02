@@ -25,6 +25,7 @@
 #include "../sema/types.hh"
 #include "llvm_ffi.hh"
 #include "codegen_ctx.hh"
+#include "decoder_dispatch.hh"
 
 #include <cstdint>
 #include <map>
@@ -287,8 +288,6 @@ protected:
 };
 
 /* ---------------------------------------------------------------- Program */
-struct DecoderDispatchReport;
-
 class Program : public Codegen {
 public:
     explicit Program(const sema::Hir& hir, const CodegenOptions& opts = CodegenOptions{});
@@ -296,7 +295,8 @@ public:
     /* 生成整个模块：程序根 → `tc_main`，其余实例在引用处按需发射。 */
     void build();
     std::string ir_text() const;
-    std::vector<uint8_t> emit_object(bool decoder_dispatch = false, DecoderDispatchReport* report = nullptr);
+    std::vector<uint8_t> emit_object(DecoderDispatchMode dispatch = DecoderDispatchMode::Off,
+                                     DecoderDispatchReport* report = nullptr);
 
 private:
     void make_types();

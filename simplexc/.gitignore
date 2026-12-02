@@ -14,6 +14,7 @@
 !*.tsv
 !*.txt
 !*.irkeys
+!/codegen/testdata/decoder_dispatch/*.ll
 !*.dump
 !*.err
 !CMakeLists.txt

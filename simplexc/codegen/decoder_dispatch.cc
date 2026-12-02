@@ -3,7 +3,9 @@
 #include <llvm-c/Core.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -23,6 +25,25 @@ using Values = std::vector<Value>;
 
 constexpr std::size_t kInstructionBudget = 4096;
 constexpr std::size_t kMaxCases = 8;
+constexpr std::size_t kMaxClusterClasses = 12;
+constexpr std::size_t kMaxClusterCaseKeys = 32;
+constexpr int kMaxClusterBits = 7;
+constexpr std::size_t kMaxClusterTests = 32;
+
+struct MaskTest {
+    Value compare;
+    std::uint64_t mask;
+    std::uint64_t constant;
+    bool negated;
+};
+
+struct MaskCluster {
+    Value source;
+    std::uint64_t mask = 0;
+    std::vector<MaskTest> tests;
+    std::map<std::uint64_t, std::vector<std::uint64_t>> classes;
+    std::uint64_t default_class = 0;
+};
 
 std::string name(Value value) {
     std::size_t size = 0;
@@ -90,7 +111,7 @@ bool clonable(Value inst) {
 }
 
 struct Region {
-    Value root;
+    Value first;
     Block start;
     Block join;
     Blocks blocks;
@@ -101,6 +122,10 @@ struct Region {
     std::size_t controls = 0;
 
     bool repeated = false;
+    std::optional<MaskCluster> cluster;
+
+    Region(Value first_instruction, Block join_block)
+        : first(first_instruction), start(LLVMGetInstructionParent(first)), join(join_block) {}
 
     auto score() const {
         return std::tuple(repeated, controls, cases.size(),
@@ -116,8 +141,7 @@ bool collect_region(const FunctionGraph& graph, Region& region, Block block,
     if (!inserted) return position->second;
     const auto& successors = graph.successors.at(block);
     if (successors.empty()) return false;
-    auto inst = block == region.start ? LLVMGetNextInstruction(region.root)
-                                      : LLVMGetFirstInstruction(block);
+    auto inst = block == region.start ? region.first : LLVMGetFirstInstruction(block);
     for (; inst; inst = LLVMGetNextInstruction(inst)) {
         if (!clonable(inst) || ++region.instructions > limit) return false;
     }
@@ -144,8 +168,7 @@ bool in_region(Value value, const Region& region,
     if (!LLVMIsAInstruction(value)) return false;
     const auto block = LLVMGetInstructionParent(value);
     if (block != region.start) return visited.count(block) != 0;
-    for (auto inst = LLVMGetNextInstruction(region.root); inst;
-         inst = LLVMGetNextInstruction(inst)) {
+    for (auto inst = region.first; inst; inst = LLVMGetNextInstruction(inst)) {
         if (inst == value) return true;
     }
     return false;
@@ -196,12 +219,50 @@ bool is_region_exit_use(LLVMUseRef use, Value phi, const Region& region,
     return false;
 }
 
+bool check_region_boundaries(const FunctionGraph& graph, Region& region,
+                             const std::unordered_map<Block, bool>& visited) {
+    const auto start = region.start;
+    const auto join = region.join;
+    bool closed_join = true;
+    for (auto predecessor : graph.predecessors.at(join)) {
+        if (visited.count(predecessor)) region.exits.push_back(predecessor);
+        else closed_join = false;
+    }
+    for (auto block : region.blocks) {
+        if (block != start) {
+            for (auto predecessor : graph.predecessors.at(block)) {
+                if (!visited.count(predecessor)) return false;
+            }
+        }
+        const auto label = LLVMBasicBlockAsValue(block);
+        for (auto use = LLVMGetFirstUse(label); use; use = LLVMGetNextUse(use)) {
+            if (LLVMIsABlockAddress(LLVMGetUser(use))) return false;
+        }
+        auto inst = block == start ? region.first : LLVMGetFirstInstruction(block);
+        for (; inst; inst = LLVMGetNextInstruction(inst)) {
+            bool escapes = false;
+            for (auto use = LLVMGetFirstUse(inst); use; use = LLVMGetNextUse(use)) {
+                auto user = LLVMGetUser(use);
+                if (!LLVMIsAInstruction(user)) return false;
+                if (in_region(user, region, visited)) continue;
+                if (is_region_exit_use(use, user, region, visited)) continue;
+                escapes = true;
+            }
+            if (!escapes) continue;
+            // There can be no other way to reach a use after the join with its value undefined.
+            if (!closed_join || reaches_block_without(graph, start, join, block)) return false;
+            region.live_out.push_back(inst);
+        }
+    }
+    region.repeated = reaches_block_without(graph, join, start, nullptr);
+    return true;
+}
+
 std::optional<Region> analyze_region(const FunctionGraph& graph, Value root, Block join,
                                      std::size_t budget) {
-    const auto start = LLVMGetInstructionParent(root);
-    Region region{root, start, join, {}, {}, {}, {}};
+    Region region(LLVMGetNextInstruction(root), join);
     std::unordered_map<Block, bool> visited;
-    if (start == join || !collect_region(graph, region, start, visited, budget / 2)) {
+    if (region.start == join || !collect_region(graph, region, region.start, visited, budget / 2)) {
         return std::nullopt;
     }
     std::unordered_set<Value> controls;
@@ -216,44 +277,10 @@ std::optional<Region> analyze_region(const FunctionGraph& graph, Value root, Blo
     }
     region.controls = controls.size();
     if (region.cases.size() < 2 || region.cases.size() > kMaxCases || region.controls < 2 ||
-        region.cases.size() > budget / region.instructions) return std::nullopt;
-
-    bool closed_join = true;
-    for (auto predecessor : graph.predecessors.at(join)) {
-        if (visited.count(predecessor)) region.exits.push_back(predecessor);
-        else closed_join = false;
-    }
-    for (auto block : region.blocks) {
-        if (block != start) {
-            for (auto predecessor : graph.predecessors.at(block)) {
-                if (!visited.count(predecessor)) return std::nullopt;
-            }
-        }
-        const auto label = LLVMBasicBlockAsValue(block);
-        for (auto use = LLVMGetFirstUse(label); use; use = LLVMGetNextUse(use)) {
-            if (LLVMIsABlockAddress(LLVMGetUser(use))) return std::nullopt;
-        }
-        auto inst = block == start ? LLVMGetNextInstruction(root) : LLVMGetFirstInstruction(block);
-        for (; inst; inst = LLVMGetNextInstruction(inst)) {
-            bool escapes = false;
-            for (auto use = LLVMGetFirstUse(inst); use; use = LLVMGetNextUse(use)) {
-                auto user = LLVMGetUser(use);
-                if (!LLVMIsAInstruction(user)) return std::nullopt;
-                if (in_region(user, region, visited)) continue;
-                if (is_region_exit_use(use, user, region, visited)) continue;
-                escapes = true;
-            }
-            if (!escapes) continue;
-            // There can be no other way to reach a use after the join with its value undefined.
-            if (!closed_join || reaches_block_without(graph, start, join, block)) {
-                return std::nullopt;
-            }
-            region.live_out.push_back(inst);
-        }
-    }
+        region.cases.size() > budget / region.instructions ||
+        !check_region_boundaries(graph, region, visited)) return std::nullopt;
     const auto added = region.cases.size() * (region.instructions + 1) + region.live_out.size() + 2;
     if (added > budget) return std::nullopt;
-    region.repeated = reaches_block_without(graph, join, start, nullptr);
     return region;
 }
 
@@ -278,6 +305,123 @@ std::optional<Region> find_region(LLVMModuleRef module) {
                 for (auto join : graph.blocks) {
                     auto region = analyze_region(graph, root, join, kInstructionBudget);
                     if (region && (!best || region->score() > best->score())) best = std::move(region);
+                }
+            }
+        }
+    }
+    return best;
+}
+
+std::optional<MaskTest> masked_test(Value compare, Value& source) {
+    if (!LLVMIsAICmpInst(compare)) return std::nullopt;
+    const auto predicate = LLVMGetICmpPredicate(compare);
+    if (predicate != LLVMIntEQ && predicate != LLVMIntNE) return std::nullopt;
+    auto masked = LLVMGetOperand(compare, 0);
+    auto constant = LLVMGetOperand(compare, 1);
+    if (LLVMIsAConstantInt(masked)) std::swap(masked, constant);
+    if (!LLVMIsAConstantInt(constant) || LLVMGetIntTypeWidth(LLVMTypeOf(constant)) > 64 ||
+        !LLVMIsAInstruction(masked) || LLVMGetInstructionOpcode(masked) != LLVMAnd) {
+        return std::nullopt;
+    }
+    source = LLVMGetOperand(masked, 0);
+    auto literal = LLVMGetOperand(masked, 1);
+    if (LLVMIsAConstantInt(source)) std::swap(source, literal);
+    if (!LLVMIsAConstantInt(literal)) return std::nullopt;
+    const auto mask = LLVMConstIntGetZExtValue(literal);
+    const auto bits = LLVMConstIntGetZExtValue(constant);
+    if (mask == 0 || std::popcount(mask) > kMaxClusterBits || (bits & ~mask) != 0) {
+        return std::nullopt;
+    }
+    return MaskTest{compare, mask, bits, predicate == LLVMIntNE};
+}
+
+bool collect_classes(MaskCluster& cluster) {
+    std::size_t default_size = 0;
+    for (std::uint64_t key = cluster.mask;; key = (key - 1) & cluster.mask) {
+        std::uint64_t outcomes = 0;
+        for (std::size_t i = 0; i < cluster.tests.size(); ++i) {
+            const auto& test = cluster.tests[i];
+            if (((key & test.mask) == test.constant) != test.negated) {
+                outcomes |= std::uint64_t{1} << i;
+            }
+        }
+        auto& keys = cluster.classes[outcomes];
+        keys.push_back(key);
+        if (cluster.classes.size() > kMaxClusterClasses) return false;
+        if (keys.size() > default_size) {
+            cluster.default_class = outcomes;
+            default_size = keys.size();
+        }
+        if (key == 0) break;
+    }
+    const auto explicit_keys = (std::size_t{1} << std::popcount(cluster.mask)) - default_size;
+    return cluster.classes.size() > 1 && explicit_keys <= kMaxClusterCaseKeys;
+}
+
+std::optional<Region> find_cluster_region(LLVMModuleRef module) {
+    std::optional<Region> best;
+    const auto score = [](const Region& region) {
+        return std::tuple(region.repeated, region.controls,
+                          -static_cast<long long>((region.cluster->classes.size() - 1) *
+                                                  region.instructions));
+    };
+    for (auto fn = LLVMGetFirstFunction(module); fn; fn = LLVMGetNextFunction(fn)) {
+        if (!LLVMCountBasicBlocks(fn)) continue;
+        const FunctionGraph graph(fn);
+        std::unordered_map<Value, std::vector<MaskTest>> by_source;
+        for (auto block : graph.blocks) {
+            for (auto inst = LLVMGetFirstInstruction(block); inst; inst = LLVMGetNextInstruction(inst)) {
+                Value source = nullptr;
+                if (const auto test = masked_test(inst, source)) by_source[source].push_back(*test);
+            }
+        }
+        for (auto block : graph.blocks) {
+            for (auto first = LLVMGetFirstInstruction(block); first; first = LLVMGetNextInstruction(first)) {
+                Value source = nullptr;
+                const auto first_test = masked_test(first, source);
+                if (!first_test) continue;
+                const auto& tests = by_source.at(source);
+                std::vector<std::uint64_t> unions;
+                for (const auto& test : tests) {
+                    const auto combined = first_test->mask | test.mask;
+                    if (test.mask != first_test->mask && (test.mask & first_test->mask) != 0 &&
+                        std::popcount(combined) <= kMaxClusterBits &&
+                        std::ranges::find(unions, combined) == unions.end()) {
+                        unions.push_back(combined);
+                    }
+                }
+                if (unions.empty()) continue;
+                for (auto join : graph.blocks) {
+                    Region region(first, join);
+                    std::unordered_map<Block, bool> visited;
+                    if (block == join || !collect_region(graph, region, block, visited,
+                                                         kInstructionBudget / 2)) continue;
+                    for (auto mask : unions) {
+                        MaskCluster cluster{source, mask, {}, {}, 0};
+                        std::unordered_set<Value> controls;
+                        std::unordered_set<Value> visited_values;
+                        bool different_masks = false;
+                        for (const auto& test : tests) {
+                            if ((test.mask & ~mask) != 0 || !in_region(test.compare, region, visited)) {
+                                continue;
+                            }
+                            cluster.tests.push_back(test);
+                            different_masks |= test.mask != first_test->mask;
+                            count_controls(region, test.compare, controls, visited_values, visited);
+                        }
+                        if (!different_masks || cluster.tests.size() > kMaxClusterTests ||
+                            controls.size() < 2) continue;
+                        if (!collect_classes(cluster)) continue;
+                        auto candidate = region;
+                        candidate.controls = controls.size();
+                        if (!check_region_boundaries(graph, candidate, visited)) continue;
+                        const auto clones = cluster.classes.size() - 1;
+                        const auto added = clones * (candidate.instructions + 1) +
+                                           candidate.live_out.size() + 2;
+                        if (added > kInstructionBudget) continue;
+                        candidate.cluster = std::move(cluster);
+                        if (!best || score(candidate) > score(*best)) best = std::move(candidate);
+                    }
                 }
             }
         }
@@ -319,20 +463,28 @@ void copy_incoming(Value phi, Value original, const Version& version) {
 void specialize(const Region& region, LLVMContextRef context) {
     auto builder = LLVMCreateBuilderInContext(context);
     auto function = LLVMGetBasicBlockParent(region.start);
-    auto first = LLVMGetNextInstruction(region.root);
+    const auto first = region.first;
     LLVMPositionBuilderBefore(builder, first);
-    // Switch cannot consume poison. Freeze once for all uses so every case proves the substituted
-    // value, even when the original decoder had a use that could mask poison or consume undef.
-    auto frozen = LLVMBuildFreeze(builder, region.root, "decoder.frozen");
-    LLVMReplaceAllUsesWith(region.root, frozen);
-    LLVMSetOperand(frozen, 0, region.root);
+    Value selector;
+    if (region.cluster) {
+        const auto& cluster = *region.cluster;
+        // Freeze the dispatch input once. Each version substitutes only the proven comparisons.
+        auto frozen = LLVMBuildFreeze(builder, cluster.source, "decoder.cluster.frozen");
+        selector = LLVMBuildAnd(builder, frozen, LLVMConstInt(LLVMTypeOf(frozen), cluster.mask, false),
+                                "decoder.cluster.key");
+    } else {
+        auto root = LLVMGetPreviousInstruction(first);
+        // Switch cannot consume poison. Freeze all uses so case substitutions stay consistent.
+        selector = LLVMBuildFreeze(builder, root, "decoder.frozen");
+        LLVMReplaceAllUsesWith(root, selector);
+        LLVMSetOperand(selector, 0, root);
+    }
 
     auto fallback = LLVMAppendBasicBlockInContext(context, function, "decoder.default");
     std::vector<Version> versions;
-    for (const auto& [constant, literal] : region.cases) {
-        Version version;
-        version.values.emplace(frozen, literal);
-        const auto prefix = "decoder.case." + std::to_string(constant);
+    std::vector<Values> case_keys;
+    std::unordered_map<Value, Value> default_values;
+    const auto clone_version = [&](Version version, const std::string& prefix, Values keys) {
         for (auto block : region.blocks) {
             const auto label = block == region.start ? prefix
                 : prefix + "." + name(LLVMBasicBlockAsValue(block));
@@ -341,6 +493,7 @@ void specialize(const Region& region, LLVMContextRef context) {
             LLVMPositionBuilderAtEnd(builder, clone);
             for (auto inst = block == region.start ? first : LLVMGetFirstInstruction(block);
                  inst; inst = LLVMGetNextInstruction(inst)) {
+                if (version.values.contains(inst)) continue;
                 Value copy;
                 if (LLVMIsAPHINode(inst)) {
                     copy = LLVMBuildPhi(builder, LLVMTypeOf(inst), "decoder.phi");
@@ -352,7 +505,7 @@ void specialize(const Region& region, LLVMContextRef context) {
             }
         }
         for (const auto& [original, copy] : version.values) {
-            if (original == frozen) continue;
+            if (!LLVMIsAInstruction(copy)) continue;
             if (LLVMIsAPHINode(original)) copy_incoming(copy, original, version);
             else {
                 for (int i = 0; i < LLVMGetNumOperands(copy); ++i) {
@@ -361,6 +514,31 @@ void specialize(const Region& region, LLVMContextRef context) {
             }
         }
         versions.push_back(std::move(version));
+        case_keys.push_back(std::move(keys));
+    };
+    if (region.cluster) {
+        const auto& cluster = *region.cluster;
+        for (const auto& [outcomes, keys] : cluster.classes) {
+            Version version;
+            for (std::size_t i = 0; i < cluster.tests.size(); ++i) {
+                auto compare = cluster.tests[i].compare;
+                const bool result = (outcomes & (std::uint64_t{1} << i)) != 0;
+                version.values.emplace(compare, LLVMConstInt(LLVMTypeOf(compare), result, false));
+            }
+            if (outcomes == cluster.default_class) {
+                default_values = std::move(version.values);
+                continue;
+            }
+            Values literals;
+            for (auto key : keys) literals.push_back(LLVMConstInt(LLVMTypeOf(selector), key, false));
+            clone_version(std::move(version), "decoder.cluster." + std::to_string(outcomes),
+                          std::move(literals));
+        }
+    } else {
+        for (const auto& [constant, literal] : region.cases) {
+            clone_version(Version{{}, {{selector, literal}}},
+                          "decoder.case." + std::to_string(constant), {literal});
+        }
     }
 
     LLVMPositionBuilderAtEnd(builder, fallback);
@@ -372,9 +550,11 @@ void specialize(const Region& region, LLVMContextRef context) {
         inst = next;
     }
     LLVMPositionBuilderAtEnd(builder, region.start);
-    auto dispatch = LLVMBuildSwitch(builder, frozen, fallback, static_cast<unsigned>(versions.size()));
-    for (const auto& version : versions) {
-        LLVMAddCase(dispatch, version.value(frozen), version.block(region.start));
+    unsigned key_count = 0;
+    for (const auto& keys : case_keys) key_count += static_cast<unsigned>(keys.size());
+    auto dispatch = LLVMBuildSwitch(builder, selector, fallback, key_count);
+    for (std::size_t i = 0; i < versions.size(); ++i) {
+        for (auto key : case_keys[i]) LLVMAddCase(dispatch, key, versions[i].block(region.start));
     }
 
     const Version original{{{region.start, fallback}}, {}};
@@ -436,17 +616,25 @@ void specialize(const Region& region, LLVMContextRef context) {
             phi = next;
         }
     }
+    for (const auto& [compare, outcome] : default_values) {
+        LLVMReplaceAllUsesWith(compare, outcome);
+        LLVMInstructionEraseFromParent(compare);
+    }
     LLVMDisposeBuilder(builder);
 }
 
 }  // namespace
 
-std::optional<DecoderDispatchReport> version_decoder_dispatch(LLVMModuleRef module) {
-    const auto region = find_region(module);
+std::optional<DecoderDispatchReport> version_decoder_dispatch(LLVMModuleRef module,
+                                                              DecoderDispatchMode mode) {
+    if (mode == DecoderDispatchMode::Off) return std::nullopt;
+    const auto region = mode == DecoderDispatchMode::Clustered ? find_cluster_region(module)
+                                                               : find_region(module);
     if (!region) return std::nullopt;
     specialize(*region, LLVMGetModuleContext(module));
-    return DecoderDispatchReport{region->cases.size(), region->controls,
-                                 region->cases.size() * region->instructions};
+    const auto cases = region->cluster ? region->cluster->classes.size() - 1 : region->cases.size();
+    return DecoderDispatchReport{cases, region->controls, cases * region->instructions,
+                                 region->cluster ? region->cluster->tests.size() : 0};
 }
 
 }  // namespace simplexc::codegen

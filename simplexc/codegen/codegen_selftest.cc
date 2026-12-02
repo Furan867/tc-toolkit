@@ -184,6 +184,7 @@ struct IntrinsicAttribute {
 };
 
 void check_decoder_dispatch(const std::string& fixture, bool should_version,
+                            cg::DecoderDispatchMode mode = cg::DecoderDispatchMode::Single,
                             std::optional<IntrinsicAttribute> attribute = std::nullopt) {
     const auto path = cases_dir().parent_path() / "decoder_dispatch" / (fixture + ".ll");
     const auto test_name = attribute ? fixture + " " + attribute->name +
@@ -218,7 +219,7 @@ void check_decoder_dispatch(const std::string& fixture, bool should_version,
     std::string error;
     const bool input_valid = sx::verify_module(raw, &error);
     const auto original = sx::print_module(raw);
-    const auto report = input_valid ? cg::version_decoder_dispatch(raw) : std::nullopt;
+    const auto report = input_valid ? cg::version_decoder_dispatch(raw, mode) : std::nullopt;
     const bool output_valid = sx::verify_module(raw, &error);
     const auto transformed = sx::print_module(raw);
     LLVMDisposeModule(raw);
@@ -234,10 +235,24 @@ void check_decoder_dispatch(const std::string& fixture, bool should_version,
         bad(test_name + " rejection changed IR");
         return;
     }
-    if (report && (report->cases != 2 || report->controls != 2 ||
-                   !transformed.contains("switch i32 %decoder.frozen, label %decoder.default") ||
-                   !transformed.contains("[ %decoder.liveout, %latch ]") ||
-                   !transformed.contains("icmp ne i32 %decoder.frozen, 7"))) {
+    if (report && mode == cg::DecoderDispatchMode::Clustered &&
+        (report->clustered_tests != 3 || report->cases != 3 || report->controls != 3 ||
+         !transformed.contains("freeze i32 %carry") ||
+         !transformed.contains("switch i32 %decoder.cluster.key, label %decoder.default") ||
+         !transformed.contains("i32 5, label %decoder.cluster.0") ||
+         !transformed.contains("i32 1, label %decoder.cluster.0") ||
+         !transformed.contains("[ %decoder.liveout, %latch ]") ||
+         !transformed.contains("store volatile i32") ||
+         !transformed.contains("%stop = icmp eq i32 %next, 0") ||
+         transformed.find("icmp ") != transformed.rfind("icmp "))) {
+        bad(test_name + " incorrect clustered cases, effects or latch input");
+        return;
+    }
+    if (report && mode == cg::DecoderDispatchMode::Single &&
+        (report->cases != 2 || report->controls != 2 ||
+         !transformed.contains("switch i32 %decoder.frozen, label %decoder.default") ||
+         !transformed.contains("[ %decoder.liveout, %latch ]") ||
+         !transformed.contains("icmp ne i32 %decoder.frozen, 7"))) {
         bad(test_name + " incorrect dispatch, fallback or latch input");
         return;
     }
@@ -287,10 +302,18 @@ int main(int argc, char** argv) {
     check_decoder_dispatch("live_out_across_latch", true);
     check_decoder_dispatch("reject_external_phi_use", false);
     check_decoder_dispatch("reject_opaque_call", false);
+    check_decoder_dispatch("clustered_effects_and_latch", true, cg::DecoderDispatchMode::Clustered);
     for (const char* attribute : {"noduplicate", "convergent"}) {
-        check_decoder_dispatch("live_out_across_latch", false, IntrinsicAttribute{attribute, true});
-        check_decoder_dispatch("live_out_across_latch", false, IntrinsicAttribute{attribute, false});
+        for (const bool on_call_site : {true, false}) {
+            const IntrinsicAttribute constraint{attribute, on_call_site};
+            check_decoder_dispatch("live_out_across_latch", false, cg::DecoderDispatchMode::Single,
+                                   constraint);
+            check_decoder_dispatch("clustered_effects_and_latch", false, cg::DecoderDispatchMode::Clustered,
+                                   constraint);
+        }
     }
+    check_decoder_dispatch("reject_cluster_side_entry", false, cg::DecoderDispatchMode::Clustered);
+    check_decoder_dispatch("reject_cluster_limits", false, cg::DecoderDispatchMode::Clustered);
 
     if (g_failed != 0) {
         std::cout << g_failed << " 个用例失败\n";

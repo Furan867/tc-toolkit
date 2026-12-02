@@ -226,7 +226,10 @@ extern "C" const char* simplexc_compile_with_options(
     if (compile_options & SIMPLEXC_HIR_MULTIPLY_DEMAND) sm::gate_multiplication(hir);
     cg::Program prog(hir);
     prog.build();
-    std::vector<uint8_t> module_obj = prog.emit_object((compile_options & SIMPLEXC_DECODER_DISPATCH) != 0);
+    auto dispatch = cg::DecoderDispatchMode::Off;
+    if (compile_options & SIMPLEXC_CLUSTERED_DECODER_DISPATCH) dispatch = cg::DecoderDispatchMode::Clustered;
+    else if (compile_options & SIMPLEXC_DECODER_DISPATCH) dispatch = cg::DecoderDispatchMode::Single;
+    std::vector<uint8_t> module_obj = prog.emit_object(dispatch);
 
     Win32Resolver resolver;
     tc::AsmResult assembled = tc::assemble(assemble_inputs(std::move(module_obj)), "__tc_entry",

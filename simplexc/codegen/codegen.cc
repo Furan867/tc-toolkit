@@ -2622,14 +2622,18 @@ void Program::emit_main() {
 
 std::string Program::ir_text() const { return print_module(module()); }
 
-std::vector<uint8_t> Program::emit_object(bool decoder_dispatch, DecoderDispatchReport* report) {
+std::vector<uint8_t> Program::emit_object(DecoderDispatchMode dispatch, DecoderDispatchReport* report) {
     std::string err;
     std::unique_ptr<TargetMachine> tm(TargetMachine::create(kTriple, &err));
     if (!tm) throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, err};
     if (!verify_module(module(), &err)) throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, "IR 校验失败：" + err};
     if (!tm->run_passes(module(), "default<O2>", &err)) throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, err};
-    if (decoder_dispatch) {
-        if (const auto versioned = version_decoder_dispatch(module())) {
+    if (dispatch != DecoderDispatchMode::Off) {
+        auto versioned = version_decoder_dispatch(module(), dispatch);
+        if (!versioned && dispatch == DecoderDispatchMode::Clustered) {
+            versioned = version_decoder_dispatch(module());
+        }
+        if (versioned) {
             if (!verify_module(module(), &err) ||
                 !tm->run_passes(module(), "function(sccp),default<O2>", &err) ||
                 !verify_module(module(), &err)) {

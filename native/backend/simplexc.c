@@ -74,6 +74,7 @@ static unsigned int ours_compile_options(void) {
     if (optimization_enabled("exclusive_buses")) options |= SIMPLEXC_HIR_EXCLUSIVE_BUSES;
     if (optimization_enabled("decoder_dispatch")) options |= SIMPLEXC_DECODER_DISPATCH;
     if (optimization_enabled("selection_networks")) options |= SIMPLEXC_HIR_SELECTION_NETWORKS;
+    if (optimization_enabled("clustered_decoder_dispatch")) options |= SIMPLEXC_CLUSTERED_DECODER_DISPATCH;
     return options;
 }
 

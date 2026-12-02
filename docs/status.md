@@ -2,24 +2,19 @@
 
 恢复先读[战略](strategy.md)、[技术设计](notes/2026-11-29-tc-execution-plan-design.md)、[里程碑](superpowers/plans/2026-11-29-tc-execution-plan-milestones.md)和[共用接口](superpowers/plans/2026-12-01-shared-run-interface.md)。
 
-## 本次交付窗
+## 交付目标
 
-2026-12-02 08:11:50–10:11:50 UTC。目标是在默认游戏语义下尽可能提高通用电路实机吞吐。RV32IM-11-19 的 100 MHz 是阶段检查点，另验代表性非 CPU 板。用户授权 `openai-api/gpt-6.2-sol:xhigh` 并行开发。私有实机同一时段只交给一名控制者，旧 `simctl` 保留兼容。
+2026-12-02 08:11:50–10:11:50 UTC 提高 Turing Complete 2.x 通用电路实机吞吐，保留默认语义。RV32IM-11-19 的阶段检查点是两项实测中位数均达 100 MHz，另验代表性非 CPU 板。私有实机同一时段只交给一名控制者，旧 `simctl` 继续兼容。后续校准保留 45 秒单轮与 +15…+45 秒取样窗，先取得四对有效 A/A，再用四对 AB/BA 验两项净收益。
 
-## 已合入
+## 技术模型与实现停点
 
-- `main@2961754` 提供四项可逐请求选择的 HIR 优化，执行顺序为互斥总线、位复制、按需除法、按需乘法。私有后端的 `[opt]` 键为 `exclusive_buses`、`fold_bit_broadcasts`、`division_demand`、`multiply_demand`，值 `on` 启用。默认四关。16 种组合逐一与 CLI 核对。组合在真实 RAM 262144 拍核对五个提交点、寄存器和七区摘要，另验 18 拍诊断 ROM。见[交付和复跑](../tmp/shared-run/high-concurrency/four-hir/handoff.md)。
-- 总线规则在一份真实 SI 自动识别五组。重叠驱动、值版本中途改变、未知使用及停机拍提交均有离线判据。乘法规则在 24 拍诊断中让目标 IMUL 从 24 次降到 4 次，保留严格读者。见[总线](notes/2026-12-02-exclusive-bus-pilot.md)和[乘法](../tmp/shared-run/high-concurrency/hir-multiply/result.md)。
-- 同一板的旧组合（四条总线＋位复制）有历史私有实机 +24.82% 记录。当次四臂离线重建复现两个历史端点。八份保存的实机 SI 上，主线 HIR 位复制与旧源码改写的机器码、入口及跳板表逐字节相同。[历史归因](../tmp/shared-run/high-concurrency/bus-factor/README.md) · [八份比对](../tmp/shared-run/high-concurrency-hir-zs5sQW/verified.json)。
-- `735bab8` 保存常驻私有游戏的具名 SDK 工具。首开 Sandbox 已核源码、编译和实际 JIT，无按键运行、暂停、复位通过。SDK 模型切板及切回产生新 Board 代际，两次均未观测到新编译或 JIT；此路径尚不足以作为热切换验收。[控制工具](../tools/resident_board_control/README.md) · [私有收据](../tmp/shared-run/resident-board-control/result.md)。
+- 长期路线是独立 `mode_run` 发射。复用游戏 `preorder` 准备的拓扑、布局与原生动作顺序，按 `PreparedRequest → SemanticGraph → ExecutionPlan → emit_run → 普通 SI → simplexc/O2` 工作。每次定义有版本，读者包括守卫、诊断及效果。验证早读晚写、refresh 缓存、回放和首停拍全部提交。生成候选完成整请求校验后再替换，失败回退原版。整板原 run 发射零调用及实际采纳仍待验，旧档缺 RV32IM／Counter 的 692／53 个原生下标。[发射顺序](notes/2026-12-01-emission-order/README.md)
+- S1 共用模型已贯通。最大 RV32IM 混合回放含 545 条重发射、89 条空动作、58 条沿用原块，另一份四族独立投影替换 464 条。离线整请求回退与下一请求恢复通过。指标均限各自归档。[复跑](../simplexc/tools/splice_rv32im_families.md)
+- 当前实机短线固定原游戏 SI，在 simplexc 的类型化中间表示依次执行 `exclusive_buses`、`fold_bit_broadcasts`、`division_demand`、`multiply_demand`。私有普通后端 `2961754` 逐请求读取 `[opt]`，四项默认关闭。16 种配置与 CLI 的机器码和入口一致，真实 RAM 离线 262144 拍及诊断 18 拍等价。[发布与复跑](notes/2026-12-02-four-hir-release.md)
+- `735bab8` 保存具名 SDK。私有首开 Sandbox 已核同请求实际 JIT。无按键运行、暂停、复位通过。切板及切回可看到 Board 代际变化，两次未见新编译或 JIT，实机对照目前每轮独立首开。[控制工具](../tools/resident_board_control/README.md)
 
-## 实机与活动任务
+## 实机证据和当前交接（09:42 UTC）
 
-单开按需除法此前取得四对有效实机结果，配对中位数 +3.71%，B 臂 48.735 Mtick/s。[除法验收](notes/2026-12-01-rv32im-division-live-ab.md)
-
-- RV32IM 四开已实际采纳。私有 PID 62284 加载同请求编译的 `2961754` 产物，入口 `0x58a0`。21.000061 秒推进 1,208,441,071 拍，实测 57.54 Mtick/s，RAM 及复位核对通过。CPU 19 的 12 次原序基线均超过 2% 尾段波动上限。`6c1dc695` 于 09:30:28 UTC 接手，按冻结的逐核负载排名选择 CPU 18，重新校准。[四开诊断](../tmp/shared-run/high-concurrency/release-live/diagnostic-four-result.json) · [新批次](../tmp/shared-run/high-concurrency/release-live-core/checkpoint.md)
-- rand-1 的实机 SI 四开与四关产物完全相同。`28053c2` 在两轮实机中配对编译与实际 JIT，并绑定两路 32 位信号。第 2、3 拍两路值均等于前一拍的期望，短验收失败，吞吐未采。`48935c7c` 对照同请求 SI 的反馈提交、延迟件缓存和刷新槽。私有存档摘要变化原因待核实。[双通道收据](../tmp/shared-run/high-concurrency/noncpu-live/revision2/ref-02-review.json) · [四开复编](../tmp/shared-run/high-concurrency/noncpu-live/first-si-check-oFJcDe/verified.sha256)
-
-## 独立发射器
-
-S1 与共用模型已离线贯通。可重建四族投影 464/692 条；最大混合回放 545 条重发射、89 条空动作、58 条沿用原块。整请求离线回退与下一请求恢复通过。旧档缺 RV32IM／Counter 的 692／53 个原生下标。严格同请求顺序、整板原 run 调用归零与实际采纳仍待验；首停拍提交和 refresh 必须保留。[整板回放](../simplexc/tools/splice_rv32im_families.md) · [原生顺序](notes/2026-12-01-emission-order/README.md)。
+- 正式通过的最新结果是单开按需除法，四对配对中位数 +3.71%，B 臂 48.735 Mtick/s。旧四总线＋位复制实验为 46.445→57.974 MHz（+24.82%），两因素尚无各自吞吐归因。当前四开已在私有 PID 62284 加载，入口 `0x58a0`，诊断 21 秒为 57.54 Mtick/s，实际 RAM 和复位通过。[除法验收](notes/2026-12-01-rv32im-division-live-ab.md) · [历史复算](../tmp/shared-run/high-concurrency/bus-factor/README.md) · [四开实机](../tmp/shared-run/high-concurrency/release-live/diagnostic-four-result.json)
+- 四开正式收益未测定。CPU 19 的 12 次及 CPU 18 的 9 次原序均超过 2% 尾段波动上限，有效 A/A 均为零。换核把尾段波动中位数从 9.30% 降至 5.82%。`6c1dc695` 已于 09:39:35 UTC 清理实机，并复算采样与计数器。本批结束。[原批](../tmp/shared-run/high-concurrency/release-live/checkpoint.md) · [CPU 18 样本](../tmp/shared-run/high-concurrency/release-live-core/aa/result.json) · [释放凭证](../tmp/shared-run/high-concurrency/release-live-core/lease-released.json)
+- rand-1 的实机 SI 四开与四关产物相同。SDK 已在两轮绑定两路 32 位信号，实机第 2、3 拍显示前一拍的值。将各自同请求 JIT 离线回放，逻辑提交等于独立期望，同拍刷新前的两条线与实机相同。`48935c7c` 持独占租约至 09:51 UTC，验提交槽和线值相位，再取 45 秒双读数。先核清理、退出与锁再进行下一次 RV32IM 测量。[实机短验](../tmp/shared-run/high-concurrency/noncpu-live/revision2/ref-02-review.json) · [相位回放](../tmp/shared-run/high-concurrency/noncpu-live/phase-check/ref-02.replay.jsonl)

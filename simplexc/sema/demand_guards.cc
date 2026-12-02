@@ -1,4 +1,4 @@
-#include "division_demand.hh"
+#include "demand_guards.hh"
 
 #include <algorithm>
 #include <array>
@@ -7,8 +7,10 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 #include "builtins.hh"
 
@@ -21,8 +23,8 @@ using Names = std::set<std::string>;
 
 bool integer(const HNode& node) { return node.ty && is_int(*node.ty); }
 
-bool u32(const HNode& node) {
-    return integer(node) && node.ty->bits == 32 && !node.ty->is_signed;
+bool unsigned_width(const HNode& node, int bits) {
+    return integer(node) && node.ty->bits == bits && !node.ty->is_signed;
 }
 
 bool pure_integer(const HNode& node) {
@@ -79,30 +81,32 @@ void collect_bindings(const Hir& hir, const HNode& node, Bindings& bindings) {
 
 using Definitions = std::map<std::string, std::size_t>;
 
-const HNode& strip_identity(const HNode& expression) {
+const HNode& strip_identity(const HNode& expression, int bits) {
     const HNode* node = &expression;
-    // A same-width integer cast only masks an already normalized U32 value.
+    // A same-width unsigned cast only masks an already normalized value.
     while (node->kind == K::Cast &&
            (node->cast_kind == HCastKind::Raw || node->cast_kind == HCastKind::Trunc) &&
-           u32(*node) && u32(node->kids[0])) node = &node->kids[0];
+           unsigned_width(*node, bits) && unsigned_width(node->kids[0], bits)) {
+        node = &node->kids[0];
+    }
     return *node;
 }
 
 const HNode* operand_root(const HNode& expression, const HNode& block,
                           const Definitions& definitions) {
-    const HNode* node = &strip_identity(expression);
-    while (u32(*node) && node->kind == K::Local) {
+    const HNode* node = &strip_identity(expression, 32);
+    while (unsigned_width(*node, 32) && node->kind == K::Local) {
         const auto found = definitions.find(node->name);
         if (found == definitions.end()) break;
         const auto& statement = block.kids[found->second];
         if (statement.kids.empty()) return nullptr;
-        const HNode& init = strip_identity(statement.kids[0]);
-        if (!u32(init) || (init.kind != K::Local && init.kind != K::Const)) return node;
+        const HNode& init = strip_identity(statement.kids[0], 32);
+        if (!unsigned_width(init, 32) || (init.kind != K::Local && init.kind != K::Const)) return node;
         // A copy of an unstable binding is itself a snapshot and gets its own identity.
         if (init.kind == K::Local && !definitions.contains(init.name)) return node;
         node = &init;
     }
-    return u32(*node) && node->kind == K::Const && node->const_id < 0 ? node : nullptr;
+    return unsigned_width(*node, 32) && node->kind == K::Const && node->const_id < 0 ? node : nullptr;
 }
 
 bool same_operand(const HNode& a, const HNode& b) {
@@ -247,62 +251,62 @@ HNode emit_guard(const Formula& formula, const std::vector<const HNode*>& condit
     return std::move(*guard);
 }
 
-void rewrite_pair(HNode& block, const Division& first, const Division& second, HNode guard,
-                  Bindings& bindings) {
+struct DemandRoot {
+    std::size_t at;
+    HNode initializer;
+};
+
+void rewrite_demand(HNode& block, std::span<DemandRoot> roots, HNode guard,
+                    std::string_view temp_prefix, Bindings& bindings) {
     HNode branch;
     branch.kind = K::If;
-    branch.span = first.operation->span;
+    branch.span = roots.front().initializer.span;
     HNode body;
     body.kind = K::Block;
     body.span = branch.span;
     std::vector<HNode> prefix;
-    std::array<HNode, 2> replacements;
-    const std::array divisions{&first, &second};
-    for (std::size_t i = 0; i < divisions.size(); ++i) {
-        const Division& division = *divisions[i];
-        HNode op = *division.operation;
-        op.kids = {*division.lhs, *division.rhs};
+    for (auto& [at, initializer] : roots) {
         HNode temp;
         temp.kind = K::VarDecl;
-        temp.span = op.span;
-        temp.ty = op.ty;
-        temp.name = "__division_demand_" + std::to_string(bindings.names.size());
+        temp.span = initializer.span;
+        temp.ty = initializer.ty;
+        temp.name = std::string(temp_prefix) + std::to_string(bindings.names.size());
         while (!bindings.names.insert(temp.name).second) temp.name += '_';
         HNode zero;
-        zero.span = op.span;
-        zero.ty = op.ty;
+        zero.span = initializer.span;
+        zero.ty = initializer.ty;
         temp.kids.push_back(std::move(zero));
         HNode local;
         local.kind = K::Local;
-        local.span = op.span;
-        local.ty = op.ty;
+        local.span = initializer.span;
+        local.ty = initializer.ty;
         local.name = temp.name;
         HNode assign;
         assign.kind = K::Assign;
-        assign.span = op.span;
-        assign.kids = {local, std::move(op)};
+        assign.span = initializer.span;
+        assign.kids = {local, std::move(initializer)};
         prefix.push_back(std::move(temp));
         body.kids.push_back(std::move(assign));
-        replacements[i] = std::move(local);
-    }
-    for (std::size_t i = 0; i < divisions.size(); ++i) {
-        block.kids[divisions[i]->at].kids[0] = std::move(replacements[i]);
+        block.kids[at].kids[0] = std::move(local);
     }
     branch.kids = {std::move(guard), std::move(body)};
     prefix.push_back(std::move(branch));
-    block.kids.insert(block.kids.begin() + first.at,
+    block.kids.insert(block.kids.begin() + roots.front().at,
                       std::make_move_iterator(prefix.begin()), std::make_move_iterator(prefix.end()));
 }
 
-std::string_view plan_pair(HNode& block, const Division& first, const Division& second,
-                           const Definitions& definitions, Bindings& bindings) {
+using GuardDecision = std::variant<HNode, std::string_view>;
+
+GuardDecision prove_guard(const HNode& block, std::span<const std::size_t> roots,
+                          const Definitions& definitions) {
     ReaderDemand reads;
     Formula demand;
     Term path;
-    std::size_t last_read = second.at;
-    for (std::size_t i = first.at; i < block.kids.size(); ++i) {
+    const std::size_t first = roots.front();
+    std::size_t last_read = roots.back();
+    for (std::size_t i = first; i < block.kids.size(); ++i) {
         const HNode& statement = block.kids[i];
-        if (i == first.at || i == second.at) {
+        if (std::ranges::find(roots, i) != roots.end()) {
             reads.propagated[statement.name] = Formula{Term{}};
             continue;
         }
@@ -321,33 +325,36 @@ std::string_view plan_pair(HNode& block, const Division& first, const Division& 
         }
     }
     if (demand.empty()) return "no observable reader";
-    for (std::size_t i = first.at; i <= last_read; ++i) {
+    for (std::size_t i = first; i <= last_read; ++i) {
         if (barrier(block.kids[i])) return "unknown effect or control in reader region";
     }
     for (const Term& term : demand) {
-        for (const auto& [index, positive] : term) {
-            if (!available(*reads.conditions[index], definitions, first.at)) {
+        for (const Literal& atom : term) {
+            if (!available(*reads.conditions[atom.first], definitions, first)) {
                 return "guard lacks a stable reaching version";
             }
         }
     }
-    rewrite_pair(block, first, second, emit_guard(demand, reads.conditions), bindings);
-    return {};
+    return emit_guard(demand, reads.conditions);
 }
 
-void visit_blocks(HNode& node, Bindings& bindings, std::vector<std::string>& report) {
-    for (auto& child : node.kids) visit_blocks(child, bindings, report);
-    if (node.kind != K::Block) return;
+HNode resolved_division(const Division& division) {
+    HNode op = *division.operation;
+    op.kids = {*division.lhs, *division.rhs};
+    return op;
+}
+
+void plan_divisions(HNode& node, Bindings& bindings, std::vector<std::string>& report) {
 
     Definitions definitions;
     std::vector<Division> divisions;
     for (std::size_t i = 0; i < node.kids.size(); ++i) {
         const HNode& st = node.kids[i];
         if (st.kind != K::VarDecl || bindings.unstable.contains(st.name)) continue;
-        if (u32(st) && !st.kids.empty()) {
-            const HNode& expr = strip_identity(st.kids[0]);
+        if (unsigned_width(st, 32) && !st.kids.empty()) {
+            const HNode& expr = strip_identity(st.kids[0], 32);
             const bool division = expr.kind == K::Binary && (expr.bin_op == B::Div || expr.bin_op == B::Rem);
-            if (division && u32(expr)) {
+            if (division && unsigned_width(expr, 32)) {
                 const HNode* lhs = operand_root(expr.kids[0], node, definitions);
                 const HNode* rhs = operand_root(expr.kids[1], node, definitions);
                 if (lhs && rhs) divisions.push_back({i, &expr, lhs, rhs});
@@ -363,21 +370,75 @@ void visit_blocks(HNode& node, Bindings& bindings, std::vector<std::string>& rep
                 !same_operand(*first.lhs, *second.lhs) || !same_operand(*first.rhs, *second.rhs)) continue;
             const std::string location = std::to_string(first.operation->span.line) + "/" +
                                          std::to_string(second.operation->span.line);
-            const std::string_view reason = plan_pair(node, first, second, definitions, bindings);
-            report.push_back(location + (reason.empty() ? " gated shared U32 division" :
-                                         " rejected: " + std::string(reason)));
-            if (reason.empty()) return;
+            auto decision = prove_guard(node, std::array{first.at, second.at}, definitions);
+            if (auto* guard = std::get_if<HNode>(&decision)) {
+                std::array roots{DemandRoot{first.at, resolved_division(first)},
+                                 DemandRoot{second.at, resolved_division(second)}};
+                rewrite_demand(node, roots, std::move(*guard), "__division_demand_", bindings);
+                report.push_back(location + " gated shared U32 division");
+                return;
+            }
+            report.push_back(location + " rejected: " + std::string(std::get<std::string_view>(decision)));
         }
     }
 }
 
-}  // namespace
+bool u64_product(const HNode& expr) {
+    return unsigned_width(expr, 64) && expr.kind == K::Binary && expr.bin_op == B::Mul;
+}
 
-std::vector<std::string> gate_shared_division(Hir& hir) {
+bool product_operand(const HNode& expr) {
+    if (!integer(expr)) return false;
+    if (expr.kind == K::Local) return true;
+    if (expr.kind == K::Cast) return product_operand(expr.kids[0]);
+    if (!u64_product(expr)) return false;
+    return std::ranges::all_of(expr.kids, product_operand);
+}
+
+void plan_multiplications(HNode& block, Bindings& bindings, std::vector<std::string>& report) {
+    Definitions definitions;
+    for (std::size_t i = 0; i < block.kids.size(); ++i) {
+        const HNode& st = block.kids[i];
+        if (st.kind == K::VarDecl && !bindings.unstable.contains(st.name)) {
+            definitions.emplace(st.name, i);
+        }
+    }
+    for (std::size_t i = 0; i < block.kids.size(); ++i) {
+        const HNode& st = block.kids[i];
+        if (st.kind != K::VarDecl || !definitions.contains(st.name) ||
+            !unsigned_width(st, 64) || st.kids.empty()) continue;
+        const HNode& init = st.kids[0];
+        const HNode& expr = strip_identity(init, 64);
+        if (!u64_product(expr) || !product_operand(expr)) continue;
+        const auto location = std::to_string(expr.span.line);
+        if (!available(expr, definitions, i)) {
+            report.push_back(location + " rejected: operand lacks a stable reaching version");
+            continue;
+        }
+        auto decision = prove_guard(block, std::array{i}, definitions);
+        if (auto* guard = std::get_if<HNode>(&decision)) {
+            std::array roots{DemandRoot{i, init}};
+            rewrite_demand(block, roots, std::move(*guard), "__multiply_demand_", bindings);
+            report.push_back(location + " gated U64 multiply");
+            return;
+        }
+        report.push_back(location + " rejected: " + std::string(std::get<std::string_view>(decision)));
+    }
+}
+
+using BlockPlanner = void (*)(HNode&, Bindings&, std::vector<std::string>&);
+
+void visit_blocks(HNode& node, Bindings& bindings, std::vector<std::string>& report,
+                  BlockPlanner plan) {
+    for (auto& child : node.kids) visit_blocks(child, bindings, report, plan);
+    if (node.kind == K::Block) plan(node, bindings, report);
+}
+
+std::vector<std::string> gate_demand(Hir& hir, BlockPlanner plan) {
     std::vector<std::string> report;
     const auto visit = [&](HNode& body, Bindings bindings) {
         collect_bindings(hir, body, bindings);
-        if (!bindings.asm_present) visit_blocks(body, bindings, report);
+        if (!bindings.asm_present) visit_blocks(body, bindings, report, plan);
     };
     visit(hir.main.body, {});
     for (auto& function : hir.funcs) {
@@ -393,6 +454,16 @@ std::vector<std::string> gate_shared_division(Hir& hir) {
         visit(function.body, std::move(bindings));
     }
     return report;
+}
+
+}  // namespace
+
+std::vector<std::string> gate_shared_division(Hir& hir) {
+    return gate_demand(hir, plan_divisions);
+}
+
+std::vector<std::string> gate_multiplication(Hir& hir) {
+    return gate_demand(hir, plan_multiplications);
 }
 
 }  // namespace simplexc::sema

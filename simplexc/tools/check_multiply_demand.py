@@ -1,0 +1,136 @@
+#!python3
+"""Check HIR multiply-demand proofs on independent SI fixtures."""
+
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+
+
+ROOT = Path(__file__).resolve().parents[2]
+BUILD = ROOT / 'simplexc/build'
+ADOPTED = 'gated U64 multiply'
+SOURCE = '''def unknown() None {
+    store(Ptr 0x18000000040, U64 1)
+}
+def bump($value: U64) None {
+    value += 1
+}
+run_sim: while true {
+    let left = load(<U64>, Ptr 0x18000000000)
+    let right = load(<U64>, Ptr 0x18000000008)
+    @before@
+    let both = @product@
+    @between@
+    let high = U32 (both >> 32)
+    let low = U32 both
+    let output = first ? low : (U32 17)
+    store(Ptr 0x18000000030, output)
+    if second {
+        store(Ptr 0x18000000038, high)
+    }
+    break
+}
+'''
+GUARDS = '''let first = load(<U8>, Ptr 0x18000000010) != 0
+    let second = load(<U8>, Ptr 0x18000000011) != 0'''
+
+
+def require(condition, detail):
+    if not condition:
+        raise ValueError(detail)
+
+
+def shapes():
+    pure = SOURCE.replace('@before@', GUARDS)
+    strict = 'store(Ptr 0x18000000020, both)'
+    late = SOURCE.replace('@before@', '')
+    definitions = 'left * right'
+
+    def case(source=pure, product=definitions, between='', decision=ADOPTED):
+        text = source.replace('@product@', product).replace('@between@', between)
+        return text, decision
+
+    return {
+        'two-readers': case(),
+        'product-chain': case(product='(left * right) * left'),
+        'strict-reader': case(between=strict, decision='unconditional reader'),
+        'complementary-readers': case(
+            source=pure.replace('first ? low : (U32 17)', 'first ? low : high'),
+            decision='unconditional reader'),
+        'late-guard': case(source=late, between=GUARDS,
+                           decision='guard lacks a stable reaching version'),
+        'self-dependent-guard': case(
+            source=pure.replace('if second {', 'if second || both == 1 {'),
+            decision='unconditional reader'),
+        'mutated-guard': case(
+            source=pure.replace('let second', 'var second'),
+            between='second = !second',
+            decision='guard lacks a stable reaching version'),
+        'mutated-operand': case(source=pure.replace('let left', 'var left'),
+                                between='left += 1',
+                                decision='operand lacks a stable reaching version'),
+        'reference-operand': case(source=pure.replace('let left', 'var left'),
+                                  between='bump(left)',
+                                  decision='operand lacks a stable reaching version'),
+        'inline-load': case(product='load(<U64>, Ptr 0x18000000000) * right',
+                            decision='no supported U64 multiply'),
+        'unknown-call': case(between='unknown()',
+                             decision='unknown effect or control in reader region'),
+        'no-reader': case(source=pure.replace('U32 (both >> 32)', 'U32 0')
+                          .replace('U32 both', 'U32 0'),
+                          decision='no observable reader'),
+    }
+
+
+def check_shapes(work):
+    for name, (source, expected) in shapes().items():
+        si = work / f'{name}.si'
+        si.write_text(source, encoding='ascii')
+        for mode in ('off', 'on'):
+            artifact = work / f'{name}.{mode}.bin'
+            command = [BUILD / 'simplexc_cli.exe', '--src', si,
+                       '--objs-dir', BUILD / 'objs', '--out', artifact,
+                       '--ir-out', work / f'{name}.{mode}.ll']
+            if mode == 'on':
+                command.append('--multiply-demand')
+            result = subprocess.run(command, capture_output=True, check=False,
+                                    text=True, encoding='utf-8')
+            (work / f'{name}.{mode}.log').write_text(
+                result.stdout + result.stderr, encoding='utf-8')
+            require(result.returncode == 0, f'{name}.{mode}: {result.stderr}')
+        require(expected in result.stderr, f'{name}: {result.stderr}')
+        accepted = expected == ADOPTED
+        require((ADOPTED in result.stderr) == accepted, f'{name}: wrong decision')
+        for suffix in ('bin', 'bin.entry', 'bin.stubs', 'll'):
+            off = work / f'{name}.off.{suffix}'
+            on = work / f'{name}.on.{suffix}'
+            if suffix == 'bin.stubs' and not off.exists() and not on.exists():
+                continue
+            if not accepted:
+                require(off.read_bytes() == on.read_bytes(),
+                        f'{name}: rejected candidate changed {suffix}')
+        if accepted:
+            off_ir = (work / f'{name}.off.ll').read_text(encoding='utf-8')
+            on_ir = (work / f'{name}.on.ll').read_text(encoding='utf-8')
+            require('__multiply_demand_' not in off_ir
+                    and '__multiply_demand_' in on_ir,
+                    f'{name}: missing separately emitted multiply guard')
+        print(f'{name}: {expected}', flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--work', type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        args.work.mkdir(parents=True, exist_ok=True)
+        check_shapes(args.work.resolve())
+    except (OSError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

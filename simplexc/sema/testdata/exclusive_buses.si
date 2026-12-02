@@ -1,0 +1,60 @@
+const #BASE = Ptr 0x18000000000
+
+def force_second($selector: U2) None {
+    selector = U2 2
+}
+
+def mode_run() None {
+    var cycle = Int 0
+    var target = Int 2
+    def halt() None {
+        store(#BASE + 10, U8 (load(<U8>, #BASE + 10) + 1))
+        store(#BASE + 11, U8 cycle)
+        store(#BASE + 12, load(<U16>, #BASE + 16))
+        target = cycle
+    }
+    while cycle < target {
+        var selector = U2 load(<U8>, #BASE)
+        let left = load(<U16>, #BASE + 2)
+        let right = load(<U16>, #BASE + 4)
+        let record = #BASE + 24 + 8 * cycle
+        store(#BASE + 9, U8 selector)
+        var value = U16 0
+        var intersection = ~value
+        if selector == (U2 1) {
+            value |= left
+            intersection &= left
+        }
+        store(record, value)
+        // guard-version
+        if selector == (U2 2) {
+            value |= right
+            intersection &= right
+        }
+        // unknown-write
+        if value > intersection {
+            halt()
+        } else {
+            store(record + 5, U8 0x71)
+        }
+        let driven = value >= intersection
+        // unknown-reader
+        store(record + 2, value)
+        store(record + 4, U8 driven)
+        store(#BASE + 16, value)
+        store(#BASE + 22, U8 driven)
+        cycle += 1
+    }
+    store(#BASE + 8, U8 cycle)
+}
+
+def mode_refresh() None {
+    store(#BASE + 18, load(<U16>, #BASE + 16))
+    store(#BASE + 20, load(<U8>, #BASE + 22))
+}
+
+run_sim: while true {
+    mode_run()
+    mode_refresh()
+    break
+}

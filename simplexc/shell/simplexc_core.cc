@@ -169,8 +169,8 @@ void* materialize(const tc::Blob& blob, long long* out_len, long long* out_entry
 
 }  // namespace
 
-extern "C" const char* simplexc_compile_with_hir_options(
-    const char* src, long long src_len, const char* stdlib_path, unsigned int hir_options,
+extern "C" const char* simplexc_compile_with_options(
+    const char* src, long long src_len, const char* stdlib_path, unsigned int compile_options,
     void** out_blob, long long* out_len, long long* out_entry) {
   /* 出参先判空：失败时它们**一个都不动**（头文件的承诺），成功那一刻才一起写。 */
   if (src == nullptr || src_len < 0 || out_blob == nullptr || out_len == nullptr ||
@@ -215,13 +215,13 @@ extern "C" const char* simplexc_compile_with_hir_options(
     ms.stdlib_prefix_included = stdlib_path != nullptr;
     sm::Hir hir = sm::analyze(ms);
     /* Keep the CLI order so both entry points compose the passes on the same HIR. */
-    if (hir_options & SIMPLEXC_HIR_EXCLUSIVE_BUSES) sm::simplify_exclusive_buses(hir);
-    if (hir_options & SIMPLEXC_HIR_FOLD_BIT_BROADCASTS) sm::fold_bit_broadcasts(hir);
-    if (hir_options & SIMPLEXC_HIR_DIVISION_DEMAND) sm::gate_shared_division(hir);
-    if (hir_options & SIMPLEXC_HIR_MULTIPLY_DEMAND) sm::gate_multiplication(hir);
+    if (compile_options & SIMPLEXC_HIR_EXCLUSIVE_BUSES) sm::simplify_exclusive_buses(hir);
+    if (compile_options & SIMPLEXC_HIR_FOLD_BIT_BROADCASTS) sm::fold_bit_broadcasts(hir);
+    if (compile_options & SIMPLEXC_HIR_DIVISION_DEMAND) sm::gate_shared_division(hir);
+    if (compile_options & SIMPLEXC_HIR_MULTIPLY_DEMAND) sm::gate_multiplication(hir);
     cg::Program prog(hir);
     prog.build();
-    std::vector<uint8_t> module_obj = prog.emit_object();
+    std::vector<uint8_t> module_obj = prog.emit_object((compile_options & SIMPLEXC_DECODER_DISPATCH) != 0);
 
     Win32Resolver resolver;
     tc::AsmResult assembled = tc::assemble(assemble_inputs(std::move(module_obj)), "__tc_entry",
@@ -279,7 +279,7 @@ extern "C" const char* simplexc_compile_with_hir_options(
 extern "C" const char* simplexc_compile(const char* src, long long src_len,
                                         const char* stdlib_path, void** out_blob,
                                         long long* out_len, long long* out_entry) {
-  return simplexc_compile_with_hir_options(src, src_len, stdlib_path, 0, out_blob, out_len, out_entry);
+  return simplexc_compile_with_options(src, src_len, stdlib_path, 0, out_blob, out_len, out_entry);
 }
 
 extern "C" const char* simplexc_last_error(void) { return g_last_error; }

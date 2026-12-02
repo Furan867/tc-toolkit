@@ -94,7 +94,7 @@ public:
     TargetMachine& operator=(const TargetMachine&) = delete;
     LLVMTargetMachineRef get() const { return tm_; }
 
-    bool run_default_o2(LLVMModuleRef m, std::string* err);
+    bool run_passes(LLVMModuleRef m, const char* pipeline, std::string* err);
     /* `LLVMTargetMachineEmitToMemoryBuffer(..., LLVMObjectFile)` → COFF 字节。 */
     bool emit_object(LLVMModuleRef m, std::vector<uint8_t>* out, std::string* err);
 

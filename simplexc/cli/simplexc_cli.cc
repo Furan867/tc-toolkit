@@ -31,6 +31,7 @@
 #include "assemble/assemble.hh"
 #include "cli/win32_export.hh"
 #include "codegen/codegen.hh"
+#include "codegen/decoder_dispatch.hh"
 #include "codegen/module_build.hh"
 #include "codegen/module_source.hh"
 #include "frontend/frontend.hh"
@@ -391,7 +392,7 @@ void usage() {
                "                    [--offsets-out <json>] [--debug-info] [--objs-dir simplexc/build/objs]\n"
                "                    [--exclusive-buses]\n"
                "                    [--entry 0xXXXX] [--fold-bit-broadcasts] [--division-demand]\n"
-               "                    [--multiply-demand] [--list-unsupported] [--verbose]\n");
+               "                    [--multiply-demand] [--decoder-dispatch] [--list-unsupported] [--verbose]\n");
 }
 
 }  // namespace
@@ -403,7 +404,7 @@ int main(int argc, char** argv) {
   bool fold_bit_broadcasts = false, division_demand = false, multiply_demand = false;
   uint64_t entry_override = 0;
   bool has_entry_override = false;
-  bool exclusive_buses = false;
+  bool exclusive_buses = false, decoder_dispatch = false;
 
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -440,6 +441,8 @@ int main(int argc, char** argv) {
       division_demand = true;
     } else if (a == "--multiply-demand") {
       multiply_demand = true;
+    } else if (a == "--decoder-dispatch") {
+      decoder_dispatch = true;
     } else if (a == "--stdlib") {
       const char* p = need("--stdlib");
       if (!p) return 2;
@@ -612,7 +615,13 @@ int main(int argc, char** argv) {
       if (verbose) std::fprintf(stderr, "[cli] IR %zu B → %s\n", ir.size(), ir_path.c_str());
     }
 
-    std::vector<uint8_t> obj = prog.emit_object();
+    cg::DecoderDispatchReport decoder_report{};
+    std::vector<uint8_t> obj = prog.emit_object(decoder_dispatch, &decoder_report);
+    if (decoder_dispatch && verbose) {
+      std::cerr << "[decoder-dispatch] cases=" << decoder_report.cases
+                << " controls=" << decoder_report.controls
+                << " duplicated-instructions=" << decoder_report.duplicated_instructions << '\n';
+    }
     auto t3 = Clock::now();
     if (!obj_path.empty()) {
       if (!write_file(obj_path, obj.data(), obj.size())) {

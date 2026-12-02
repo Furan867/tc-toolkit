@@ -102,12 +102,12 @@ TargetMachine* TargetMachine::create(const char* triple, std::string* err) {
     return new TargetMachine(tm);
 }
 
-bool TargetMachine::run_default_o2(LLVMModuleRef m, std::string* err) {
+bool TargetMachine::run_passes(LLVMModuleRef m, const char* pipeline, std::string* err) {
     LLVMPassBuilderOptionsRef opts = LLVMCreatePassBuilderOptions();
-    LLVMErrorRef e = LLVMRunPasses(m, "default<O2>", tm_, opts);
+    LLVMErrorRef e = LLVMRunPasses(m, pipeline, tm_, opts);
     LLVMDisposePassBuilderOptions(opts);
     if (e != nullptr) {
-        *err = "RunPasses(default<O2>): " + error_message(e);
+        *err = std::string("RunPasses(") + pipeline + "): " + error_message(e);
         return false;
     }
     return true;

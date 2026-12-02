@@ -48,18 +48,19 @@ extern "C" {
 const char* simplexc_compile(const char* src, long long src_len, const char* stdlib_path,
                              void** out_blob, long long* out_len, long long* out_entry);
 
-/* Private backend entry with a per-request bitmask. The original entry uses no HIR options. */
-enum simplexc_hir_option {
+/* Private backend entry with a per-request bitmask. The original entry uses no optional passes. */
+enum simplexc_compile_option {
     SIMPLEXC_HIR_FOLD_BIT_BROADCASTS = 1u << 0,
     SIMPLEXC_HIR_DIVISION_DEMAND = 1u << 1,
     SIMPLEXC_HIR_MULTIPLY_DEMAND = 1u << 2,
     SIMPLEXC_HIR_EXCLUSIVE_BUSES = 1u << 3,
+    SIMPLEXC_DECODER_DISPATCH = 1u << 4,
 };
 
-const char* simplexc_compile_with_hir_options(const char* src, long long src_len,
-                                              const char* stdlib_path, unsigned int hir_options,
-                                              void** out_blob, long long* out_len,
-                                              long long* out_entry);
+const char* simplexc_compile_with_options(const char* src, long long src_len,
+                                          const char* stdlib_path, unsigned int compile_options,
+                                          void** out_blob, long long* out_len,
+                                          long long* out_entry);
 
 /* 最近一次 `simplexc_compile` 失败的**三轴诊断串**（`sema/用户源码错 第 12 行：…`）。
  *

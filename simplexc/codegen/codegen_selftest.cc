@@ -23,11 +23,14 @@
  * 退出码：0 全过；1 有用例不过；2 参数不对或用例目录读不了。
  */
 #include "codegen.hh"
+#include "decoder_dispatch.hh"
 #include "module_build.hh"
 #include "module_source.hh"
 
 #include "../frontend/frontend.hh"
 #include "../sema/analyze.hh"
+
+#include <llvm-c/IRReader.h>
 
 #include <algorithm>
 #include <cctype>
@@ -175,6 +178,51 @@ void check_case(const std::filesystem::path& src) {
     std::cout << "  改期望之前先回 docs/facts/semantics.md 判哪一边对\n";
 }
 
+bool check_decoder_dispatch(const std::string& fixture, bool should_version) {
+    const auto path = cases_dir().parent_path() / "decoder_dispatch" / (fixture + ".ll");
+    std::string ir;
+    if (!read_text(path.string(), &ir)) {
+        bad(fixture + " unreadable");
+        return false;
+    }
+    sx::Context context;
+    sx::Message message;
+    const auto buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(ir.data(), ir.size(), fixture.c_str());
+    LLVMModuleRef raw = nullptr;
+    if (LLVMParseIRInContext(context.get(), buffer, &raw, message.out())) {
+        bad(fixture + " " + message.str());
+        return false;
+    }
+    std::string error;
+    const bool input_valid = sx::verify_module(raw, &error);
+    const auto original = sx::print_module(raw);
+    const auto report = input_valid ? cg::version_decoder_dispatch(raw) : std::nullopt;
+    const bool output_valid = sx::verify_module(raw, &error);
+    const auto transformed = sx::print_module(raw);
+    LLVMDisposeModule(raw);
+    if (!input_valid || !output_valid) {
+        bad(fixture + " " + error);
+        return false;
+    }
+    if (report.has_value() != should_version) {
+        bad(fixture + " unexpected versioning decision");
+        return false;
+    }
+    if (!should_version && transformed != original) {
+        bad(fixture + " rejection changed IR");
+        return false;
+    }
+    if (report && (report->cases != 2 || report->controls != 2 ||
+                   !transformed.contains("switch i32 %decoder.frozen, label %decoder.default") ||
+                   !transformed.contains("[ %decoder.liveout, %latch ]") ||
+                   !transformed.contains("icmp ne i32 %decoder.frozen, 7"))) {
+        bad(fixture + " incorrect dispatch, fallback or latch input");
+        return false;
+    }
+    ok(fixture);
+    return true;
+}
+
 int dump_only(const std::string& path) {
     try {
         std::cout << ir_of(path);
@@ -215,6 +263,9 @@ int main(int argc, char** argv) {
     }
 
     for (const std::filesystem::path& src : cases) check_case(src);
+    check_decoder_dispatch("live_out_across_latch", true);
+    check_decoder_dispatch("reject_external_phi_use", false);
+    check_decoder_dispatch("reject_opaque_call", false);
 
     if (g_failed != 0) {
         std::cout << g_failed << " 个用例失败\n";

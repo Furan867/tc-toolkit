@@ -61,17 +61,18 @@ static unsigned long long ours_budget_ms(void) {
     return v == (unsigned long long)-1 ? OURS_TIMEOUT_MS : v;
 }
 
-static int hir_pass_enabled(const char* key) {
+static int optimization_enabled(const char* key) {
     char value[32];
     return forward_config_get(key, value, sizeof value) && strcmp(value, "on") == 0;
 }
 
-static unsigned int ours_hir_options(void) {
+static unsigned int ours_compile_options(void) {
     unsigned int options = 0;
-    if (hir_pass_enabled("fold_bit_broadcasts")) options |= SIMPLEXC_HIR_FOLD_BIT_BROADCASTS;
-    if (hir_pass_enabled("division_demand")) options |= SIMPLEXC_HIR_DIVISION_DEMAND;
-    if (hir_pass_enabled("multiply_demand")) options |= SIMPLEXC_HIR_MULTIPLY_DEMAND;
-    if (hir_pass_enabled("exclusive_buses")) options |= SIMPLEXC_HIR_EXCLUSIVE_BUSES;
+    if (optimization_enabled("fold_bit_broadcasts")) options |= SIMPLEXC_HIR_FOLD_BIT_BROADCASTS;
+    if (optimization_enabled("division_demand")) options |= SIMPLEXC_HIR_DIVISION_DEMAND;
+    if (optimization_enabled("multiply_demand")) options |= SIMPLEXC_HIR_MULTIPLY_DEMAND;
+    if (optimization_enabled("exclusive_buses")) options |= SIMPLEXC_HIR_EXCLUSIVE_BUSES;
+    if (optimization_enabled("decoder_dispatch")) options |= SIMPLEXC_DECODER_DISPATCH;
     return options;
 }
 
@@ -82,14 +83,14 @@ static unsigned int ours_hir_options(void) {
  * BlobTooLarge / RelocUnsupported / SymbolUndefined），只有「没源码」与「形状不合法」是本实现自己判的。
  */
 static const char* ours_compile_ours(void* out, const char* src, long long slen,
-                                     const char* stdlib_path, unsigned int hir_options) {
+                                     const char* stdlib_path, unsigned int compile_options) {
     if (g_ours_prev) { simplexc_free(g_ours_prev); g_ours_prev = NULL; }
     g_kind_detail[0] = 0;                           /* 诊断串只跟**本次**失败走 */
     if (!src || slen <= 0) return KIND_INTERNAL;     /* 没有源码可编（src 缺失或空）*/
 
     void* blob = NULL;
     long long len = 0, entry = 0;
-    const char* kind = simplexc_compile_with_hir_options(src, slen, stdlib_path, hir_options,
+    const char* kind = simplexc_compile_with_options(src, slen, stdlib_path, compile_options,
                                                          &blob, &len, &entry);
     if (kind) {                                     /* 失败：三个出参一个都没动 */
         lstrcpynA(g_kind_detail, simplexc_last_error(), (int)sizeof g_kind_detail);
@@ -177,7 +178,7 @@ static int ours_guard_install(void) {
  * `src`/`slen` 是游戏给的那份源码（壳已经从 NimStr 里取出来，与写 `hook_src_NNN.si` 的是同一块）。
  */
 static const char* ours_segment(void* out, const char* src, long long slen,
-                                const char* stdlib_path, unsigned int hir_options,
+                                const char* stdlib_path, unsigned int compile_options,
                                 int* installed, unsigned long long budget_ms) {
     *installed = ours_guard_install();
     g_ours_fault = 0;
@@ -191,7 +192,7 @@ static const char* ours_segment(void* out, const char* src, long long slen,
     g_have_resume = 1;
     g_in_ours = 1;
     ULONGLONG t0 = GetTickCount64();
-    const char* err = ours_compile_ours(out, src, slen, stdlib_path, hir_options);
+    const char* err = ours_compile_ours(out, src, slen, stdlib_path, compile_options);
     ULONGLONG elapsed = GetTickCount64() - t0;
     g_in_ours = 0;
     g_have_resume = 0;
@@ -216,8 +217,8 @@ static const char* backend_simplexc_run(void* out, const char* src, long long sl
     if (g_breaker) return KIND_FAULT;   /* 熔断：本进程内不再进 ours 段，也不碰 out */
     r->attempted = 1;
     r->budget_ms = ours_budget_ms();
-    const unsigned int hir_options = ours_hir_options();
-    const char* kind = ours_segment(out, src, slen, stdlib_path, hir_options,
+    const unsigned int compile_options = ours_compile_options();
+    const char* kind = ours_segment(out, src, slen, stdlib_path, compile_options,
                                     &r->guard_installed, r->budget_ms);
     if (!kind) {
         r->blob     = *(void**)((char*)out + 8);

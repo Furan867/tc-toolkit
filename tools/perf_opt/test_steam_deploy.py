@@ -241,6 +241,7 @@ class SteamDeployTest(unittest.TestCase):
         self.assertEqual(steam_deploy._read_opt_value(self.ini, "decoder_dispatch"), "off")
         process = self.launch_fixture(self.exe, self.active)
         for profile, compiler, hir, decoder in (
+            ("clustered-selection", "ours_with_fallback", "on", "on"),
             ("decoder-selection", "ours_with_fallback", "on", "on"),
             ("four", "ours_with_fallback", "on", "off"),
             ("four-decoder", "ours_with_fallback", "on", "on"),
@@ -253,7 +254,9 @@ class SteamDeployTest(unittest.TestCase):
                     self.assertEqual(steam_deploy._read_opt_value(self.ini, key), hir)
                 self.assertEqual(steam_deploy._read_opt_value(self.ini, "decoder_dispatch"), decoder)
                 self.assertEqual(steam_deploy._read_opt_value(self.ini, "selection_networks"),
-                                 "on" if profile == "decoder-selection" else "off")
+                                 "on" if profile in ("decoder-selection", "clustered-selection") else "off")
+                self.assertEqual(steam_deploy._read_opt_value(self.ini, "clustered_decoder_dispatch"),
+                                 "on" if profile == "clustered-selection" else "off")
                 self.assertEqual(steam_deploy._read_opt_value(self.ini, "rewrite"), "off")
                 self.assertTrue(self.ini.read_bytes().endswith(
                     b"legacy = \xe9\r\n[other]\r\ncompiler = untouched\r\n"

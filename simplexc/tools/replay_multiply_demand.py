@@ -12,7 +12,9 @@ import struct
 import subprocess
 import sys
 
-from check_division_demand import BUILD, ROOT, STDLIB, require, run, sha, visible
+from check_division_demand import (
+    BUILD, ROOT, STDLIB, require, run, sha, visible,
+)
 from check_multiply_demand import ADOPTED, check_shapes
 
 
@@ -30,29 +32,27 @@ ALU_BASELINE_SHA = (
 )
 
 
-def artifact(stem, suffix):
-    return stem.with_suffix(suffix)
-
-
 def compile_arm(source, stem, enabled, debug=True):
     command = [BUILD / 'simplexc_cli.exe', '--src', source,
                '--stdlib', STDLIB, '--objs-dir', BUILD / 'objs',
-               '--out', artifact(stem, '.bin')]
+               '--out', stem.with_suffix('.bin')]
     if enabled:
         command.append('--multiply-demand')
+    obj = stem.with_suffix('.obj')
     if debug:
-        command += ['--debug-info', '--obj-out', artifact(stem, '.obj'),
-                    '--offsets-out', artifact(stem, '.offsets.json')]
-    run(command, artifact(stem, '.compile.log'))
+        command += ['--debug-info', '--obj-out', obj,
+                    '--offsets-out', stem.with_suffix('.offsets.json')]
+    log = stem.with_suffix('.compile.log')
+    run(command, log)
     if debug:
-        run(['objdump', '-dl', '-Mintel', artifact(stem, '.obj')],
-            artifact(stem, '.asm'))
-    return artifact(stem, '.compile.log').read_text(encoding='utf-8')
+        run(['objdump', '-dl', '-Mintel', obj], stem.with_suffix('.asm'))
+    return log.read_text(encoding='utf-8')
 
 
 def check_same_blob(first, second):
     for suffix in ('.bin', '.bin.entry', '.bin.stubs'):
-        require(sha(artifact(first, suffix)) == sha(artifact(second, suffix)),
+        require(sha(first.with_suffix(suffix)) ==
+                sha(second.with_suffix(suffix)),
                 f'{first.name}/{second.name}: different {suffix}')
 
 
@@ -69,11 +69,15 @@ def strict_source(source, destination, multiply_line):
 
 
 def find_site(stem, source, line):
-    layout = json.loads(artifact(stem, '.offsets.json').read_text(encoding='utf-8'))
-    section, = [s for s in layout['sections'] if s['obj'] == 0 and s['name'] == '.text']
-    asm = artifact(stem, '.asm').read_text(encoding='utf-8')
-    location = re.compile(rf'{re.escape(source.name)}:(\d+)(?: \(discriminator \d+\))?$')
-    instruction = re.compile(r'^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2} )+)\s+(i?mul)\s+')
+    layout_file = stem.with_suffix('.offsets.json')
+    layout = json.loads(layout_file.read_text(encoding='utf-8'))
+    section, = [record for record in layout['sections']
+                if record['obj'] == 0 and record['name'] == '.text']
+    asm = stem.with_suffix('.asm').read_text(encoding='utf-8')
+    location = re.compile(re.escape(source.name) +
+                          r':(\d+)(?: \(discriminator \d+\))?$')
+    instruction = re.compile(r'^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2} )+)'
+                             r'\s+i?mul\s+')
     current = 0
     sites = []
     for text in asm.splitlines():
@@ -82,24 +86,32 @@ def find_site(stem, source, line):
             current = int(match[1])
         match = instruction.match(text)
         if match and current == line:
-            sites.append((section['blob_off'] + int(match[1], 16), match[2].strip()))
-    require(len(sites) == 1, f'{stem.name}: expected one product machine site, got {sites}')
+            offset = section['blob_off'] + int(match[1], 16)
+            sites.append((offset, match[2].strip()))
+    require(len(sites) == 1,
+            f'{stem.name}: expected one product site, {sites}')
     offset, opcode = sites[0]
-    payload = artifact(stem, '.bin').read_bytes()
+    payload = stem.with_suffix('.bin').read_bytes()
     start = layout['header_len'] + offset
-    require(payload[start:start + len(bytes.fromhex(opcode))] == bytes.fromhex(opcode),
+    code = bytes.fromhex(opcode)
+    require(payload[start:start + len(code)] == code,
             f'{stem.name}: object/assembled bytes differ')
-    info = {'offset': offset, 'opcode': opcode, 'header_len': layout['header_len'],
-            'source_line': line - layout['line_offset']}
-    artifact(stem, '.site.json').write_text(json.dumps(info) + '\n', encoding='ascii')
-    print(f'{stem.name}: assembled multiply at {offset:#x}, opcode {opcode}', flush=True)
+    info = {
+        'offset': offset, 'opcode': opcode, 'header_len': layout['header_len'],
+        'source_line': line - layout['line_offset'],
+    }
+    site_file = stem.with_suffix('.site.json')
+    site_file.write_text(json.dumps(info) + '\n', encoding='ascii')
+    print(f'{stem.name}: assembled multiply {offset:#x} ({opcode})',
+          flush=True)
     return info
 
 
 def build_arms(source, work, baseline_sha, strict):
     off, on = work / 'off', work / 'on'
     compile_arm(source, off, False)
-    require(sha(artifact(off, '.bin')) == baseline_sha, 'original O2 blob differs')
+    require(sha(off.with_suffix('.bin')) == baseline_sha,
+            'original O2 blob differs')
     report = compile_arm(source, on, True)
     found = re.findall(rf'^\[multiply-demand\] (\d+) {ADOPTED}$', report, re.M)
     require(len(found) == 1, f'expected one adopted product: {report}')
@@ -111,7 +123,8 @@ def build_arms(source, work, baseline_sha, strict):
         strict_off, strict_on = work / 'strict-off', work / 'strict-on'
         compile_arm(mutant, strict_off, False)
         rejected = compile_arm(mutant, strict_on, True)
-        require(ADOPTED not in rejected and 'rejected: unconditional reader' in rejected,
+        require(ADOPTED not in rejected and
+                'rejected: unconditional reader' in rejected,
                 f'strict-read witness: {rejected}')
         check_same_blob(strict_off, strict_on)
         for arm in (strict_off, strict_on):
@@ -128,26 +141,40 @@ def install_sites(script, sim, blob, info, tick=None):
     address = sim.code_alloc + offset
     opcode = bytes.fromhex(info['opcode'])
     start = info['header_len'] + offset
-    require(blob[start:start + len(opcode)] == opcode, 'blob site bytes differ')
-    require(ctypes.string_at(address, len(opcode)) == opcode, 'host site bytes differ')
+    require(blob[start:start + len(opcode)] == opcode,
+            'blob site bytes differ')
+    require(ctypes.string_at(address, len(opcode)) == opcode,
+            'host site bytes differ')
     hit = ('printf "MUL_SITE\\n"' if tick is None else
            f'printf "MUL_SITE %d\\n", *(int *){ctypes.addressof(tick):#x}')
-    commands = (f'break *{address:#x}', 'commands', 'silent', hit, 'continue', 'end')
+    commands = (f'break *{address:#x}', 'commands', 'silent', hit,
+                'continue', 'end')
     script.write_text('\n'.join(commands) + '\n', encoding='ascii')
 
 
 def run_child(kind, prior, script, site, flags):
     sys.path.insert(0, str(prior))
     if kind == 'alu':
+        from check_rv32im_archive import REGISTER_ID
+
         probe = importlib.import_module('host_probe')
         info = json.loads(site.read_text(encoding='ascii'))
+        close = probe.support.Host.close
 
         def breakpoint(sim, blob, tick, _inline):
             install_sites(script, sim, blob, info, tick)
 
+        def record_registers(sim):
+            address = sim.spec.addr(f'DATA_{REGISTER_ID}')
+            regs = struct.unpack('<32I', ctypes.string_at(address, 128))[::-1]
+            print('ALU_ROM_REGISTERS ' + json.dumps(regs), flush=True)
+            return close(sim)
+
         probe.breakpoint_file = breakpoint
+        probe.support.Host.close = record_registers
         # RV32M words with funct3 0..3 are MUL, MULH, MULHSU and MULHU.
-        mul_ticks = [tick for tick, (word,) in enumerate(struct.iter_unpack('<I', probe.rom()))
+        words = struct.iter_unpack('<I', probe.rom())
+        mul_ticks = [tick for tick, (word,) in enumerate(words)
                      if word & 0xfe00407f == 0x02000033]
         print('ALU_ROM_MUL_TICKS ' + json.dumps(mul_ticks), flush=True)
     else:
@@ -169,7 +196,8 @@ def replay(stem, prior, label, flags, kind='rv32im', debug=False):
     script = stem.parent / f'{stem.name}-{label}.gdb'
     log = stem.parent / f'{stem.name}-{label}.log'
     command = [sys.executable, '-B', Path(__file__).resolve(), '_replay', kind,
-               prior, script if debug else '-', artifact(stem, '.site.json'), *flags]
+               prior, script if debug else '-', stem.with_suffix('.site.json'),
+               *flags]
     if debug:
         if script.exists():
             script.unlink()
@@ -184,22 +212,29 @@ def replay(stem, prior, label, flags, kind='rv32im', debug=False):
     run(command, log)
     lines = log.read_text(encoding='utf-8').splitlines()
     if debug:
-        require(any('exited normally' in row for row in lines) and script.is_file(),
+        require(script.is_file() and any('exited normally' in row
+                                         for row in lines),
                 f'{log}: debugger did not complete')
     if kind == 'alu':
         require(any(row.startswith('HOST PASS: 24 ticks') for row in lines),
                 f'{log}: diagnostic oracle failed')
-        prefix = 'ALU_ROM_MUL_TICKS '
-        ticks, = [json.loads(row.removeprefix(prefix)) for row in lines
-                  if row.startswith(prefix)]
-        hits = [int(row.split()[1]) for row in lines if row.startswith('MUL_SITE ')]
-        return ticks, hits
+        def logged(prefix):
+            value, = [json.loads(row.removeprefix(prefix)) for row in lines
+                      if row.startswith(prefix)]
+            return value
+
+        hits = [int(row.split()[1]) for row in lines
+                if row.startswith('MUL_SITE ')]
+        state = (logged('ALU_ROM_MUL_TICKS '), hits,
+                 logged('ALU_ROM_REGISTERS '))
+        return state, len(hits)
     count = sum(row == 'MUL_SITE' for row in lines)
     rows = [json.loads(row) for row in lines if row.startswith('{')]
-    require({'phase': 'close', 'result': 'exited_clean'} in rows, f'{log}: host exit')
+    require({'phase': 'close', 'result': 'exited_clean'} in rows,
+            f'{log}: host exit')
     target = int(flags[-2] if flags[-1] == '--fixture' else flags[-1])
-    require(any(row['phase'] == 'commit' and row['target'] == target for row in rows),
-            f'{log}: commit missing')
+    require(any(row['phase'] == 'commit' and row['target'] == target
+                for row in rows), f'{log}: commit missing')
     return visible(rows), count
 
 
@@ -209,44 +244,60 @@ def check_rv32im(asset, prior, work):
     arms = build_arms(source, work, BASELINE_SHA, strict=True)
     counts = {}
     for stem in arms:
-        flags = [asset, 'run', artifact(stem, '.bin')]
-        fixture, fixture_count = replay(stem, prior, 'diagnostic',
-                                        [*flags, '17', '--fixture'], debug=True)
+        flags = [asset, 'run', stem.with_suffix('.bin')]
+        fixture, fixture_count = replay(
+            stem, prior, 'diagnostic', [*flags, '17', '--fixture'], debug=True)
         counts[stem.name] = (fixture, fixture_count)
-        print(f'{stem.name}: diagnostic product count {fixture_count}', flush=True)
+        print(f'{stem.name}: diagnostic product count {fixture_count}',
+              flush=True)
     for stem in list(arms)[:2]:
-        flags = [asset, 'run', artifact(stem, '.bin')]
-        sample, sample_count = replay(stem, prior, 'ram-count', [*flags, '23'], debug=True)
+        flags = [asset, 'run', stem.with_suffix('.bin')]
+        sample, sample_count = replay(
+            stem, prior, 'ram-count', [*flags, '23'], debug=True)
         archive, _ = replay(stem, prior, 'ram-full', [*flags, '262143'])
         counts[stem.name] += (sample, sample_count, archive)
-        print(f'{stem.name}: archive sample product count {sample_count}', flush=True)
+        print(f'{stem.name}: archive sample product count {sample_count}',
+              flush=True)
     off, on = counts['off'], counts['on']
     require(off[0] == on[0] and off[2] == on[2] and off[4] == on[4],
             'original/candidate state differs')
-    require(off[1] == 18 and on[1] == 0, 'division diagnostic product counts differ')
-    require(off[3] == 24 and on[3] < off[3], 'archive sample multiply count did not fall')
-    require(counts['strict-off'] == counts['strict-on'] and counts['strict-off'][1] == 18,
+    require((off[1], on[1]) == (18, 0),
+            'division diagnostic product counts differ')
+    require((off[3], on[3]) == (24, 0),
+            'archive sample multiply counts differ')
+    strict_off, strict_on = counts['strict-off'], counts['strict-on']
+    require(strict_off == strict_on and strict_off[1] == 18,
             'strict reader fallback did not preserve execution')
-    print('PASS: RAM 262144 ticks and 18-tick ROM, matching visible state', flush=True)
+    print('PASS: RAM 262144 ticks and 18-tick ROM with matching state',
+          flush=True)
 
 
 def check_alu(source, prior, work):
     require(sha(source) == ALU_SOURCE_SHA, 'unexpected ALU SI')
     arms = build_arms(source, work, ALU_BASELINE_SHA, strict=False)
+    registers = []
     for stem in arms:
-        ticks, hits = replay(stem, prior, 'diagnostic', [artifact(stem, '.bin')],
-                             kind='alu', debug=True)
+        state, count = replay(stem, prior, 'diagnostic',
+                              [stem.with_suffix('.bin')], kind='alu',
+                              debug=True)
+        ticks, hits, regs = state
         expected = list(range(24)) if stem.name == 'off' else ticks
         require(0 < len(ticks) < 24 and hits == expected,
                 f'{stem.name}: ALU multiply ticks {hits} vs {expected}')
-        print(f'{stem.name}: ALU product count {len(hits)}, ticks {hits}', flush=True)
+        registers.append(regs)
+        print(f'{stem.name}: ALU product count {count}, ticks {hits}',
+              flush=True)
+    require(len(registers[0]) == 32 and registers[0] == registers[1],
+            'ALU diagnostic registers differ')
+    print('PASS: all 32 ALU diagnostic registers match', flush=True)
 
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == '_replay':
         kind, prior, script, site = sys.argv[2:6]
-        return run_child(kind, Path(prior), Path(script) if script != '-' else None,
-                         Path(site), sys.argv[6:])
+        script_path = Path(script) if script != '-' else None
+        return run_child(kind, Path(prior), script_path, Path(site),
+                         sys.argv[6:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--asset', type=Path, required=True)
@@ -260,16 +311,20 @@ def main():
         tools = ROOT / 'simplexc/tools'
         os.environ['PYTHONPATH'] = os.pathsep.join((str(ROOT), str(tools)))
         os.environ['PYTHONUTF8'] = '1'
+        asset = args.asset.resolve()
         work = args.work.resolve()
-        names = ('shapes', 'rv32im', 'alu') if args.alu_source else ('shapes', 'rv32im')
+        names = ('shapes', 'rv32im', 'alu') if args.alu_source else (
+            'shapes', 'rv32im')
         for name in names:
             (work / name).mkdir(parents=True, exist_ok=True)
         check_shapes(work / 'shapes')
-        check_rv32im(args.asset.resolve(), args.pure_reuse.resolve(), work / 'rv32im')
+        check_rv32im(asset, args.pure_reuse.resolve(), work / 'rv32im')
         if args.alu_source:
-            os.environ['TC_GAME_DIR'] = str(args.asset.resolve() / 'game')
-            check_alu(args.alu_source.resolve(), args.alu_probe_dir.resolve(), work / 'alu')
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            os.environ['TC_GAME_DIR'] = str(asset / 'game')
+            check_alu(args.alu_source.resolve(), args.alu_probe_dir.resolve(),
+                      work / 'alu')
+    except (OSError, ValueError, RuntimeError,
+            subprocess.SubprocessError) as exc:
         print(f'FAIL {exc}', file=sys.stderr)
         return 1
     return 0

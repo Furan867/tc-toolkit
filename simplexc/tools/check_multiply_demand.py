@@ -56,32 +56,36 @@ def shapes():
     definitions = 'left * right'
 
     def case(source=pure, product=definitions, between='', decision=ADOPTED):
-        text = source.replace('@product@', product).replace('@between@', between)
-        return text, decision
+        text = source.replace('@product@', product)
+        return text.replace('@between@', between), decision
 
+    original_select = 'second ? from_product : U64 17'
+    unstable_operand = 'operand lacks a stable reaching version'
+    unsupported_join = 'no exclusive local assignment join'
     return {
         'two-readers': case(),
-        'false-arm': case(source=pure.replace('second ? from_product : U64 17',
-                                              'second ? U64 17 : from_product')),
+        'false-arm': case(source=pure.replace(
+            original_select, 'second ? U64 17 : from_product')),
         'product-chain': case(product='(left * right) * left'),
         'strict-reader': case(between=strict, decision='unconditional reader'),
         'complementary-readers': case(
-            source=pure.replace('second ? from_product : U64 17',
+            source=pure.replace(original_select,
                                 'second ? from_product : both'),
-            decision='no exclusive local assignment join'),
+            decision=unsupported_join),
         'guarded-store': case(
             source=pure.replace('output_low ^= U32 selected',
                                 'store(Ptr 0x18000000030, U32 selected)'),
-            decision='no exclusive local assignment join'),
+            decision=unsupported_join),
         'escaped-destination': case(
             source=pure.replace('var output_high = U32 87',
-                                'var output_high = U32 87\n    bump_out(output_high)'),
-            decision='no exclusive local assignment join'),
+                                'var output_high = U32 87\n'
+                                '    bump_out(output_high)'),
+            decision=unsupported_join),
         'reader-after-join': case(
             source=pure.replace('    store(Ptr 0x18000000030, output_low)',
                                 '    if second { output_low ^= U32 both }\n'
                                 '    store(Ptr 0x18000000030, output_low)'),
-            decision='no exclusive local assignment join'),
+            decision=unsupported_join),
         'late-guard': case(source=late, between=GUARDS,
                            decision='guard lacks a stable reaching version'),
         'self-dependent-guard': case(
@@ -93,14 +97,15 @@ def shapes():
             decision='guard lacks a stable reaching version'),
         'mutated-operand': case(source=pure.replace('let left', 'var left'),
                                 between='left += 1',
-                                decision='operand lacks a stable reaching version'),
+                                decision=unstable_operand),
         'reference-operand': case(source=pure.replace('let left', 'var left'),
                                   between='bump(left)',
-                                  decision='operand lacks a stable reaching version'),
+                                  decision=unstable_operand),
         'inline-load': case(product='load(<U64>, Ptr 0x18000000000) * right',
                             decision='no supported U64 multiply'),
-        'unknown-call': case(between='unknown()',
-                             decision='unknown effect or control in reader region'),
+        'unknown-call': case(
+            between='unknown()',
+            decision='unknown effect or control in reader region'),
         'no-reader': case(source=pure.replace('U32 (both >> 32)', 'U32 0')
                           .replace('U32 both', 'U32 0'),
                           decision='no observable reader'),
@@ -125,7 +130,8 @@ def check_shapes(work):
             require(result.returncode == 0, f'{name}.{mode}: {result.stderr}')
         require(expected in result.stderr, f'{name}: {result.stderr}')
         accepted = expected == ADOPTED
-        require((ADOPTED in result.stderr) == accepted, f'{name}: wrong decision')
+        require((ADOPTED in result.stderr) == accepted,
+                f'{name}: wrong decision')
         for suffix in ('bin', 'bin.entry', 'bin.stubs', 'll'):
             off = work / f'{name}.off.{suffix}'
             on = work / f'{name}.on.{suffix}'

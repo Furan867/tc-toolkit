@@ -129,7 +129,8 @@ class SteamDeployTest(unittest.TestCase):
         self.deploy()
         self.assertEqual(self.factory.read_bytes(), self.dll.read_bytes())
         self.assertFalse((self.backup / self.factory.name).exists())
-        ref = self.OLD_INI.replace(b"ours_with_fallback", b"ref")
+        ref = self.OLD_INI.replace(b"[OPT]\r\n", b"[OPT]\r\ndecoder_dispatch = off\r\n")
+        ref = ref.replace(b"ours_with_fallback", b"ref")
         self.assertEqual(self.ini.read_bytes(), ref)
         edited = ref.replace(b" = ref", b" = ours_with_fallback").replace(b" = on", b" = off")
         self.ini.write_bytes(edited)
@@ -226,8 +227,85 @@ class SteamDeployTest(unittest.TestCase):
         after = before.replace("[opt]\r\n", "[opt]\r\ncompiler = ref\r\n")
         for encoding, bom in (("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff")):
             with self.subTest(encoding=encoding):
-                self.assertEqual(steam_deploy._reference_ini(bom + before.encode(encoding)),
-                                 bom + after.encode(encoding))
+                self.assertEqual(
+                    steam_deploy._set_ini_options(bom + before.encode(encoding), {"compiler": "ref"}),
+                    bom + after.encode(encoding),
+                )
+
+    def test_configure_switches_profiles_while_game_runs_and_preserves_old_ini(self):
+        prefix = self.toolkit / "simplexc" / "corpus" / "stdlib_prefix.si"
+        prefix.parent.mkdir(parents=True)
+        prefix.write_text("fixture", encoding="utf-8")
+        self.ini.write_bytes(self.OLD_INI + b"legacy = \xe9\r\n[other]\r\ncompiler = untouched\r\n")
+        self.deploy()
+        self.assertEqual(steam_deploy._read_opt_value(self.ini, "decoder_dispatch"), "off")
+        process = self.launch_fixture(self.exe, self.active)
+        for profile, compiler, hir, decoder in (
+            ("four", "ours_with_fallback", "on", "off"),
+            ("four-decoder", "ours_with_fallback", "on", "on"),
+            ("ref", "ref", "off", "off"),
+        ):
+            with self.subTest(profile=profile):
+                self.cli("configure", profile)
+                self.assertEqual(steam_deploy._read_opt_value(self.ini, "compiler"), compiler)
+                for key in steam_deploy._HIR_KEYS:
+                    self.assertEqual(steam_deploy._read_opt_value(self.ini, key), hir)
+                self.assertEqual(steam_deploy._read_opt_value(self.ini, "decoder_dispatch"), decoder)
+                self.assertEqual(steam_deploy._read_opt_value(self.ini, "rewrite"), "off")
+                self.assertTrue(self.ini.read_bytes().endswith(
+                    b"legacy = \xe9\r\n[other]\r\ncompiler = untouched\r\n"
+                ))
+                before = self.ini.read_bytes()
+                self.cli("configure", profile)
+                self.assertEqual(self.ini.read_bytes(), before)
+        self.assertIsNone(process.poll())
+        self.cli("close")
+        self.cli("restore", self.receipt)
+        self.assertEqual(self.ini.read_bytes(), self.OLD_INI +
+                         b"legacy = \xe9\r\n[other]\r\ncompiler = untouched\r\n")
+
+    def test_configure_preserves_utf8_and_makes_bom_visible_to_win32(self):
+        self.deploy()
+        for bom in (b"", b"\xef\xbb\xbf"):
+            with self.subTest(bom=bom):
+                self.ini.write_bytes(bom + (
+                    "[opt]\n; 独立注释\n  compiler = ours; 用户注释\n未知键 = 用户值\n"
+                ).encode("utf-8"))
+                self.cli("configure", "ref")
+                actual = self.ini.read_bytes()
+                self.assertEqual(actual.startswith(b"\xef\xbb\xbf"), bool(bom))
+                self.assertIn("; 独立注释\n  ; 用户注释\n  compiler = ref\n未知键 = 用户值\n".encode(),
+                              actual)
+                self.assertEqual(steam_deploy._read_opt_value(self.ini, "compiler"), "ref")
+                self.assertEqual(steam_deploy._read_opt_value(self.ini, "decoder_dispatch"), "off")
+
+    def test_configure_preserves_utf16le_bom(self):
+        self.deploy()
+        self.ini.write_bytes("[opt]\r\n; 用户注释\r\ncompiler=ours\r\n".encode("utf-16"))
+        self.cli("configure", "ref")
+        actual = self.ini.read_bytes()
+        self.assertTrue(actual.startswith(b"\xff\xfe"))
+        self.assertIn("; 用户注释\r\ncompiler=ref\r\n".encode("utf-16-le"), actual)
+
+    def test_configure_requires_stdlib_in_the_effective_toolkit_root(self):
+        self.deploy()
+        override = self.case / "configured root"
+        before = f'[opt]\ncompiler=ref\ntoolkit_root="{override}"\n'.encode()
+        self.ini.write_bytes(before)
+        self.assertIn("stdlib_prefix.si", self.cli("configure", "four-decoder", expected=1))
+        self.assertEqual(self.ini.read_bytes(), before)
+        prefix = override / "simplexc" / "corpus" / "stdlib_prefix.si"
+        prefix.parent.mkdir(parents=True)
+        prefix.write_text("fixture", encoding="utf-8")
+        self.cli("configure", "four-decoder")
+        self.assertIn(f'toolkit_root="{override}"'.encode(), self.ini.read_bytes())
+
+    def test_configure_keeps_ini_on_replace_failure(self):
+        self.deploy()
+        original = self.ini.read_bytes()
+        with mock.patch.object(Path, "replace", side_effect=PermissionError("fixture denied")):
+            self.assertIn("fixture denied", self.cli("configure", "ref", expected=1))
+        self.assertEqual(self.ini.read_bytes(), original)
 
 
 if __name__ == "__main__":

@@ -23,9 +23,34 @@ py tools/perf_opt/steam_deploy.py start
 py tools/perf_opt/steam_deploy.py verify "$backup/deployment.json"
 ```
 
-部署把根 `opt.ini` 的 `[opt] compiler` 设为 `ref`，保留已有的其他设置。到主菜单后可以把它改为 `ours_with_fallback`，并按需将 `exclusive_buses`、`fold_bit_broadcasts`、`division_demand`、`multiply_demand` 设为 `on`。更改在下次编译时读取。下次启动前建议把 `compiler` 改回 `ref`。若 CMake 通过 `LLVMC_ROOT` 等覆盖项选了另一份 LLVM，用 `deploy --llvm <同一构建所用的 LLVM-C.dll> --backup $backup`。
+部署将根 `opt.ini` 的 `[opt] compiler` 设为 `ref`，并关闭 `decoder_dispatch`。若 CMake 通过 `LLVMC_ROOT` 等覆盖项选了另一份 LLVM，用 `deploy --llvm <同一构建所用的 LLVM-C.dll> --backup $backup`。
 
-恢复会还原本次部署前的 DLL、LLVM 和根配置。部署前若已有转发层，会恢复到该版本。部署后手动编辑的配置另存在同一备份目录。若 DLL 已被 Steam 或其他工具替换，恢复会报出不匹配的路径。
+### 日常切换
+
+建议用 `ref` 进入主菜单。交接记录验证了这条启动流程。归档的 `tmp/real-game-hir/tmp/hook/hook.log` 有 `ours_with_fallback` 成功的编译请求，但缺少冷启动和主菜单标记，无法用它判定当前构建能否直接以自研模式启动。见 [Steam 安装交接](../../docs/notes/2026-12-02-steam-deployment-handoff.md)。
+
+到主菜单后，运行所需的一条命令。新配置在下次编译时生效，可用正常的开板或编辑触发。`four-decoder` 需要先部署包含 `decoder_dispatch` 的普通 hook，启用由部署操作者显式执行。
+
+```powershell
+py tools/perf_opt/steam_deploy.py configure four          # 四开基线
+py tools/perf_opt/steam_deploy.py configure four-decoder  # 四开 + decoder_dispatch
+py tools/perf_opt/steam_deploy.py configure ref           # 回原厂编译器
+```
+
+两个四开配置都用 `ours_with_fallback` 和 `stdlib=on`。三个配置都关闭旧的机器码改写器 `rewrite`。`configure` 原子更新根 `opt.ini`，保留其他配置和用户注释。受管理键后面的行内注释移到独立一行，因为 Win32 会把行内注释当成配置值的一部分。
+
+`opt.ini` 总是从构建 hook 的工具树读取。`[opt] toolkit_root` 为空时，运行资源也从该工具树读取。已有非空的 `toolkit_root` 时，使用绝对路径，并确保该目录下有与当前构建匹配的 `simplexc/corpus/stdlib_prefix.si`。可以把 `toolkit_root` 清空来使用工具树自带的文件，或在 PowerShell 中把 `$runtimeRoot` 设为 `toolkit_root` 的绝对路径后执行：
+
+```powershell
+New-Item -ItemType Directory -Force "$runtimeRoot/simplexc/corpus" | Out-Null
+Copy-Item ./simplexc/corpus/stdlib_prefix.si "$runtimeRoot/simplexc/corpus/stdlib_prefix.si"
+```
+
+转发层在加载时解析 `toolkit_root`。改动该键后需重启游戏。日志从该目录的 `tmp/hook/hook.log` 读取。`entry_shim.o` 和 `rt_min.o` 在构建时嵌入正式 hook，`assemble.o` 在构建时链接，运行目录无需准备 `simplexc/build/objs`。
+
+### 恢复部署前的文件
+
+恢复会还原本次部署前的 DLL、LLVM 和根配置。部署前若已有转发层，会恢复到该版本。部署后经 `configure` 或手动改动的配置另存在同一备份目录。若 DLL 已被 Steam 或其他工具替换，恢复会报出不匹配的路径。
 
 ```powershell
 py tools/perf_opt/steam_deploy.py close

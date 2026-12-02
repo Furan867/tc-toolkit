@@ -36,6 +36,8 @@ _DEPLOY_ORDER = (_FACTORY, _LLVM, _INI, _ACTIVE)
 _RESTORE_ORDER = (_ACTIVE, _INI, _LLVM, _FACTORY)
 _RECEIPT = "deployment.json"
 _Digests = dict[str, str | None]
+_HIR_KEYS = ("exclusive_buses", "fold_bit_broadcasts", "division_demand", "multiply_demand")
+_CONFIGURATIONS = ("ref", "four", "four-decoder")
 
 
 @dataclass(frozen=True)
@@ -110,8 +112,8 @@ def _require_file_sha256(path: Path) -> str:
     return digest
 
 
-def _reference_ini(data: bytes) -> bytes:
-    # Keep comments, other options, line endings, and the original encoding for hot edits.
+def _set_ini_options(data: bytes, options: dict[str, str]) -> bytes:
+    # An ANSI round trip retains both legacy code-page bytes and UTF-8 comments.
     if data.startswith(b"\xff\xfe"):
         bom, encoding = b"\xff\xfe", "utf-16-le"
     elif data.startswith(b"\xfe\xff"):
@@ -121,6 +123,9 @@ def _reference_ini(data: bytes) -> bytes:
         encoding = "latin-1"
     text = data[len(bom):].decode(encoding)
     newline = "\r\n" if "\r\n" in text else "\n"
+    if bom == b"\xef\xbb\xbf" and re.match(r"^[ \t]*\[", text):
+        # Win32 profile APIs cannot see a section immediately following a UTF-8 BOM.
+        text = newline + text
     sections = list(re.finditer(r"(?m)^[ \t]*\[([^\]\r\n]+)\][^\r\n]*", text))
     opt = [index for index, section in enumerate(sections)
            if section[1].strip().casefold() == "opt"]
@@ -129,18 +134,89 @@ def _reference_ini(data: bytes) -> bytes:
     if not opt:
         if text and not text.endswith("\n"):
             text += newline
-        text += f"[opt]{newline}compiler = ref{newline}"
-    else:
-        index = opt[0]
-        start = sections[index].end()
-        end = sections[index + 1].start() if index + 1 < len(sections) else len(text)
-        body = text[start:end]
-        key = re.compile(r"(?im)^([ \t]*compiler[ \t]*=[ \t]*)[^\r\n]*")
-        body, count = key.subn(r"\g<1>ref", body)
-        if count == 0:
-            body = newline + "compiler = ref" + (body or newline)
-        text = text[:start] + body + text[end:]
-    return bom + text.encode(encoding)
+        text += f"[opt]{newline}"
+        return bom + (text + _ini_assignments(options, newline)).encode(encoding)
+
+    index = opt[0]
+    start = sections[index].end()
+    end = sections[index + 1].start() if index + 1 < len(sections) else len(text)
+    edited = set()
+
+    def replace_option(match: re.Match[str]) -> str:
+        indent, key, separator, old_value, line_end = match.groups()
+        name = key.casefold()
+        if name not in options:
+            return match[0]
+        edited.add(name)
+        # Win32 includes inline comments in the value. Keep their text on a separate line.
+        comment = re.search(r"([;#].*)", old_value)
+        prefix = f"{indent}{comment[1]}{line_end or newline}" if comment else ""
+        value = options[name]
+        return f"{prefix}{indent}{key}{separator}{value}{line_end}"
+
+    body = re.sub(r"(?m)^([ \t]*)([\w]+)([ \t]*=[ \t]*)([^\r\n]*)(\r?\n|$)",
+                  replace_option, text[start:end])
+    missing = {name: value for name, value in options.items() if name not in edited}
+    if missing:
+        header_end = "\r\n" if body.startswith("\r\n") else "\n"
+        if not body:
+            header_end = newline
+        body = header_end + _ini_assignments(missing, header_end) + body.removeprefix(header_end)
+    return bom + (text[:start] + body + text[end:]).encode(encoding)
+
+
+def _ini_assignments(options: dict[str, str], newline: str) -> str:
+    return "".join(f"{key} = {value}{newline}" for key, value in options.items())
+
+
+def _read_opt_value(path: Path, key: str) -> str:
+    api = winmem.k32.GetPrivateProfileStringA
+    api.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                    wintypes.DWORD, ctypes.c_char_p]
+    api.restype = wintypes.DWORD
+    buffer = ctypes.create_string_buffer(260)
+    size = api(b"opt", key.encode("ascii"), b"", buffer, len(buffer), str(path).encode("mbcs"))
+    if size == len(buffer) - 1:
+        raise RuntimeError(f"{path} 的 [opt] {key} 超出转发层的路径长度限制。")
+    return buffer.value.decode("mbcs")
+
+
+def configure(install: SteamInstall, profile: str) -> None:
+    install.require_reviewed_build()
+    slots = install.slots()
+    _require_hook_for_root(slots[_ACTIVE], install.root)
+    path = slots[_INI]
+    if path.is_symlink():
+        raise RuntimeError(f"需要普通文件，不能使用符号链接：{path}")
+    before = path.read_bytes()
+    ours = profile != "ref"
+    options = {"compiler": "ours_with_fallback" if ours else "ref", "rewrite": "off"}
+    options.update({key: "on" if ours else "off" for key in _HIR_KEYS})
+    options["decoder_dispatch"] = "on" if profile == "four-decoder" else "off"
+    if ours:
+        options["stdlib"] = "on"
+    after = _set_ini_options(before, options)
+
+    with tempfile.TemporaryDirectory(prefix=".tc-steam-", dir=path.parent) as temp:
+        staged = Path(temp) / path.name
+        staged.write_bytes(after)
+        for key, expected in options.items():
+            if _read_opt_value(staged, key) != expected:
+                raise RuntimeError(f"{path} 的 [opt] {key} 无法按预期读取。")
+        if ours:
+            override = _read_opt_value(staged, "toolkit_root")
+            root = Path(override) if override else install.root
+            prefix = root / "simplexc" / "corpus" / "stdlib_prefix.si"
+            if (not root.is_absolute() or len(str(prefix).encode("mbcs")) >= 260
+                    or not prefix.is_file()):
+                raise RuntimeError(f"找不到有效的 stdlib：{prefix}。请将 [opt] toolkit_root 指向"
+                                   "包含该文件的绝对路径，或将它清空以使用工具树根目录。")
+        original_digest = hashlib.sha256(before).hexdigest()
+        if _digest(path) != original_digest:
+            raise RuntimeError(f"配置写入前已变化：{path}。请重试。")
+        if before != after:
+            staged.replace(path)
+    print(f"已配置 {profile}：{path}。下次编译生效。")
 
 
 def _require_x64_dll_header(stream: BinaryIO, path: Path) -> None:
@@ -259,7 +335,7 @@ def deploy(install: SteamInstall, hook: Path, llvm: Path, backup: Path) -> None:
         raise RuntimeError(f"原厂 DLL 摘要不符：{slots[factory]}，实际 {before[factory]}。")
 
     ini = slots[_INI] if before[_INI] is not None else install.root / "opt.ini.example"
-    ref_ini = _reference_ini(ini.read_bytes())
+    ref_ini = _set_ini_options(ini.read_bytes(), {"compiler": "ref", "decoder_dispatch": "off"})
     deployed = {
         _ACTIVE: _require_hook_for_root(hook, install.root),
         _FACTORY: _FACTORY_SHA256,
@@ -404,6 +480,9 @@ def main(argv: list[str] | None = None) -> int:
     deploy_parser.add_argument("--hook", type=Path, help="为本工具树构建的普通 hook")
     deploy_parser.add_argument("--llvm", type=Path, help="同一构建的 LLVM-C.dll")
     commands.add_parser("close", help="请求正式 Steam 游戏正常退出并等待进程结束")
+    commands.add_parser("configure", help="切换根 opt.ini 的编译配置").add_argument(
+        "profile", choices=_CONFIGURATIONS,
+    )
     commands.add_parser("start", help="通过 Steam 启动游戏")
     commands.add_parser("restore", help="按部署收据恢复").add_argument("receipt", type=Path)
     commands.add_parser("verify", help="核验实际加载模块").add_argument("receipt", type=Path)
@@ -419,6 +498,8 @@ def main(argv: list[str] | None = None) -> int:
                 deploy(install, hook, llvm, args.backup)
             elif args.command == "close":
                 close_game(install)
+            elif args.command == "configure":
+                configure(install, args.profile)
             elif args.command == "start":
                 install.require_closed()
                 os.startfile(f"steam://rungameid/{tc_common.STEAM_APP_ID}")

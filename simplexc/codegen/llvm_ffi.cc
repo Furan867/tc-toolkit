@@ -1,6 +1,9 @@
 /* llvm_ffi.cc —— LLVM-C 薄封装的实现（接口见 llvm_ffi.hh）。 */
 #include "llvm_ffi.hh"
 
+#include <cpuid.h>
+#include <string_view>
+
 namespace simplexc {
 
 namespace {
@@ -8,7 +11,24 @@ namespace {
 /* DWARF 的类型编码（`DW_ATE_*`）。C API 这个形参是裸 `unsigned`，头里没有 C 常量可用。 */
 constexpr unsigned kDwAteAddress = 0x01;
 
+constexpr const char* bmi_features(unsigned leaf7_ebx) {
+    if (leaf7_ebx & bit_BMI) return leaf7_ebx & bit_BMI2 ? "+bmi,+bmi2" : "+bmi";
+    return leaf7_ebx & bit_BMI2 ? "+bmi2" : "";
+}
+
+static_assert(std::string_view(bmi_features(0)) == "");
+static_assert(std::string_view(bmi_features(bit_AVX2)) == "");
+static_assert(std::string_view(bmi_features(bit_BMI)) == "+bmi");
+static_assert(std::string_view(bmi_features(bit_BMI2)) == "+bmi2");
+static_assert(std::string_view(bmi_features(bit_BMI | bit_BMI2 | bit_AVX2)) == "+bmi,+bmi2");
+
 }  // namespace
+
+const char* host_bmi_features() {
+    // BMI uses only GPRs, even with VEX encoding, so XCR0 does not gate these instructions.
+    unsigned eax, ebx, ecx, edx;
+    return __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) ? bmi_features(ebx) : "";
+}
 
 DebugInfo::DebugInfo(LLVMContextRef ctx, LLVMModuleRef mod, const std::string& file) : ctx_(ctx) {
     db_ = LLVMCreateDIBuilder(mod);
@@ -86,7 +106,7 @@ void init_native_target() {
     LLVMInitializeX86AsmParser();
 }
 
-TargetMachine* TargetMachine::create(const char* triple, std::string* err) {
+TargetMachine* TargetMachine::create(const char* triple, std::string* err, const char* features) {
     LLVMTargetRef tgt = nullptr;
     Message msg;
     if (LLVMGetTargetFromTriple(triple, &tgt, msg.out())) {
@@ -94,7 +114,7 @@ TargetMachine* TargetMachine::create(const char* triple, std::string* err) {
         return nullptr;
     }
     LLVMTargetMachineRef tm = LLVMCreateTargetMachine(
-        tgt, triple, "generic", "", LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelSmall);
+        tgt, triple, "generic", features, LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelSmall);
     if (tm == nullptr) {
         *err = "CreateTargetMachine 返回 NULL";
         return nullptr;

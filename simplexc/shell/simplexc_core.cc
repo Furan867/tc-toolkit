@@ -224,7 +224,9 @@ extern "C" const char* simplexc_compile_with_options(
     if (compile_options & SIMPLEXC_HIR_FOLD_BIT_BROADCASTS) sm::fold_bit_broadcasts(hir);
     if (compile_options & SIMPLEXC_HIR_DIVISION_DEMAND) sm::gate_shared_division(hir);
     if (compile_options & SIMPLEXC_HIR_MULTIPLY_DEMAND) sm::gate_multiplication(hir);
-    cg::Program prog(hir);
+    cg::CodegenOptions codegen_options;
+    codegen_options.host_bmi_codegen = (compile_options & SIMPLEXC_HOST_BMI_CODEGEN) != 0;
+    cg::Program prog(hir, codegen_options);
     prog.build();
     auto dispatch = cg::DecoderDispatchMode::Off;
     if (compile_options & SIMPLEXC_CLUSTERED_DECODER_DISPATCH) dispatch = cg::DecoderDispatchMode::Clustered;

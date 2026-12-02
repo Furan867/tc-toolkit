@@ -2642,6 +2642,14 @@ std::vector<uint8_t> Program::emit_object(DecoderDispatchMode dispatch, DecoderD
             if (report) *report = *versioned;
         }
     }
+    if (opts_.host_bmi_codegen) {
+        const char* features = host_bmi_features();
+        // Keep the generic IR pipeline and apply the CPUID allowlist only to instruction selection.
+        if (*features != '\0') {
+            tm.reset(TargetMachine::create(kTriple, &err, features));
+            if (!tm) throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, err};
+        }
+    }
     std::vector<uint8_t> out;
     if (!tm->emit_object(module(), &out, &err)) throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, err};
     return out;

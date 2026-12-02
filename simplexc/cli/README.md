@@ -20,3 +20,7 @@
     simplexc/build/llvm_prog.exe out.obj          # PATH 里要有 simplexc/.deps/llvm/bin（或 TC_LLVM_DIR 指定的目录）才找得到 LLVM-C.dll
 
 `python simplexc/tools/build.py spike` 用它们装出 `simplexc/build/blob_empty.bin` + `.entry`。
+
+`simplexc_cli.exe --host-bmi-codegen` 根据当前宿主的 CPUID，在机器码发射阶段独立启用 BMI1 和 BMI2。
+`--verbose` 显示实际启用的特性。DLL 对应 `[opt] host_bmi_codegen = on`，仅自研后端读取此项。
+默认使用通用 x86-64 目标。启用后，产物适用于支持所用 BMI 指令的宿主。

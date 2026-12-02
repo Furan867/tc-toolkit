@@ -64,11 +64,12 @@ using sema::ty_void;
 /* `debug_info` 打开后只多一样东西：每条指令的 `DebugLoc` 行号（产出 `.debug_line`）。
  * `source_path` 进 DWARF 的文件名；不打开调试信息时它是死的。
  *
- * 为什么是选项而不是两支代码路径：调试信息**不许改机器码**（hotspot spec §5 的 G1），所以它
- * 只能是「额外的元数据」，任何开关都不该让发射逻辑分叉。 */
+ * 为什么调试信息是选项而不是两支代码路径：它不许改机器码（hotspot spec §5 的 G1），所以
+ * `debug_info` 和 `source_path` 只能影响元数据。 */
 struct CodegenOptions {
     bool debug_info = false;
     std::string source_path;
+    bool host_bmi_codegen = false;
 };
 
 /* ---------------------------------------------------------------- Codegen */

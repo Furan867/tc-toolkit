@@ -38,6 +38,8 @@ inline constexpr const char* kDataLayout =
 /* X86 的四个 Initialize。重复调用无害（LLVM 内部只登记一次）。 */
 void init_native_target();
 
+const char* host_bmi_features();
+
 class Context {
 public:
     Context() : ctx_(LLVMContextCreate()) {}
@@ -88,7 +90,7 @@ private:
 class TargetMachine {
 public:
     /* 失败返回 nullptr 并填 `*err`（不抛：这一层不认识项目的错误分类）。 */
-    static TargetMachine* create(const char* triple, std::string* err);
+    static TargetMachine* create(const char* triple, std::string* err, const char* features = "");
     ~TargetMachine() { LLVMDisposeTargetMachine(tm_); }
     TargetMachine(const TargetMachine&) = delete;
     TargetMachine& operator=(const TargetMachine&) = delete;

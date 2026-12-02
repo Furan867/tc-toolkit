@@ -38,6 +38,8 @@ decoder_dispatch = off
 selection_networks = off
 ; 两个译码开关同时开启时优先尝试组合分派。找不到合适的组合时继续尝试单译码分派。
 clustered_decoder_dispatch = off
+; 用本机 CPUID 报告支持的 BMI1/BMI2 发射机器码。
+host_bmi_codegen = off
 
 ; 产物改写器（**默认关**）。这套改写是自写编译器之前的性能产物，自写编译器上线后作用很小。
 ; on        = 等长改写（窗口填一条多字节 nop，零重定位；实测 RV32IM +27.8%）

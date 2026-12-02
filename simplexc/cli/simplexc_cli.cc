@@ -37,6 +37,7 @@
 #include "frontend/json.hh"
 #include "frontend/parser.hh"
 #include "sema/analyze.hh"
+#include "sema/exclusive_buses.hh"
 #include "sema/bit_broadcast.hh"
 #include "sema/demand_guards.hh"
 
@@ -388,6 +389,7 @@ void usage() {
                "用法：simplexc-cli --src <file.si> [--stdlib <stdlib_prefix.si>] [--out <blob>]\n"
                "                    [--ir-out <ll>] [--obj-out <coff>] [--elements-out <el.tsv>]\n"
                "                    [--offsets-out <json>] [--debug-info] [--objs-dir simplexc/build/objs]\n"
+               "                    [--exclusive-buses]\n"
                "                    [--entry 0xXXXX] [--fold-bit-broadcasts] [--division-demand]\n"
                "                    [--multiply-demand] [--list-unsupported] [--verbose]\n");
 }
@@ -401,6 +403,7 @@ int main(int argc, char** argv) {
   bool fold_bit_broadcasts = false, division_demand = false, multiply_demand = false;
   uint64_t entry_override = 0;
   bool has_entry_override = false;
+  bool exclusive_buses = false;
 
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -427,6 +430,8 @@ int main(int argc, char** argv) {
       const char* p = need("--obj-out");
       if (!p) return 2;
       obj_path = p;
+    } else if (a == "--exclusive-buses") {
+      exclusive_buses = true;
     } else if (a == "--debug-info") {
       debug_info = true;
     } else if (a == "--fold-bit-broadcasts") {
@@ -560,6 +565,14 @@ int main(int argc, char** argv) {
        （`Analyzer::call_formatter`）—— 无条件注册会改掉 `stdlib = on` 的产物字节。 */
     ms.stdlib_prefix_included = !stdlib_path.empty();
     sm::Hir hir = sm::analyze(ms);
+    if (exclusive_buses) {
+      const auto report = sm::simplify_exclusive_buses(hir);
+      std::cerr << "[exclusive-buses] simplified=" << report.size() << '\n';
+      for (const auto& bus : report) {
+        std::cerr << "[exclusive-buses] " << src << ':' << bus.declaration.line - line_offset
+                  << ' ' << bus.name << " drivers=" << bus.drivers << '\n';
+      }
+    }
     if (fold_bit_broadcasts) {
       const auto folded = sm::fold_bit_broadcasts(hir);
       if (verbose) {

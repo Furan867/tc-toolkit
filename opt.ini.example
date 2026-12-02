@@ -35,6 +35,7 @@ fold_bit_broadcasts = off
 multiply_demand = off
 exclusive_buses = off
 decoder_dispatch = off
+selection_networks = off
 
 ; 产物改写器（**默认关**）。这套改写是自写编译器之前的性能产物，自写编译器上线后作用很小。
 ; on        = 等长改写（窗口填一条多字节 nop，零重定位；实测 RV32IM +27.8%）

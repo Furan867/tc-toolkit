@@ -1,0 +1,135 @@
+const #BASE = Ptr 0x18000000000
+
+def replace_data($data: U16, replacement: U16) None {
+    data = replacement
+}
+
+def mode_run() None {
+    let selector = load(<U32>, #BASE)
+    let flags = load(<U8>, #BASE + 4)
+    let bank_a = load(<U16>, #BASE + 6)
+    let bank_c = load(<U16>, #BASE + 10)
+    let a = U1 (selector == U32 1)
+    let b = U1 (selector == U32 0x80000001)
+    let c = U1 (selector == U32 3)
+    var read_port = U16 0
+    var read_port_and = ~read_port
+    if a != 0 {
+        read_port |= bank_a
+        read_port_and &= bank_a
+    }
+    let bank_b = load(<U16>, #BASE + 8)
+    let mixed = U16 ((bank_b << 2) ^ bank_c)
+    let shifted = U16 (mixed >> 3)
+    if b != 0 {
+        read_port |= shifted
+        read_port_and &= shifted
+    }
+    if c != 0 {
+        read_port |= bank_c
+        read_port_and &= bank_c
+    }
+    if read_port > read_port_and {
+        store(#BASE + 16, U8 1)
+    }
+    let read_port_driven = read_port >= read_port_and
+    store(#BASE + 18, read_port)
+    store(#BASE + 20, U8 read_port_driven)
+    store(#BASE + 48, bank_b)
+
+    let g0 = U1 flags
+    let g1 = U1 (flags >> 1)
+    let g2 = U1 (flags >> 2)
+    let g3 = U1 (flags >> 3)
+    let data_bit = U1 bank_a
+    var bit_switch = U1 0
+    var bit_switch_and = ~bit_switch
+    if g0 != 0 {
+        bit_switch |= data_bit
+        bit_switch_and &= data_bit
+    }
+    if g1 != 0 {
+        bit_switch |= data_bit
+        bit_switch_and &= data_bit
+    }
+    if bit_switch > bit_switch_and {
+        store(#BASE + 21, U8 1)
+    }
+    let bit_driven = bit_switch >= bit_switch_and
+    store(#BASE + 22, U8 bit_switch)
+    store(#BASE + 23, U8 bit_driven)
+
+    var partial = U16 0
+    var partial_and = ~partial
+    if g0 != 0 {
+        partial |= bank_a
+        partial_and &= bank_a
+    }
+    if g1 != 0 {
+        partial |= bank_a
+        partial_and &= bank_a
+    }
+    let prefix = partial
+    if g2 != 0 {
+        partial |= bank_b
+        partial_and &= bank_b
+    }
+    if partial > partial_and {
+        store(#BASE + 28, U8 1)
+    }
+    let partial_driven = partial >= partial_and
+    store(#BASE + 24, prefix)
+    store(#BASE + 26, partial)
+    store(#BASE + 29, U8 partial_driven)
+
+    var early = U16 0
+    var early_and = ~early
+    if a != 0 {
+        early |= bank_a
+        early_and &= bank_a
+    }
+    let early_or = early
+    let early_and_read = early_and
+    if b != 0 {
+        early |= bank_b
+        early_and &= bank_b
+    }
+    if early > early_and {
+        store(#BASE + 30, U8 1)
+    }
+    let early_driven = early >= early_and
+    store(#BASE + 31, U8 early_driven)
+    store(#BASE + 32, early_or)
+    store(#BASE + 34, early_and_read)
+    store(#BASE + 36, early)
+
+    var data = bank_a
+    var versioned = U16 0
+    var versioned_and = ~versioned
+    if g3 != 0 {
+        versioned |= data
+        versioned_and &= data
+    }
+    replace_data(data, bank_b)
+    if g3 != 0 {
+        versioned |= data
+        versioned_and &= data
+    }
+    if versioned > versioned_and {
+        store(#BASE + 40, U8 1)
+    }
+    let versioned_driven = versioned >= versioned_and
+    store(#BASE + 41, U8 versioned_driven)
+    store(#BASE + 42, versioned)
+}
+
+def mode_refresh() None {
+    store(#BASE + 44, load(<U16>, #BASE + 26))
+    store(#BASE + 46, load(<U8>, #BASE + 28))
+}
+
+run_sim: while true {
+    mode_run()
+    mode_refresh()
+    break
+}

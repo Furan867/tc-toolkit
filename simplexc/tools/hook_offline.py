@@ -134,6 +134,8 @@ HIR_OPTIONS = (
     "fold_bit_broadcasts",
     "division_demand",
     "multiply_demand",
+    "selection_networks",
+    "decoder_dispatch",
 )
 HIR_OPTIONS_ALL = "".join(f"{key} = on\n" for key in HIR_OPTIONS)
 
@@ -944,8 +946,14 @@ def case_hir_options(c):
                               tuple(switches[key] for key in enabled))
         for name, enabled in modes.items()
     }
-    c.check("fixture_distinguishes_all_sixteen",
-            len({blob for blob, _ in cli.values()}) == len(modes))
+    c.check("fixture_distinguishes_original_sixteen",
+            len({cli[f"mask_{mask:02x}"][0] for mask in range(16)}) == 16)
+    c.check("fixture_distinguishes_selection_networks_on_four_pass_baseline",
+            cli["mask_0f"][0] != cli["mask_1f"][0])
+    c.check("fixture_distinguishes_decoder_dispatch_on_four_pass_baseline",
+            cli["mask_0f"][0] != cli["mask_2f"][0])
+    c.check("fixture_distinguishes_both_passes_from_either_alone",
+            cli["mask_3f"][0] not in (cli["mask_1f"][0], cli["mask_2f"][0]))
 
     testdata = os.path.join(SIMPLEXC, "sema", "testdata")
     strict = os.path.join(testdata, "hir_options_strict.si")
@@ -960,13 +968,15 @@ def case_hir_options(c):
     with open(overlap, "wb") as f:
         f.write(overlap_source)
     negatives = {}
+    strict_flags = tuple(flag for flag in flags if flag != "--decoder-dispatch")
     fixtures = {"strict_readers": strict, "strict_bus_overlap": overlap}
     for name, path in fixtures.items():
-        negatives[name] = cli_hir_product(path, f"{name}_off", ())
-        c.check(f"{name}_cli_identity",
-                cli_hir_product(path, f"{name}_all", flags) == negatives[name])
-    readers_log = os.path.join(out_dir, "strict_readers_all.log")
-    buses_log = os.path.join(out_dir, "strict_bus_overlap_all.log")
+        default = cli_hir_product(path, f"{name}_off", ())
+        c.check(f"{name}_hir_identity",
+                cli_hir_product(path, f"{name}_hir", strict_flags) == default)
+        negatives[name] = cli_hir_product(path, f"{name}_all", flags)
+    readers_log = os.path.join(out_dir, "strict_readers_hir.log")
+    buses_log = os.path.join(out_dir, "strict_bus_overlap_hir.log")
     with (open(readers_log, encoding="utf-8") as readers,
           open(buses_log, encoding="utf-8") as buses):
         decisions = readers.read().splitlines()
@@ -983,7 +993,7 @@ def case_hir_options(c):
         source, strict_source = f.read(), negative.read()
     zero = cli["mask_00"]
     all_enabled = cli[f"mask_{len(modes) - 1:02x}"]
-    invalid_values = ("ON", "on-typo", "true", "")
+    invalid_values = ("ON", "on-typo", "true", "", "1", "enabled")
     invalid_ini = "".join(
         f"{key} = {value}\n"
         for key, value in zip(HIR_OPTIONS, invalid_values, strict=True)

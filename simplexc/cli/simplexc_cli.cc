@@ -390,7 +390,7 @@ void usage() {
                "用法：simplexc-cli --src <file.si> [--stdlib <stdlib_prefix.si>] [--out <blob>]\n"
                "                    [--ir-out <ll>] [--obj-out <coff>] [--elements-out <el.tsv>]\n"
                "                    [--offsets-out <json>] [--debug-info] [--objs-dir simplexc/build/objs]\n"
-               "                    [--exclusive-buses]\n"
+               "                    [--exclusive-buses] [--selection-networks]\n"
                "                    [--entry 0xXXXX] [--fold-bit-broadcasts] [--division-demand]\n"
                "                    [--multiply-demand] [--decoder-dispatch] [--list-unsupported] [--verbose]\n");
 }
@@ -404,7 +404,7 @@ int main(int argc, char** argv) {
   bool fold_bit_broadcasts = false, division_demand = false, multiply_demand = false;
   uint64_t entry_override = 0;
   bool has_entry_override = false;
-  bool exclusive_buses = false, decoder_dispatch = false;
+  bool exclusive_buses = false, selection_networks = false, decoder_dispatch = false;
 
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -433,6 +433,8 @@ int main(int argc, char** argv) {
       obj_path = p;
     } else if (a == "--exclusive-buses") {
       exclusive_buses = true;
+    } else if (a == "--selection-networks") {
+      selection_networks = true;
     } else if (a == "--debug-info") {
       debug_info = true;
     } else if (a == "--fold-bit-broadcasts") {
@@ -568,10 +570,24 @@ int main(int argc, char** argv) {
        （`Analyzer::call_formatter`）—— 无条件注册会改掉 `stdlib = on` 的产物字节。 */
     ms.stdlib_prefix_included = !stdlib_path.empty();
     sm::Hir hir = sm::analyze(ms);
+    std::vector<sm::SimplifiedBus> exclusive_report;
+    if (selection_networks) {
+      auto report = sm::simplify_selection_networks(hir, exclusive_buses);
+      exclusive_report = std::move(report.exclusive_buses);
+      std::cerr << "[selection-networks] simplified=" << report.networks.size() << '\n';
+      for (const auto& bus : report.networks) {
+        std::cerr << "[selection-networks] " << src << ':' << bus.declaration.line - line_offset
+                  << ' ' << bus.name << " drivers=" << bus.drivers
+                  << " dispatches=" << bus.merged_dispatches
+                  << " sunk=" << bus.sunk_declarations
+                  << " settled=" << bus.removed_conflict << '\n';
+      }
+    } else if (exclusive_buses) {
+      exclusive_report = sm::simplify_exclusive_buses(hir);
+    }
     if (exclusive_buses) {
-      const auto report = sm::simplify_exclusive_buses(hir);
-      std::cerr << "[exclusive-buses] simplified=" << report.size() << '\n';
-      for (const auto& bus : report) {
+      std::cerr << "[exclusive-buses] simplified=" << exclusive_report.size() << '\n';
+      for (const auto& bus : exclusive_report) {
         std::cerr << "[exclusive-buses] " << src << ':' << bus.declaration.line - line_offset
                   << ' ' << bus.name << " drivers=" << bus.drivers << '\n';
       }

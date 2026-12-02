@@ -55,6 +55,7 @@ enum simplexc_compile_option {
     SIMPLEXC_HIR_MULTIPLY_DEMAND = 1u << 2,
     SIMPLEXC_HIR_EXCLUSIVE_BUSES = 1u << 3,
     SIMPLEXC_DECODER_DISPATCH = 1u << 4,
+    SIMPLEXC_HIR_SELECTION_NETWORKS = 1u << 5,
 };
 
 const char* simplexc_compile_with_options(const char* src, long long src_len,

@@ -215,7 +215,12 @@ extern "C" const char* simplexc_compile_with_options(
     ms.stdlib_prefix_included = stdlib_path != nullptr;
     sm::Hir hir = sm::analyze(ms);
     /* Keep the CLI order so both entry points compose the passes on the same HIR. */
-    if (compile_options & SIMPLEXC_HIR_EXCLUSIVE_BUSES) sm::simplify_exclusive_buses(hir);
+    const bool exclusive_buses = (compile_options & SIMPLEXC_HIR_EXCLUSIVE_BUSES) != 0;
+    if (compile_options & SIMPLEXC_HIR_SELECTION_NETWORKS) {
+        sm::simplify_selection_networks(hir, exclusive_buses);
+    } else if (exclusive_buses) {
+        sm::simplify_exclusive_buses(hir);
+    }
     if (compile_options & SIMPLEXC_HIR_FOLD_BIT_BROADCASTS) sm::fold_bit_broadcasts(hir);
     if (compile_options & SIMPLEXC_HIR_DIVISION_DEMAND) sm::gate_shared_division(hir);
     if (compile_options & SIMPLEXC_HIR_MULTIPLY_DEMAND) sm::gate_multiplication(hir);

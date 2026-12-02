@@ -1,11 +1,15 @@
 #include "exclusive_buses.hh"
 
+#include "builtins.hh"
+
 #include <algorithm>
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -98,6 +102,7 @@ struct Drive {
     HNode* join_and;
     const HNode* prior_and;
     const HNode* payload;
+    const HNode* and_payload;
 };
 
 const HNode* compound_value(const HNode& statement, const HNode& decl, B op) {
@@ -138,7 +143,8 @@ BlockSites collect_sites(HNode& block) {
         if (join_or == nullptr || join_and == nullptr ||
             !same_payload(join_or->kids[1], join_and->kids[1], bus, intersection)) continue;
         sites.drives[left.name].push_back({i, &statement, &body[0], &body[1],
-                                          &strip_identity_casts(join_and->kids[0]), &join_or->kids[1]});
+                                          &strip_identity_casts(join_and->kids[0]),
+                                          &join_or->kids[1], &join_and->kids[1]});
     }
     return sites;
 }
@@ -304,22 +310,83 @@ private:
     std::unordered_map<const HNode*, std::unordered_map<int, TruthTable>> cache_;
 };
 
-bool mutually_exclusive(const Bindings& bindings, const BlockSites& sites, const HNode& block,
-                        const std::vector<Drive>& drives) {
-    try {
-        for (std::size_t i = 0; i < drives.size(); ++i) {
-            for (std::size_t j = i + 1; j < drives.size(); ++j) {
-                GuardProof proof(bindings, sites, block);
-                const TruthTable a = proof.enabled(drives[i].branch->kids[0], drives[i].at);
-                const TruthTable b = proof.enabled(drives[j].branch->kids[0], drives[j].at);
-                if ((a & b).any()) return false;
-            }
+struct DecodeCase {
+    const HNode* selector;
+    std::uint64_t value;
+};
+
+std::optional<DecodeCase> decode_case(const HNode& node, std::size_t at, const Bindings& bindings,
+                                     const BlockSites& sites, const HNode& block) {
+    const HNode* test = &node;
+    for (int depth = 0; depth < max_proof_depth; ++depth) {
+        if (integer_cast(*test)) {
+            // Only an equality predicate can terminate this walk. Casts of 0 or 1 preserve truth.
+            test = &test->kids[0];
+        } else if (test->kind == K::Local) {
+            const auto& info = binding(bindings, *test);
+            const auto found = sites.declarations.find(test->name);
+            if (!closed(info) || !info.writes.empty() || found == sites.declarations.end() ||
+                found->second >= at || block.kids[found->second].kids.size() != 1) return std::nullopt;
+            at = found->second;
+            test = &block.kids[at].kids[0];
+        } else if (test->kind == K::Binary && test->bin_op == B::Ne &&
+                   literal(test->kids[1]) && test->kids[1].const_bits == 0) {
+            test = &test->kids[0];
+        } else {
+            break;
         }
+    }
+    if (test->kind != K::Binary || test->bin_op != B::Eq) return std::nullopt;
+    const HNode& left = strip_identity_casts(test->kids[0]);
+    const HNode& right = strip_identity_casts(test->kids[1]);
+    const HNode& selector = literal(left) ? right : left;
+    const HNode& key = literal(left) ? left : right;
+    if (selector.kind != K::Local || !literal(key) || !same_type(selector, key)) return std::nullopt;
+    const auto& info = binding(bindings, selector);
+    if (!closed(info) || !info.writes.empty()) return std::nullopt;
+    return DecodeCase{&selector, key.const_bits};
+}
+
+bool distinct_decode_cases(const Bindings& bindings, const BlockSites& sites, const HNode& block,
+                           const Drive& a, const Drive& b) {
+    const auto first = decode_case(a.branch->kids[0], a.at, bindings, sites, block);
+    const auto second = decode_case(b.branch->kids[0], b.at, bindings, sites, block);
+    return first && second && local(*first->selector, *second->selector) && first->value != second->value;
+}
+
+bool mutually_exclusive(const Bindings& bindings, const BlockSites& sites, const HNode& block,
+                        const Drive& a, const Drive& b, bool allow_decode) {
+    if (allow_decode && distinct_decode_cases(bindings, sites, block, a, b)) return true;
+    try {
+        GuardProof proof(bindings, sites, block);
+        const TruthTable active_a = proof.enabled(a.branch->kids[0], a.at);
+        const TruthTable active_b = proof.enabled(b.branch->kids[0], b.at);
+        return (active_a & active_b).none();
     } catch (const Unproven&) {
         return false;
     }
+}
+
+bool mutually_exclusive(const Bindings& bindings, const BlockSites& sites, const HNode& block,
+                        const std::vector<Drive>& drives, bool allow_decode) {
+    for (std::size_t i = 0; i < drives.size(); ++i) {
+        for (std::size_t j = i + 1; j < drives.size(); ++j) {
+            if (!mutually_exclusive(bindings, sites, block, drives[i], drives[j], allow_decode)) return false;
+        }
+    }
     return true;
 }
+
+struct Dispatch {
+    std::size_t first;
+    std::size_t last;
+    bool shared_payload;
+};
+
+struct ArmDeclarations {
+    HNode* branch;
+    std::vector<HNode*> declarations;
+};
 
 struct BusRewrite {
     HNode* bus;
@@ -327,6 +394,10 @@ struct BusRewrite {
     std::vector<Drive> drives;
     std::vector<HNode*> conflict;
     std::vector<HNode*> driven;
+    std::vector<Dispatch> dispatches;
+    std::vector<ArmDeclarations> arm_declarations;
+    bool settle = false;
+    bool selection_network = false;
 };
 
 bool comparison(const HNode& node, B op, const HNode& bus, const HNode& intersection) {
@@ -388,7 +459,184 @@ void apply(const BusRewrite& rewrite) {
     }
 }
 
-void plan_block(HNode& block, const Bindings& bindings, std::vector<BusRewrite>& rewrites) {
+bool pure_value(const HNode& node, const BusRewrite& rewrite, const Bindings& bindings,
+                bool immutable_locals, bool allow_pointer = false) {
+    if (!integer(node) && !(allow_pointer && node.ty && node.ty->kind == TyKind::Ptr)) return false;
+    switch (node.kind) {
+        case K::Const:
+            return node.const_id < 0;
+        case K::Local: {
+            const auto& info = binding(bindings, node);
+            return node.name != rewrite.bus->name && node.name != rewrite.intersection->name &&
+                   closed(info) && (!immutable_locals || info.writes.empty());
+        }
+        case K::Binary:
+            if (node.bin_op == B::Div || node.bin_op == B::Rem) return false;
+            break;
+        case K::Unary: case K::Cond: case K::Cast:
+            break;
+        default:
+            return false;
+    }
+    return std::ranges::all_of(node.kids, [&](const HNode& child) {
+        return pure_value(child, rewrite, bindings, immutable_locals, allow_pointer);
+    });
+}
+
+bool retained_scalar_load(const HNode& initializer, const BusRewrite& rewrite, const Bindings& bindings) {
+    const HNode* load = &initializer;
+    while (integer_cast(*load)) load = &load->kids[0];
+    return integer(*load) && load->kind == K::Call && load->callee.kind == HCalleeKind::Builtin &&
+           load->callee.index == static_cast<int>(HBuiltin::Load) &&
+           pure_value(load->kids[0], rewrite, bindings, false, true);
+}
+
+bool immutable_payload(const HNode& node, const Bindings& bindings) {
+    if (literal(node)) return true;
+    if (node.kind == K::Local) {
+        const auto& info = binding(bindings, node);
+        return closed(info) && info.writes.empty();
+    }
+    return integer_cast(node) && immutable_payload(node.kids[0], bindings);
+}
+
+bool same_driver_payload(const BusRewrite& rewrite, std::size_t a, std::size_t b) {
+    return same_payload(*rewrite.drives[a].payload, *rewrite.drives[b].payload,
+                        *rewrite.bus, *rewrite.intersection);
+}
+
+void plan_dispatches(const HNode& block, const Bindings& bindings, const BlockSites& sites,
+                     BusRewrite& rewrite) {
+    const auto& drives = rewrite.drives;
+    const auto pure_guard = [&](const Drive& drive) {
+        return pure_value(drive.branch->kids[0], rewrite, bindings, false);
+    };
+    const auto can_delay = [&](const Drive& earlier, const Drive& later) {
+        // These declarations cannot observe either accumulator or change a previous value.
+        // A recognized scalar load stays at its original statement, even when its arm is inactive.
+        for (std::size_t i = earlier.at + 1; i < later.at; ++i) {
+            const auto& statement = block.kids[i];
+            if (statement.kind != K::VarDecl || statement.kids.size() != 1) return false;
+            const auto& init = statement.kids[0];
+            if (!pure_value(init, rewrite, bindings, false) && !retained_scalar_load(init, rewrite, bindings)) {
+                return false;
+            }
+        }
+        return pure_guard(later) && pure_value(*later.payload, rewrite, bindings, false);
+    };
+    for (std::size_t first = 0; first + 1 < drives.size();) {
+        if (!pure_guard(drives[first]) || !pure_value(*drives[first].payload, rewrite, bindings, false)) {
+            ++first;
+            continue;
+        }
+        std::size_t last = first;
+        bool equal = true;
+        bool exclusive = true;
+        while (last + 1 < drives.size() && can_delay(drives[last], drives[last + 1])) {
+            const std::size_t next = last + 1;
+            const bool still_equal = equal && same_driver_payload(rewrite, first, next);
+            bool still_exclusive = exclusive;
+            for (std::size_t i = first; still_exclusive && i < next; ++i) {
+                still_exclusive = mutually_exclusive(bindings, sites, block, drives[i], drives[next], true);
+            }
+            if (!still_equal && !still_exclusive) break;
+            equal = still_equal;
+            exclusive = still_exclusive;
+            last = next;
+        }
+        if (last > first) rewrite.dispatches.push_back({first, last, equal});
+        first = last + 1;
+    }
+}
+
+void collect_local_reads(const HNode& node, std::unordered_set<const HNode*>& reads) {
+    if (node.kind == K::Local) reads.insert(&node);
+    for (const HNode& child : node.kids) collect_local_reads(child, reads);
+}
+
+void plan_arm_declarations(HNode& block, const Bindings& bindings, const BlockSites& sites,
+                           BusRewrite& rewrite) {
+    // Only declarations entirely owned by one selection arm may change evaluation domain.
+    // Stable input snapshots allow their pure initializers to keep the original value.
+    for (const Dispatch& dispatch : rewrite.dispatches) {
+        if (dispatch.shared_payload || rewrite.bus->ty->bits <= 1) continue;
+        for (std::size_t i = dispatch.first; i <= dispatch.last; ++i) {
+            const auto& drive = rewrite.drives[i];
+            std::unordered_set<const HNode*> reads;
+            collect_local_reads(*drive.payload, reads);
+            collect_local_reads(*drive.and_payload, reads);
+            std::vector<HNode*> declarations;
+            for (std::size_t at = drive.at; at > rewrite.drives[dispatch.first].at;) {
+                HNode& decl = block.kids[--at];
+                if (decl.kind != K::VarDecl || decl.kids.size() != 1 ||
+                    !pure_value(decl.kids[0], rewrite, bindings, true)) continue;
+                const auto& info = binding(bindings, decl);
+                if (!closed(info) || !info.writes.empty() || info.references.empty() ||
+                    !std::ranges::all_of(info.references, [&](const HNode* ref) {
+                        return reads.contains(ref);
+                    })) continue;
+                collect_local_reads(decl.kids[0], reads);
+                declarations.push_back(&decl);
+            }
+            if (!declarations.empty()) {
+                std::ranges::reverse(declarations);
+                rewrite.arm_declarations.push_back({drive.branch, std::move(declarations)});
+            }
+        }
+    }
+}
+
+HNode empty_block(Span span) {
+    HNode block;
+    block.kind = K::Block;
+    block.span = span;
+    return block;
+}
+
+void apply_arm_declarations(const ArmDeclarations& arm) {
+    auto& body = arm.branch->kids[1].kids;
+    std::vector<HNode> moved;
+    moved.reserve(arm.declarations.size() + body.size());
+    for (HNode* declaration : arm.declarations) {
+        const Span span = declaration->span;
+        moved.push_back(std::move(*declaration));
+        *declaration = empty_block(span);
+    }
+    for (auto& statement : body) moved.push_back(std::move(statement));
+    body = std::move(moved);
+}
+
+void apply_dispatch(const BusRewrite& rewrite, const Dispatch& dispatch) {
+    const auto& drives = rewrite.drives;
+    HNode merged = *drives[dispatch.last].branch;
+    for (std::size_t i = dispatch.last; i > dispatch.first; --i) {
+        HNode& earlier = *drives[i - 1].branch;
+        if (dispatch.shared_payload) {
+            HNode either;
+            either.kind = K::Binary;
+            either.bin_op = B::LogOr;
+            either.ty = ty_bool();
+            either.span = earlier.kids[0].span;
+            either.kids.push_back(std::move(earlier.kids[0]));
+            either.kids.push_back(std::move(merged.kids[0]));
+            merged.kids[0] = std::move(either);
+        } else {
+            HNode fallback = empty_block(merged.span);
+            fallback.kids.push_back(std::move(merged));
+            earlier.kids.push_back(std::move(fallback));
+            merged = std::move(earlier);
+        }
+        earlier = empty_block(merged.span);
+    }
+    *drives[dispatch.last].branch = std::move(merged);
+}
+
+struct BusPasses {
+    bool selection_networks;
+    bool exclusive_buses;
+};
+
+void plan_block(HNode& block, const Bindings& bindings, BusPasses passes, std::vector<BusRewrite>& rewrites) {
     const BlockSites sites = collect_sites(block);
     for (std::size_t i = 1; i < block.kids.size(); ++i) {
         HNode& bus = block.kids[i - 1];
@@ -402,7 +650,8 @@ void plan_block(HNode& block, const Bindings& bindings, std::vector<BusRewrite>&
         const auto found = sites.drives.find(bus.name);
         if (found == sites.drives.end()) continue;
         const auto& drives = found->second;
-        if (drives.size() < 2 || drives.size() > 16 || drives.front().at <= i) continue;
+        if (drives.empty() || drives.size() > 16 || drives.front().at <= i) continue;
+        if (!passes.selection_networks && drives.size() == 1) continue;
         const Binding& bus_info = binding(bindings, bus);
         const Binding& and_info = binding(bindings, intersection);
         if (!closed(bus_info) || !closed(and_info) || !models_all_writes(bus_info, drives) ||
@@ -410,25 +659,36 @@ void plan_block(HNode& block, const Bindings& bindings, std::vector<BusRewrite>&
             !std::ranges::all_of(drives, [&](const Drive& drive) {
                 return drive.join_and->kids[0].name == intersection.name;
             })) continue;
-        BusRewrite rewrite{&bus, &intersection, drives, {}, {}};
-        if (collect_settlement(block, i + 1, rewrite, and_info) &&
-            mutually_exclusive(bindings, sites, block, drives)) rewrites.push_back(std::move(rewrite));
+        BusRewrite rewrite{&bus, &intersection, drives, {}, {}, {}, {}, false, false};
+        if (passes.selection_networks) {
+            plan_dispatches(block, bindings, sites, rewrite);
+            plan_arm_declarations(block, bindings, sites, rewrite);
+        }
+        bool identical = passes.selection_networks && immutable_payload(*drives.front().payload, bindings);
+        for (std::size_t j = 1; identical && j < drives.size(); ++j) {
+            identical = same_driver_payload(rewrite, 0, j);
+        }
+        rewrite.selection_network = drives.size() == 1 || identical || !rewrite.dispatches.empty();
+        if (rewrite.selection_network || passes.exclusive_buses) {
+            rewrite.settle = collect_settlement(block, i + 1, rewrite, and_info) &&
+                             (drives.size() == 1 || identical ||
+                              mutually_exclusive(bindings, sites, block, drives, rewrite.selection_network));
+        }
+        if (rewrite.settle || !rewrite.dispatches.empty()) rewrites.push_back(std::move(rewrite));
     }
     for (auto& child : block.kids) {
         if (child.kind == K::Block) {
-            plan_block(child, bindings, rewrites);
+            plan_block(child, bindings, passes, rewrites);
         } else if (child.kind == K::If || child.kind == K::While || child.kind == K::Switch) {
             for (auto& arm : child.kids) {
-                if (arm.kind == K::Block) plan_block(arm, bindings, rewrites);
+                if (arm.kind == K::Block) plan_block(arm, bindings, passes, rewrites);
             }
         }
     }
 }
 
-}  // namespace
-
-std::vector<SimplifiedBus> simplify_exclusive_buses(Hir& hir) {
-    std::vector<SimplifiedBus> report;
+SelectionNetworkReport simplify_buses(Hir& hir, BusPasses passes) {
+    SelectionNetworkReport report;
     for (auto& function : hir.funcs) {
         if (function.name != "mode_run") continue;
         Bindings bindings;
@@ -437,13 +697,35 @@ std::vector<SimplifiedBus> simplify_exclusive_buses(Hir& hir) {
         if (!collect_bindings(hir, function.body, bindings)) continue;
         // Original occurrence identities are needed by every proof in the function.
         std::vector<BusRewrite> rewrites;
-        plan_block(function.body, bindings, rewrites);
+        plan_block(function.body, bindings, passes, rewrites);
         for (const auto& rewrite : rewrites) {
-            apply(rewrite);
-            report.push_back({rewrite.bus->span, rewrite.bus->name, rewrite.drives.size()});
+            if (rewrite.settle) apply(rewrite);
+            std::size_t sunk = 0;
+            for (const auto& arm : rewrite.arm_declarations) {
+                apply_arm_declarations(arm);
+                sunk += arm.declarations.size();
+            }
+            for (const auto& dispatch : rewrite.dispatches) apply_dispatch(rewrite, dispatch);
+            if (rewrite.selection_network) {
+                report.networks.push_back({rewrite.bus->span, rewrite.bus->name, rewrite.drives.size(),
+                                           rewrite.dispatches.size(), sunk, rewrite.settle});
+            } else {
+                report.exclusive_buses.push_back({rewrite.bus->span, rewrite.bus->name,
+                                                  rewrite.drives.size()});
+            }
         }
     }
     return report;
+}
+
+}  // namespace
+
+std::vector<SimplifiedBus> simplify_exclusive_buses(Hir& hir) {
+    return simplify_buses(hir, {false, true}).exclusive_buses;
+}
+
+SelectionNetworkReport simplify_selection_networks(Hir& hir, bool exclusive_buses) {
+    return simplify_buses(hir, {true, exclusive_buses});
 }
 
 }  // namespace simplexc::sema

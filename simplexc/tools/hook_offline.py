@@ -13,7 +13,7 @@
 | `fallback-nosrc`   | mode=ours_with_fallback + 空源码 → 整单转交原版编译器：产物与**同一进程里**原版编译器的产物逐字节相同、manifest `impl=fallback` |
 | `ref`              | mode=ref → manifest `impl=ref`、hook.log 有 `impl` 行（回退率的分母） |
 | `ours-ok`          | mode=ours + 真源码（`SRC` = 176.si）→ 产物是**我们的**（头 bit62=1）、`impl=ours`、无 `error` 行、同进程重复编译逐字节相同、manifest 记的 out_len/out_sha256 与产物一致 |
-| `hir-options`      | 同进程切换两个 HIR 开关的四种组合并复位 → 命中语料的 blob 和入口与 CLI 一致，不命中语料保持原字节 |
+| `hir-options`      | 同进程切换四个 HIR 开关的 16 种组合并复位 → blob 和入口与 CLI 一致，严格反例保持原字节 |
 | `refcmp`           | reference 不回归：新壳与「改动前」的产物逐字节相同 |
 | `timeout-ours`     | 预算 0 → `ours: Timeout`、manifest `impl=ours_failed` |
 | `timeout-fallback` | 同上但 ours_with_fallback → 转交参考、manifest `impl=fallback` |
@@ -129,7 +129,13 @@ BASELINE_REF = f"{BASELINE_COMMIT}^"     # 它的父 = 单文件编得动的「�
 BASELINE_SRC = f"{BASELINE_REF}:tools/compile_hook.c"
 SRC = os.path.join(SIMPLEXC, "corpus", "src", "176.si")
 HIR_OPTIONS_SRC = os.path.join(SIMPLEXC, "corpus", "rv32im", "rv32im-2026-11-19.si")
-HIR_OPTIONS_BOTH = "division_demand = on\nfold_bit_broadcasts = on\n"
+HIR_OPTIONS = (
+    "exclusive_buses",
+    "fold_bit_broadcasts",
+    "division_demand",
+    "multiply_demand",
+)
+HIR_OPTIONS_ALL = "".join(f"{key} = on\n" for key in HIR_OPTIONS)
 
 # 用户源码错的最小 `.si`（**内联**，不进 `corpus/src/`：语料目录有 manifest，多一个文件会打破
 # `recompile_corpus.py --check` 的条数判据）。`1 == "x"` 落在 sema 的 `unify` 里
@@ -798,7 +804,7 @@ def case_user_err(c):
     q1, prod1 = show_result(c, "user-err(ours)", raw1, ret1)
     rows1, _recs1 = show_delta(c, "new", before, "ours ")
 
-    set_mode("new", "ours_with_fallback", extra=HIR_OPTIONS_BOTH)
+    set_mode("new", "ours_with_fallback", extra=HIR_OPTIONS_ALL)
     raw2, ret2 = call_compile(dll, USER_ERR_SRC)
     q2, prod2 = show_result(c, "user-err(ours_with_fallback)", raw2, ret2)
     rows2, recs2 = show_delta(c, "new", before, "fallback ")
@@ -851,7 +857,7 @@ def case_undefined_call(c):
     raw_ref, ret_ref = call_compile(dll, UNDEFINED_CALL_SRC)
     q_ref, prod_ref = show_result(c, "reference（先跑，作对照）", raw_ref, ret_ref)
     show_delta(c, "new", before, "reference ")
-    set_mode("new", "ours_with_fallback", extra="stdlib = off\n" + HIR_OPTIONS_BOTH)
+    set_mode("new", "ours_with_fallback", extra="stdlib = off\n" + HIR_OPTIONS_ALL)
     raw_fb, ret_fb = call_compile(dll, UNDEFINED_CALL_SRC)
     q_fb, prod_fb = show_result(c, "ours_with_fallback（log10）", raw_fb, ret_fb)
     rows, recs = show_delta(c, "new", before, "fallback ")
@@ -924,46 +930,87 @@ def cli_hir_product(source_path, name, switches):
 
 
 def case_hir_options(c):
-    """Compare CLI O2 bytes and entry with the normal backend in one process."""
+    """Compare all CLI O2 products with the normal backend in one process."""
     os.environ.pop("TC_OURS_TIMEOUT_MS", None)
     modes = {
-        "off": (),
-        "division": ("--division-demand",),
-        "fold": ("--fold-bit-broadcasts",),
-        "both": ("--division-demand", "--fold-bit-broadcasts"),
+        f"mask_{mask:02x}": tuple(key for bit, key in enumerate(HIR_OPTIONS)
+                                  if mask & (1 << bit))
+        for mask in range(1 << len(HIR_OPTIONS))
     }
-    cli = {mode: cli_hir_product(HIR_OPTIONS_SRC, mode, switches)
-           for mode, switches in modes.items()}
-    c.check("fixture_distinguishes_all_four",
-            len({blob for blob, _ in cli.values()}) == 4)
+    switches = {key: "--" + key.replace("_", "-") for key in HIR_OPTIONS}
+    flags = tuple(switches.values())
+    cli = {
+        name: cli_hir_product(HIR_OPTIONS_SRC, name,
+                              tuple(switches[key] for key in enabled))
+        for name, enabled in modes.items()
+    }
+    c.check("fixture_distinguishes_all_sixteen",
+            len({blob for blob, _ in cli.values()}) == len(modes))
 
-    with open(HIR_OPTIONS_SRC, "rb") as f:
-        source = f.read()
-    negative = source_bytes()
-    negative_cli = cli_hir_product(SRC, "negative-off", modes["off"])
-    c.check("negative_cli_identity", cli_hir_product(SRC, "negative-both",
-                                                     modes["both"]) == negative_cli)
+    testdata = os.path.join(SIMPLEXC, "sema", "testdata")
+    strict = os.path.join(testdata, "hir_options_strict.si")
+    with open(os.path.join(testdata, "exclusive_buses.si"), "rb") as f:
+        bus = f.read()
+    anchor = b"if selector == (U2 2) {"
+    if bus.count(anchor) != 1:
+        raise BuildError("exclusive_buses.si: overlap witness anchor changed")
+    overlap_source = bus.replace(anchor, b"if selector != (U2 0) {")
+    out_dir = os.path.join(WORK, "hir-options")
+    overlap = os.path.join(out_dir, "strict-bus-overlap.si")
+    with open(overlap, "wb") as f:
+        f.write(overlap_source)
+    negatives = {}
+    fixtures = {"strict_readers": strict, "strict_bus_overlap": overlap}
+    for name, path in fixtures.items():
+        negatives[name] = cli_hir_product(path, f"{name}_off", ())
+        c.check(f"{name}_cli_identity",
+                cli_hir_product(path, f"{name}_all", flags) == negatives[name])
+    readers_log = os.path.join(out_dir, "strict_readers_all.log")
+    buses_log = os.path.join(out_dir, "strict_bus_overlap_all.log")
+    with (open(readers_log, encoding="utf-8") as readers,
+          open(buses_log, encoding="utf-8") as buses):
+        decisions = readers.read().splitlines()
+        for key in ("division-demand", "multiply-demand"):
+            c.check(f"{key}_unconditional_reader", any(
+                line.startswith(f"[{key}]") and "unconditional reader" in line
+                for line in decisions))
+        c.check("strict_arbitrary_byte_not_folded",
+                "[cli] bit broadcasts folded=0" in decisions)
+        c.check("strict_overlap_not_simplified",
+                "[exclusive-buses] simplified=0" in buses.read())
+
+    with (open(HIR_OPTIONS_SRC, "rb") as f, open(strict, "rb") as negative):
+        source, strict_source = f.read(), negative.read()
+    zero = cli["mask_00"]
+    all_enabled = cli[f"mask_{len(modes) - 1:02x}"]
+    invalid_values = ("ON", "on-typo", "true", "")
+    invalid_ini = "".join(
+        f"{key} = {value}\n"
+        for key, value in zip(HIR_OPTIONS, invalid_values, strict=True)
+    )
+    requests = [("missing", "", source, zero)]
+    for name, enabled in modes.items():
+        config = "".join(
+            f"{key} = {'on' if key in enabled else 'off'}\n"
+            for key in HIR_OPTIONS
+        )
+        requests.append((name, config, source, cli[name]))
+    requests.extend((
+        ("removed", "", source, zero),
+        ("all_again", HIR_OPTIONS_ALL, source, all_enabled),
+        ("invalid", invalid_ini, source, zero),
+        ("strict_readers", HIR_OPTIONS_ALL, strict_source,
+         negatives["strict_readers"]),
+        ("strict_bus_overlap", HIR_OPTIONS_ALL, overlap_source,
+         negatives["strict_bus_overlap"]),
+        ("restored", "", source, zero),
+    ))
 
     dll, before = load_and_snapshot("new")
-    requests = (
-        ("missing", "", source, cli["off"]),
-        ("division", "division_demand = on\nfold_bit_broadcasts = off\n",
-         source, cli["division"]),
-        ("fold", "fold_bit_broadcasts = on\n", source, cli["fold"]),
-        ("both", HIR_OPTIONS_BOTH, source, cli["both"]),
-        ("off", "division_demand = off\nfold_bit_broadcasts = off\n",
-         source, cli["off"]),
-        ("both_again", HIR_OPTIONS_BOTH, source, cli["both"]),
-        ("removed", "", source, cli["off"]),
-        ("invalid", "division_demand = true\nfold_bit_broadcasts = on-typo\n",
-         source, cli["off"]),
-        ("negative_both", HIR_OPTIONS_BOTH, negative, negative_cli),
-        ("negative_missing", "", negative, negative_cli),
-    )
     for name, ini, text, expected in requests:
         set_mode("new", "ours", extra="stdlib = on\nrewrite = off\n" + ini)
         raw, ret = call_compile(dll, text)
-        _, blob, entry, err_len, err_ptr = unpack(raw)
+        length, blob, entry, err_len, err_ptr = unpack(raw)
         product = product_bytes(raw)
         digest = (hashlib.sha256(product).hexdigest() if product is not None
                   else "missing")
@@ -972,6 +1019,9 @@ def case_hir_options(c):
                 ret is None and blob != 0 and err_len == err_ptr == 0)
         c.check(f"{name}_blob", product == expected[0], digest)
         c.check(f"{name}_entry", entry == expected[1], f"{entry:#x}")
+        c.check(f"{name}_ownership_and_padding", product is not None
+                and struct.unpack_from("<Q", product)[0] == (length | (1 << 62))
+                and ctypes.string_at(blob + length, 8) == bytes(8))
 
     rows, recs = show_delta(c, "new", before)
     c.check("all_requests_adopted", len(rows) == len(requests)
@@ -988,7 +1038,7 @@ CASES = OrderedDict([
              case_ref)),
     ("ours-ok", ("真源码 + mode=ours → 产物是我们的（bit62）、同进程可复现、记账自洽、无 error 行",
                  case_ours_ok)),
-    ("hir-options", ("同进程切换两个 HIR 开关并复位，四种产物及入口与 CLI 相等",
+    ("hir-options", ("同进程切换四个 HIR 开关并复位，16 种产物及入口与 CLI 相等",
                      case_hir_options)),
     ("refcmp", ("reference 不回归：新壳与改动前的产物逐字节相同", case_refcmp)),
     ("timeout-ours", ("超时：mode=ours + 预算 0 → ours: Timeout / impl=ours_failed",

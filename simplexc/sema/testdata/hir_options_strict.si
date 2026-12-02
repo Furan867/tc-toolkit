@@ -1,0 +1,35 @@
+run_sim: while true {
+    let numer = load(<U32>, Ptr 0x18000000000)
+    let denom = load(<U32>, Ptr 0x18000000004)
+    let first = load(<U8>, Ptr 0x18000000008) != 0
+    let second = load(<U8>, Ptr 0x18000000009) != 0
+    let quotient = numer / denom
+    let residue = numer % denom
+    store(Ptr 0x18000000010, quotient)
+    if first {
+        store(Ptr 0x18000000014, quotient + residue)
+    }
+
+    let left = load(<U64>, Ptr 0x18000000020)
+    let right = load(<U64>, Ptr 0x18000000028)
+    var output_low = U32 71
+    var output_high = U32 87
+    let both = left * right
+    store(Ptr 0x18000000030, both)
+    let high = U32 (both >> 32)
+    let low = U32 both
+    let from_product = (U64 high << 32) | U64 low
+    let selected = second ? from_product : U64 17
+    if first {
+        output_low ^= U32 selected
+        output_high ^= U32 (selected >> 32)
+    }
+    store(Ptr 0x18000000038, output_low)
+    store(Ptr 0x1800000003c, output_high)
+
+    let byte = load(<U8>, Ptr 0x18000000040)
+    let lane = U64 byte
+    let repeated = lane | (lane << 8) | (lane << 16) | (lane << 24) | (lane << 32) | (lane << 40) | (lane << 48) | (lane << 56)
+    store(Ptr 0x18000000048, repeated)
+    break
+}

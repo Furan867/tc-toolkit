@@ -48,6 +48,17 @@ extern "C" {
 const char* simplexc_compile(const char* src, long long src_len, const char* stdlib_path,
                              void** out_blob, long long* out_len, long long* out_entry);
 
+/* Private backend entry with a per-request bitmask. The original entry uses no HIR options. */
+enum simplexc_hir_option {
+    SIMPLEXC_HIR_FOLD_BIT_BROADCASTS = 1u << 0,
+    SIMPLEXC_HIR_DIVISION_DEMAND = 1u << 1,
+};
+
+const char* simplexc_compile_with_hir_options(const char* src, long long src_len,
+                                              const char* stdlib_path, unsigned int hir_options,
+                                              void** out_blob, long long* out_len,
+                                              long long* out_entry);
+
 /* 最近一次 `simplexc_compile` 失败的**三轴诊断串**（`sema/用户源码错 第 12 行：…`）。
  *
  * 为什么不在返回值里：返回值是**封闭词表**的分类串（壳与 manifest/hook.log 都按它分支），

@@ -33,6 +33,8 @@
 #include "codegen/module_source.hh"
 #include "frontend/frontend.hh"
 #include "sema/analyze.hh"
+#include "sema/bit_broadcast.hh"
+#include "sema/division_demand.hh"
 #include "shell/embedded_objs.hh"
 
 namespace sx = simplexc;
@@ -166,9 +168,9 @@ void* materialize(const tc::Blob& blob, long long* out_len, long long* out_entry
 
 }  // namespace
 
-extern "C" const char* simplexc_compile(const char* src, long long src_len,
-                                        const char* stdlib_path, void** out_blob,
-                                        long long* out_len, long long* out_entry) {
+extern "C" const char* simplexc_compile_with_hir_options(
+    const char* src, long long src_len, const char* stdlib_path, unsigned int hir_options,
+    void** out_blob, long long* out_len, long long* out_entry) {
   /* 出参先判空：失败时它们**一个都不动**（头文件的承诺），成功那一刻才一起写。 */
   if (src == nullptr || src_len < 0 || out_blob == nullptr || out_len == nullptr ||
       out_entry == nullptr) {
@@ -210,7 +212,10 @@ extern "C" const char* simplexc_compile(const char* src, long long src_len,
     /* 拼没拼前缀要让 sema 知道：`str` / `hex` / `bin` 的硬编码实现只在没拼时注册（`Analyzer::
        call_formatter`）；拼了就走前缀里那几个 `def` —— 无条件注册会改掉 `stdlib = on` 的产物字节。 */
     ms.stdlib_prefix_included = stdlib_path != nullptr;
-    const sm::Hir hir = sm::analyze(ms);
+    sm::Hir hir = sm::analyze(ms);
+    /* Keep the CLI order so both entry points compose the passes on the same HIR. */
+    if (hir_options & SIMPLEXC_HIR_FOLD_BIT_BROADCASTS) sm::fold_bit_broadcasts(hir);
+    if (hir_options & SIMPLEXC_HIR_DIVISION_DEMAND) sm::gate_shared_division(hir);
     cg::Program prog(hir);
     prog.build();
     std::vector<uint8_t> module_obj = prog.emit_object();
@@ -266,6 +271,12 @@ extern "C" const char* simplexc_compile(const char* src, long long src_len,
     std::cerr << "[simplexc] 未知异常（多半是前端错误：语法/词法/读源码）" << std::endl;
     return kInternalError;
   }
+}
+
+extern "C" const char* simplexc_compile(const char* src, long long src_len,
+                                        const char* stdlib_path, void** out_blob,
+                                        long long* out_len, long long* out_entry) {
+  return simplexc_compile_with_hir_options(src, src_len, stdlib_path, 0, out_blob, out_len, out_entry);
 }
 
 extern "C" const char* simplexc_last_error(void) { return g_last_error; }

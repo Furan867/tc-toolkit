@@ -16,7 +16,7 @@
 #include <string.h>
 
 #include "backend.h"
-#include "forward.h"                    /* forward_config_get：超时预算的第二个来源 */
+#include "forward.h"                    /* forward_config_get：后端运行时设置 */
 #include "simplexc_core.h"              /* C 边界（纯 C 头）：核心实现它，本文件只调它 */
 
 /* stdlib 前缀的路径由壳算好传进来（`run` 的 `stdlib_path`）：本文件不推自己的安装位置。 */
@@ -61,6 +61,18 @@ static unsigned long long ours_budget_ms(void) {
     return v == (unsigned long long)-1 ? OURS_TIMEOUT_MS : v;
 }
 
+static int hir_pass_enabled(const char* key) {
+    char value[32];
+    return forward_config_get(key, value, sizeof value) && strcmp(value, "on") == 0;
+}
+
+static unsigned int ours_hir_options(void) {
+    unsigned int options = 0;
+    if (hir_pass_enabled("fold_bit_broadcasts")) options |= SIMPLEXC_HIR_FOLD_BIT_BROADCASTS;
+    if (hir_pass_enabled("division_demand")) options |= SIMPLEXC_HIR_DIVISION_DEMAND;
+    return options;
+}
+
 /* 自研路径的产物：**进程内**调我们的 C++ 编译器核心（`simplexc_compile`），拿回一块内存里的产物，
  * 按游戏那个 Result 的形状写进 `out`。
  *
@@ -68,14 +80,15 @@ static unsigned long long ours_budget_ms(void) {
  * BlobTooLarge / RelocUnsupported / SymbolUndefined），只有「没源码」与「形状不合法」是本实现自己判的。
  */
 static const char* ours_compile_ours(void* out, const char* src, long long slen,
-                                     const char* stdlib_path) {
+                                     const char* stdlib_path, unsigned int hir_options) {
     if (g_ours_prev) { simplexc_free(g_ours_prev); g_ours_prev = NULL; }
     g_kind_detail[0] = 0;                           /* 诊断串只跟**本次**失败走 */
     if (!src || slen <= 0) return KIND_INTERNAL;     /* 没有源码可编（src 缺失或空）*/
 
     void* blob = NULL;
     long long len = 0, entry = 0;
-    const char* kind = simplexc_compile(src, slen, stdlib_path, &blob, &len, &entry);
+    const char* kind = simplexc_compile_with_hir_options(src, slen, stdlib_path, hir_options,
+                                                         &blob, &len, &entry);
     if (kind) {                                     /* 失败：三个出参一个都没动 */
         lstrcpynA(g_kind_detail, simplexc_last_error(), (int)sizeof g_kind_detail);
         return kind;
@@ -162,8 +175,8 @@ static int ours_guard_install(void) {
  * `src`/`slen` 是游戏给的那份源码（壳已经从 NimStr 里取出来，与写 `hook_src_NNN.si` 的是同一块）。
  */
 static const char* ours_segment(void* out, const char* src, long long slen,
-                                const char* stdlib_path, int* installed,
-                                unsigned long long budget_ms) {
+                                const char* stdlib_path, unsigned int hir_options,
+                                int* installed, unsigned long long budget_ms) {
     *installed = ours_guard_install();
     g_ours_fault = 0;
 
@@ -176,7 +189,7 @@ static const char* ours_segment(void* out, const char* src, long long slen,
     g_have_resume = 1;
     g_in_ours = 1;
     ULONGLONG t0 = GetTickCount64();
-    const char* err = ours_compile_ours(out, src, slen, stdlib_path);
+    const char* err = ours_compile_ours(out, src, slen, stdlib_path, hir_options);
     ULONGLONG elapsed = GetTickCount64() - t0;
     g_in_ours = 0;
     g_have_resume = 0;
@@ -201,7 +214,9 @@ static const char* backend_simplexc_run(void* out, const char* src, long long sl
     if (g_breaker) return KIND_FAULT;   /* 熔断：本进程内不再进 ours 段，也不碰 out */
     r->attempted = 1;
     r->budget_ms = ours_budget_ms();
-    const char* kind = ours_segment(out, src, slen, stdlib_path, &r->guard_installed, r->budget_ms);
+    const unsigned int hir_options = ours_hir_options();
+    const char* kind = ours_segment(out, src, slen, stdlib_path, hir_options,
+                                    &r->guard_installed, r->budget_ms);
     if (!kind) {
         r->blob     = *(void**)((char*)out + 8);
         r->blob_len = *(long long*)((char*)out + 0);

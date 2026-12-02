@@ -113,6 +113,8 @@ set(SIMPLEXC_CORE_SOURCES
   "${SIMPLEXC_ROOT}/simplexc/codegen/asm_x64.cc"
   "${SIMPLEXC_ROOT}/simplexc/codegen/llvm_ffi.cc"
   "${SIMPLEXC_ROOT}/simplexc/sema/analyze.cc"
+  "${SIMPLEXC_ROOT}/simplexc/sema/bit_broadcast.cc"
+  "${SIMPLEXC_ROOT}/simplexc/sema/division_demand.cc"
   "${SIMPLEXC_ROOT}/simplexc/sema/layout.cc"
   "${SIMPLEXC_ROOT}/simplexc/sema/types.cc"
 )
@@ -170,8 +172,6 @@ set_source_files_properties("${SIMPLEXC_OBJ}/assemble.o"
 # 默认构建不该为它变慢。
 add_executable(simplexc_cli
   "${SIMPLEXC_ROOT}/simplexc/cli/simplexc_cli.cc"
-  "${SIMPLEXC_DIR}/sema/bit_broadcast.cc"
-  "${SIMPLEXC_DIR}/sema/division_demand.cc"
   ${SIMPLEXC_CORE_SOURCES}
   "${SIMPLEXC_OBJ}/assemble.o")
 set_target_properties(simplexc_cli PROPERTIES EXCLUDE_FROM_ALL TRUE)

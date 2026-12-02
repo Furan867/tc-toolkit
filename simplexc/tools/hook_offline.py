@@ -13,6 +13,7 @@
 | `fallback-nosrc`   | mode=ours_with_fallback + 空源码 → 整单转交原版编译器：产物与**同一进程里**原版编译器的产物逐字节相同、manifest `impl=fallback` |
 | `ref`              | mode=ref → manifest `impl=ref`、hook.log 有 `impl` 行（回退率的分母） |
 | `ours-ok`          | mode=ours + 真源码（`SRC` = 176.si）→ 产物是**我们的**（头 bit62=1）、`impl=ours`、无 `error` 行、同进程重复编译逐字节相同、manifest 记的 out_len/out_sha256 与产物一致 |
+| `hir-options`      | 同进程切换两个 HIR 开关的四种组合并复位 → 命中语料的 blob 和入口与 CLI 一致，不命中语料保持原字节 |
 | `refcmp`           | reference 不回归：新壳与「改动前」的产物逐字节相同 |
 | `timeout-ours`     | 预算 0 → `ours: Timeout`、manifest `impl=ours_failed` |
 | `timeout-fallback` | 同上但 ours_with_fallback → 转交参考、manifest `impl=fallback` |
@@ -127,6 +128,8 @@ BASELINE_COMMIT = "451e1e2"              # 把 ours 段改成进程内调编译�
 BASELINE_REF = f"{BASELINE_COMMIT}^"     # 它的父 = 单文件编得动的「改动前」壳
 BASELINE_SRC = f"{BASELINE_REF}:tools/compile_hook.c"
 SRC = os.path.join(SIMPLEXC, "corpus", "src", "176.si")
+HIR_OPTIONS_SRC = os.path.join(SIMPLEXC, "corpus", "rv32im", "rv32im-2026-11-19.si")
+HIR_OPTIONS_BOTH = "division_demand = on\nfold_bit_broadcasts = on\n"
 
 # 用户源码错的最小 `.si`（**内联**，不进 `corpus/src/`：语料目录有 manifest，多一个文件会打破
 # `recompile_corpus.py --check` 的条数判据）。`1 == "x"` 落在 sema 的 `unify` 里
@@ -281,7 +284,7 @@ def baseline_info():
             "baseline_differs": base != worktree}
 
 
-def build(verbose=True):
+def build(verbose=True, *, with_cli=False):
     """准备目录、落替身改写器与基线壳源码，然后让 CMake 编出两份 dll。
 
     构建定义全在 `CMakeLists.txt`：目标 `hook_offline_new` / `hook_offline_base` 与产品 `hook`
@@ -348,9 +351,12 @@ def build(verbose=True):
         raise BuildError(f"写不了基线壳源码 {BASE_SRC}：{e}（基线 dll 编不出来，refcmp 判不了）") from e
 
     # configure 每次都跑：工作目录是 cache 变量，换了值必须让它追上（跑一次约 1 s）。
+    targets = ["hook_offline_new", "hook_offline_base"]
+    if with_cli:
+        targets.append("simplexc_cli")
     cmds = [
         bm.configure_command([f"-DSIMPLEXC_HOOK_OFFLINE_WORK={WORK.replace(chr(92), '/')}"]),
-        bm.build_command(["hook_offline_new", "hook_offline_base"]),
+        bm.build_command(targets),
     ]
     rcs = []
     for cmd in cmds:
@@ -792,7 +798,7 @@ def case_user_err(c):
     q1, prod1 = show_result(c, "user-err(ours)", raw1, ret1)
     rows1, _recs1 = show_delta(c, "new", before, "ours ")
 
-    set_mode("new", "ours_with_fallback")
+    set_mode("new", "ours_with_fallback", extra=HIR_OPTIONS_BOTH)
     raw2, ret2 = call_compile(dll, USER_ERR_SRC)
     q2, prod2 = show_result(c, "user-err(ours_with_fallback)", raw2, ret2)
     rows2, recs2 = show_delta(c, "new", before, "fallback ")
@@ -845,7 +851,7 @@ def case_undefined_call(c):
     raw_ref, ret_ref = call_compile(dll, UNDEFINED_CALL_SRC)
     q_ref, prod_ref = show_result(c, "reference（先跑，作对照）", raw_ref, ret_ref)
     show_delta(c, "new", before, "reference ")
-    set_mode("new", "ours_with_fallback", extra="stdlib = off\n")
+    set_mode("new", "ours_with_fallback", extra="stdlib = off\n" + HIR_OPTIONS_BOTH)
     raw_fb, ret_fb = call_compile(dll, UNDEFINED_CALL_SRC)
     q_fb, prod_fb = show_result(c, "ours_with_fallback（log10）", raw_fb, ret_fb)
     rows, recs = show_delta(c, "new", before, "fallback ")
@@ -900,6 +906,79 @@ def case_user_syntax_err(c):
     c.check("no_product", prod is None and q[0] == 0, f"out_len={q[0]}")
 
 
+def cli_hir_product(source_path, name, switches):
+    build_dir = os.path.join(SIMPLEXC, "build")
+    stdlib = os.path.join(SIMPLEXC, "corpus", "stdlib_prefix.si")
+    out_dir = os.path.join(WORK, "hir-options")
+    os.makedirs(out_dir, exist_ok=True)
+    blob_path = os.path.join(out_dir, f"{name}.bin")
+    command = [os.path.join(build_dir, "simplexc_cli.exe"), "--src", source_path,
+               "--stdlib", stdlib, "--objs-dir", os.path.join(build_dir, "objs"),
+               "--out", blob_path, "--verbose", *switches]
+    log_path = os.path.join(out_dir, f"{name}.log")
+    with open(log_path, "wb") as log:
+        subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)
+    with (open(blob_path, "rb") as blob,
+          open(blob_path + ".entry", encoding="ascii") as entry):
+        return blob.read(), int(entry.read(), 16)
+
+
+def case_hir_options(c):
+    """Compare CLI O2 bytes and entry with the normal backend in one process."""
+    os.environ.pop("TC_OURS_TIMEOUT_MS", None)
+    modes = {
+        "off": (),
+        "division": ("--division-demand",),
+        "fold": ("--fold-bit-broadcasts",),
+        "both": ("--division-demand", "--fold-bit-broadcasts"),
+    }
+    cli = {mode: cli_hir_product(HIR_OPTIONS_SRC, mode, switches)
+           for mode, switches in modes.items()}
+    c.check("fixture_distinguishes_all_four",
+            len({blob for blob, _ in cli.values()}) == 4)
+
+    with open(HIR_OPTIONS_SRC, "rb") as f:
+        source = f.read()
+    negative = source_bytes()
+    negative_cli = cli_hir_product(SRC, "negative-off", modes["off"])
+    c.check("negative_cli_identity", cli_hir_product(SRC, "negative-both",
+                                                     modes["both"]) == negative_cli)
+
+    dll, before = load_and_snapshot("new")
+    requests = (
+        ("missing", "", source, cli["off"]),
+        ("division", "division_demand = on\nfold_bit_broadcasts = off\n",
+         source, cli["division"]),
+        ("fold", "fold_bit_broadcasts = on\n", source, cli["fold"]),
+        ("both", HIR_OPTIONS_BOTH, source, cli["both"]),
+        ("off", "division_demand = off\nfold_bit_broadcasts = off\n",
+         source, cli["off"]),
+        ("both_again", HIR_OPTIONS_BOTH, source, cli["both"]),
+        ("removed", "", source, cli["off"]),
+        ("invalid", "division_demand = true\nfold_bit_broadcasts = on-typo\n",
+         source, cli["off"]),
+        ("negative_both", HIR_OPTIONS_BOTH, negative, negative_cli),
+        ("negative_missing", "", negative, negative_cli),
+    )
+    for name, ini, text, expected in requests:
+        set_mode("new", "ours", extra="stdlib = on\nrewrite = off\n" + ini)
+        raw, ret = call_compile(dll, text)
+        _, blob, entry, err_len, err_ptr = unpack(raw)
+        product = product_bytes(raw)
+        digest = (hashlib.sha256(product).hexdigest() if product is not None
+                  else "missing")
+        c.fact(f"{name}_sha256", digest)
+        c.check(f"{name}_result",
+                ret is None and blob != 0 and err_len == err_ptr == 0)
+        c.check(f"{name}_blob", product == expected[0], digest)
+        c.check(f"{name}_entry", entry == expected[1], f"{entry:#x}")
+
+    rows, recs = show_delta(c, "new", before)
+    c.check("all_requests_adopted", len(rows) == len(requests)
+            and all(row.get("impl") == "ours" for row in rows))
+    c.check("no_error_log", not error_records(recs))
+
+
 CASES = OrderedDict([
     ("ours-nosrc", ("空源码 + mode=ours → 壳自己判 InternalError：失败串 + impl=ours_failed + error/impl 两条日志",
                     case_ours_nosrc)),
@@ -909,6 +988,8 @@ CASES = OrderedDict([
              case_ref)),
     ("ours-ok", ("真源码 + mode=ours → 产物是我们的（bit62）、同进程可复现、记账自洽、无 error 行",
                  case_ours_ok)),
+    ("hir-options", ("同进程切换两个 HIR 开关并复位，四种产物及入口与 CLI 相等",
+                     case_hir_options)),
     ("refcmp", ("reference 不回归：新壳与改动前的产物逐字节相同", case_refcmp)),
     ("timeout-ours", ("超时：mode=ours + 预算 0 → ours: Timeout / impl=ours_failed",
                       case_timeout_ours)),
@@ -956,7 +1037,7 @@ def run_all(only=None, *, verbose=False, timeout=CASE_TIMEOUT):
     res = {"schema": 1, "workdir": WORK, "seconds": 0.0, "ok": False,
            "build": None, "cases": [], "failed": [], "skipped": []}
     try:
-        b = build(verbose=verbose)
+        b = build(verbose=verbose, with_cli="hir-options" in names)
     except BuildError as e:
         res["build"] = {"ok": False, "error": str(e)}
         res["skipped"] = names
@@ -1067,7 +1148,7 @@ def main(argv=None):
             print(f"未知 case：{args.case}（可用：{'、'.join(CASES)}）", file=sys.stderr)
             return 2
         try:
-            b = build(verbose=True)
+            b = build(verbose=True, with_cli=args.case == "hir-options")
         except BuildError as e:
             print(f"构建失败：{e}", file=sys.stderr)
             return 1

@@ -17,8 +17,8 @@
 
 先前固定宿主条件下，单开按需除法实机四对配对中位数为 +3.71%，B 臂约 48.73 Mtick/s。[原始验收](notes/2026-12-01-rv32im-division-live-ab.md)。本次无按键控制条件重新校准，初始三轮及渲染分核批前两轮未通过稳态门，总组合吞吐待测。不要用先前单因素或旧组合的百分比给本次四开定成绩。
 
-- `58c0e1bb` 正用 rand-1 长跑板进行私有实机首轮，至 09:15 UTC 或提前交回。普通存档的独立模型、长周期边界和真机首开输入见[负载](../tmp/shared-run/high-concurrency/noncpu/README.md)及[运行入口](../tmp/shared-run/high-concurrency/noncpu-live/README.md)。
-- `c7fb3e5b` 准备四开 RV32IM 正式测量，前一控制者释放租约后接手。首先核相同初态、板和当前 JIT，按冻结稳态条件标定，再采 AB/BA。原始无键测量保留在 `tmp/shared-run/high-concurrency/fold-live/sdk-live/`。每项有效成绩或阻塞立即持久化。
+- rand-1 首访在私有 PID 39816 验明 16 个元件及实际 JIT。用实机保存的同一 SI 复编，四开和四关的 blob、入口、stubs 均逐字节相同。SDK 双通道绑定失败，实际首拍输出和吞吐待验。`38d78f89` 正用已有数据定位原因。[首访收据](../tmp/shared-run/high-concurrency/noncpu-live/ref-01/repro.md) · [四开复编](../tmp/shared-run/high-concurrency/noncpu-live/first-si-check-oFJcDe/verified.sha256)
+- rand-1 在 09:02 UTC 释放实机。`c7fb3e5b` 已获独占租约，用同请求 SI、RAM 和实际加载字节检查 `2961754` 的 RV32IM 原序／四开对照。先前单线程和渲染分核批各有失效基线，保留原样。[采样与复算](../tmp/shared-run/high-concurrency/release-live/)
 
 ## 独立发射器
 

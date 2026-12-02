@@ -20,15 +20,20 @@ run_sim: while true {
     let left = load(<U64>, Ptr 0x18000000000)
     let right = load(<U64>, Ptr 0x18000000008)
     @before@
+    var output_low = U32 71
+    var output_high = U32 87
     let both = @product@
     @between@
     let high = U32 (both >> 32)
     let low = U32 both
-    let output = first ? low : (U32 17)
-    store(Ptr 0x18000000030, output)
-    if second {
-        store(Ptr 0x18000000038, high)
+    let from_product = (U64 high << 32) | U64 low
+    let selected = second ? from_product : U64 17
+    if first {
+        output_low ^= U32 selected
+        output_high ^= U32 (selected >> 32)
     }
+    store(Ptr 0x18000000030, output_low)
+    store(Ptr 0x18000000038, output_high)
     break
 }
 '''
@@ -56,12 +61,17 @@ def shapes():
         'product-chain': case(product='(left * right) * left'),
         'strict-reader': case(between=strict, decision='unconditional reader'),
         'complementary-readers': case(
-            source=pure.replace('first ? low : (U32 17)', 'first ? low : high'),
-            decision='unconditional reader'),
+            source=pure.replace('second ? from_product : U64 17',
+                                'second ? from_product : both'),
+            decision='no exclusive local assignment join'),
+        'guarded-store': case(
+            source=pure.replace('output_low ^= U32 selected',
+                                'store(Ptr 0x18000000030, U32 selected)'),
+            decision='no exclusive local assignment join'),
         'late-guard': case(source=late, between=GUARDS,
                            decision='guard lacks a stable reaching version'),
         'self-dependent-guard': case(
-            source=pure.replace('if second {', 'if second || both == 1 {'),
+            source=pure.replace('if first {', 'if first || both == 1 {'),
             decision='unconditional reader'),
         'mutated-guard': case(
             source=pure.replace('let second', 'var second'),
@@ -113,9 +123,9 @@ def check_shapes(work):
         if accepted:
             off_ir = (work / f'{name}.off.ll').read_text(encoding='utf-8')
             on_ir = (work / f'{name}.on.ll').read_text(encoding='utf-8')
-            require('__multiply_demand_' not in off_ir
-                    and '__multiply_demand_' in on_ir,
-                    f'{name}: missing separately emitted multiply guard')
+            require(off_ir.index('mul i64') < off_ir.index('br i1 %')
+                    and on_ir.index('mul i64') > on_ir.index('br i1 %'),
+                    f'{name}: multiply did not move into a conditional block')
         print(f'{name}: {expected}', flush=True)
 
 

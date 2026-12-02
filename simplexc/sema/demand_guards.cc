@@ -6,6 +6,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <span>
 #include <string_view>
@@ -56,6 +57,7 @@ struct Bindings {
     // HIR locals have names rather than slot IDs. Exclude names without a unique,
     // non-escaping declaration and a single version within this function.
     Names unstable;
+    Names escaped;
     bool asm_present = false;
 };
 
@@ -71,9 +73,16 @@ void collect_bindings(const Hir& hir, const HNode& node, Bindings& bindings) {
         bindings.asm_present = true;
     } else if (node.kind == K::Call && node.callee.kind == HCalleeKind::Func) {
         const HirFunc& callee = hir.funcs.at(static_cast<std::size_t>(node.callee.index));
-        for (const auto& capture : callee.caps) bindings.unstable.insert(capture.name);
+        for (const auto& capture : callee.caps) {
+            bindings.unstable.insert(capture.name);
+            bindings.escaped.insert(capture.name);
+        }
         for (std::size_t i = 0; i < callee.params.size() && i < node.kids.size(); ++i) {
-            if (callee.params[i].by_ref) invalidate(node.kids[i]);
+            const HNode& arg = node.kids[i];
+            if (callee.params[i].by_ref && arg.kind == K::Local) {
+                bindings.unstable.insert(arg.name);
+                bindings.escaped.insert(arg.name);
+            }
         }
     }
     for (const auto& child : node.kids) collect_bindings(hir, child, bindings);
@@ -395,13 +404,92 @@ bool product_operand(const HNode& expr) {
     return std::ranges::all_of(expr.kids, product_operand);
 }
 
+bool reads_names(const HNode& node, const Names& names) {
+    if (node.kind == K::Local) return names.contains(node.name);
+    return std::ranges::any_of(node.kids, [&](const HNode& child) {
+        return reads_names(child, names);
+    });
+}
+
+bool local_assignment(const HNode& node, const Definitions& locals,
+                      const Names& escaped, std::size_t before) {
+    if (node.kind != K::Assign || node.kids[0].kind != K::Local ||
+        !pure_integer(node.kids[1])) return false;
+    const auto& name = node.kids[0].name;
+    const auto found = locals.find(name);
+    return found != locals.end() && found->second < before && !escaped.contains(name);
+}
+
+bool place_product_at_join(HNode& block, std::size_t root, const Definitions& definitions,
+                           const Definitions& locals, const Bindings& bindings) {
+    Names delayed{block.kids[root].name};
+    std::vector<std::size_t> slice{root};
+    std::size_t join_at = block.kids.size();
+    for (std::size_t i = root + 1; i < block.kids.size(); ++i) {
+        const HNode& st = block.kids[i];
+        if (!reads_names(st, delayed)) continue;
+        if (join_at != block.kids.size()) return false;
+        if (st.kind == K::VarDecl && definitions.contains(st.name) &&
+            pure_integer(st.kids[0]) && available(st.kids[0], definitions, i)) {
+            delayed.insert(st.name);
+            slice.push_back(i);
+        } else if (st.kind == K::If && st.kids.size() == 2 && pure_integer(st.kids[0]) &&
+                   !reads_names(st.kids[0], delayed) && st.kids[1].kind == K::Block) {
+            join_at = i;
+        } else {
+            return false;
+        }
+    }
+    if (join_at == block.kids.size() || slice.size() < 2) return false;
+    HNode& join = block.kids[join_at];
+    const HNode& tail = block.kids[slice.back()];
+    const HNode& select = tail.kids[0];
+    if (select.kind != K::Cond || reads_names(select.kids[0], delayed)) return false;
+    const bool selected_true = reads_names(select.kids[1], delayed);
+    if (selected_true == reads_names(select.kids[2], delayed)) return false;
+    delayed.erase(tail.name);
+    const HNode& effects = join.kids[1];
+    if (!std::ranges::all_of(effects.kids, [&](const HNode& st) {
+            return local_assignment(st, locals, bindings.escaped, join_at) &&
+                   !reads_names(st, delayed);
+        })) return false;
+
+    // Put the selection at the local assignments. Guarding a temporary alone
+    // lets LLVM speculate a cheap multiply and replace its guard with a cmov.
+    HNode inner;
+    inner.kind = K::If;
+    inner.span = select.span;
+    inner.kids.push_back(select.kids[0]);
+    for (std::size_t arm = 1; arm <= 2; ++arm) {
+        HNode body;
+        body.kind = K::Block;
+        body.span = effects.span;
+        if ((arm == 1) == selected_true) {
+            for (const std::size_t at : std::span(slice).first(slice.size() - 1)) {
+                body.kids.push_back(block.kids[at]);
+            }
+        }
+        HNode chosen = tail;
+        chosen.kids[0] = select.kids[arm];
+        body.kids.push_back(std::move(chosen));
+        body.kids.insert(body.kids.end(), effects.kids.begin(), effects.kids.end());
+        inner.kids.push_back(std::move(body));
+    }
+    join.kids[1].kids = {std::move(inner)};
+    for (const std::size_t at : slice | std::views::reverse) {
+        block.kids.erase(block.kids.begin() + at);
+    }
+    return true;
+}
+
 void plan_multiplications(HNode& block, Bindings& bindings, std::vector<std::string>& report) {
     Definitions definitions;
+    Definitions locals;
     for (std::size_t i = 0; i < block.kids.size(); ++i) {
         const HNode& st = block.kids[i];
-        if (st.kind == K::VarDecl && !bindings.unstable.contains(st.name)) {
-            definitions.emplace(st.name, i);
-        }
+        if (st.kind != K::VarDecl) continue;
+        locals.emplace(st.name, i);
+        if (!bindings.unstable.contains(st.name)) definitions.emplace(st.name, i);
     }
     for (std::size_t i = 0; i < block.kids.size(); ++i) {
         const HNode& st = block.kids[i];
@@ -416,13 +504,14 @@ void plan_multiplications(HNode& block, Bindings& bindings, std::vector<std::str
             continue;
         }
         auto decision = prove_guard(block, std::array{i}, definitions);
-        if (auto* guard = std::get_if<HNode>(&decision)) {
-            std::array roots{DemandRoot{i, init}};
-            rewrite_demand(block, roots, std::move(*guard), "__multiply_demand_", bindings);
+        if (auto* reason = std::get_if<std::string_view>(&decision)) {
+            report.push_back(location + " rejected: " + std::string(*reason));
+        } else if (place_product_at_join(block, i, definitions, locals, bindings)) {
             report.push_back(location + " gated U64 multiply");
             return;
+        } else {
+            report.push_back(location + " rejected: no exclusive local assignment join");
         }
-        report.push_back(location + " rejected: " + std::string(std::get<std::string_view>(decision)));
     }
 }
 
@@ -445,7 +534,10 @@ std::vector<std::string> gate_demand(Hir& hir, BlockPlanner plan) {
         Bindings bindings;
         for (const auto& p : function.params) {
             bindings.names.insert(p.name);
-            if (p.by_ref) bindings.unstable.insert(p.name);
+            if (p.by_ref) {
+                bindings.unstable.insert(p.name);
+                bindings.escaped.insert(p.name);
+            }
         }
         for (const auto& capture : function.caps) {
             bindings.names.insert(capture.name);

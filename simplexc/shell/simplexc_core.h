@@ -52,6 +52,8 @@ const char* simplexc_compile(const char* src, long long src_len, const char* std
 enum simplexc_hir_option {
     SIMPLEXC_HIR_FOLD_BIT_BROADCASTS = 1u << 0,
     SIMPLEXC_HIR_DIVISION_DEMAND = 1u << 1,
+    SIMPLEXC_HIR_MULTIPLY_DEMAND = 1u << 2,
+    SIMPLEXC_HIR_EXCLUSIVE_BUSES = 1u << 3,
 };
 
 const char* simplexc_compile_with_hir_options(const char* src, long long src_len,

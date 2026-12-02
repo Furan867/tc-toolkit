@@ -115,6 +115,7 @@ set(SIMPLEXC_CORE_SOURCES
   "${SIMPLEXC_ROOT}/simplexc/sema/analyze.cc"
   "${SIMPLEXC_ROOT}/simplexc/sema/bit_broadcast.cc"
   "${SIMPLEXC_ROOT}/simplexc/sema/demand_guards.cc"
+  "${SIMPLEXC_ROOT}/simplexc/sema/exclusive_buses.cc"
   "${SIMPLEXC_ROOT}/simplexc/sema/layout.cc"
   "${SIMPLEXC_ROOT}/simplexc/sema/types.cc"
 )
@@ -174,7 +175,6 @@ add_executable(simplexc_cli
   "${SIMPLEXC_ROOT}/simplexc/cli/simplexc_cli.cc"
   ${SIMPLEXC_CORE_SOURCES}
   "${SIMPLEXC_OBJ}/assemble.o")
-target_sources(simplexc_cli PRIVATE "${SIMPLEXC_DIR}/sema/exclusive_buses.cc")
 set_target_properties(simplexc_cli PROPERTIES EXCLUDE_FROM_ALL TRUE)
 target_include_directories(simplexc_cli PRIVATE "${SIMPLEXC_DIR}")
 # `bcrypt`：`--offsets-out` 要产物的 sha256（系统 CNG，见 cli/simplexc_cli.cc 的 sha256_hex）。

@@ -28,10 +28,12 @@ stdlib = on
 compiler = ref
 ; compiler = ours
 
-; 自研编译器 HIR 开关。对应 CLI 的 --division-demand 和 --fold-bit-broadcasts，可同时开启。
+; 自研编译器 HIR 开关，对应 CLI 同名选项（下划线换为连字符），可同时开启。
 ; 每次自研编译重新读取。只有 on 开启，缺键或其他值均关闭。
 division_demand = off
 fold_bit_broadcasts = off
+multiply_demand = off
+exclusive_buses = off
 
 ; 产物改写器（**默认关**）。这套改写是自写编译器之前的性能产物，自写编译器上线后作用很小。
 ; on        = 等长改写（窗口填一条多字节 nop，零重定位；实测 RV32IM +27.8%）

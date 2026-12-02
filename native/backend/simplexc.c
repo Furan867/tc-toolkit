@@ -70,6 +70,8 @@ static unsigned int ours_hir_options(void) {
     unsigned int options = 0;
     if (hir_pass_enabled("fold_bit_broadcasts")) options |= SIMPLEXC_HIR_FOLD_BIT_BROADCASTS;
     if (hir_pass_enabled("division_demand")) options |= SIMPLEXC_HIR_DIVISION_DEMAND;
+    if (hir_pass_enabled("multiply_demand")) options |= SIMPLEXC_HIR_MULTIPLY_DEMAND;
+    if (hir_pass_enabled("exclusive_buses")) options |= SIMPLEXC_HIR_EXCLUSIVE_BUSES;
     return options;
 }
 

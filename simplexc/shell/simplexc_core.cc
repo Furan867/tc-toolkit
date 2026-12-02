@@ -35,6 +35,7 @@
 #include "sema/analyze.hh"
 #include "sema/bit_broadcast.hh"
 #include "sema/demand_guards.hh"
+#include "sema/exclusive_buses.hh"
 #include "shell/embedded_objs.hh"
 
 namespace sx = simplexc;
@@ -214,8 +215,10 @@ extern "C" const char* simplexc_compile_with_hir_options(
     ms.stdlib_prefix_included = stdlib_path != nullptr;
     sm::Hir hir = sm::analyze(ms);
     /* Keep the CLI order so both entry points compose the passes on the same HIR. */
+    if (hir_options & SIMPLEXC_HIR_EXCLUSIVE_BUSES) sm::simplify_exclusive_buses(hir);
     if (hir_options & SIMPLEXC_HIR_FOLD_BIT_BROADCASTS) sm::fold_bit_broadcasts(hir);
     if (hir_options & SIMPLEXC_HIR_DIVISION_DEMAND) sm::gate_shared_division(hir);
+    if (hir_options & SIMPLEXC_HIR_MULTIPLY_DEMAND) sm::gate_multiplication(hir);
     cg::Program prog(hir);
     prog.build();
     std::vector<uint8_t> module_obj = prog.emit_object();

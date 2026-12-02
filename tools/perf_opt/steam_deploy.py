@@ -37,7 +37,7 @@ _RESTORE_ORDER = (_ACTIVE, _INI, _LLVM, _FACTORY)
 _RECEIPT = "deployment.json"
 _Digests = dict[str, str | None]
 _HIR_KEYS = ("exclusive_buses", "fold_bit_broadcasts", "division_demand", "multiply_demand")
-_CONFIGURATIONS = ("ref", "four", "four-decoder")
+_CONFIGURATIONS = ("ref", "four", "four-decoder", "decoder-selection")
 
 
 @dataclass(frozen=True)
@@ -192,7 +192,8 @@ def configure(install: SteamInstall, profile: str) -> None:
     ours = profile != "ref"
     options = {"compiler": "ours_with_fallback" if ours else "ref", "rewrite": "off"}
     options.update({key: "on" if ours else "off" for key in _HIR_KEYS})
-    options["decoder_dispatch"] = "on" if profile == "four-decoder" else "off"
+    options["decoder_dispatch"] = "on" if profile in ("four-decoder", "decoder-selection") else "off"
+    options["selection_networks"] = "on" if profile == "decoder-selection" else "off"
     if ours:
         options["stdlib"] = "on"
     after = _set_ini_options(before, options)

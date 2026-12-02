@@ -26,6 +26,15 @@ const volatile double* phase = nullptr;
 std::filesystem::path output;
 TCGameHandle board{};
 std::array<TCSimChannelV1, 2> signals{};
+std::array<TCSimChannelV1, 6> phase_signals{};
+bool phase_check = false;
+struct PhaseReading {
+    int64_t cycle{};
+    std::array<uint64_t, 6> values{};
+};
+std::array<PhaseReading, 4> before_refresh{};
+std::array<TCSimulationControlV1, 4> phase_requests{};
+PhaseReading after_refresh{};
 
 struct Observation {
     int64_t cycle{};
@@ -52,7 +61,7 @@ int64_t previous_cycle = -2;
 int64_t speed_millihz = 0;
 
 enum class Stage {
-    wait_for_capture, wait_for_proof, reset_before_proof, check_target,
+    wait_for_capture, wait_for_proof, reset_before_proof, check_target, check_phase_refresh,
     reset_after_proof, wait_for_measure, measure, pause, reset_after_measure,
     complete, failed,
 };
@@ -133,10 +142,45 @@ bool begin_reset(Stage next)
     return true;
 }
 
+bool load_phase_slots()
+{
+    std::ifstream file(output / "phase-slots");
+    uint64_t pid{}, generation{}, state_bytes{};
+    if (!(file >> pid >> generation >> state_bytes) || pid != GetCurrentProcessId() ||
+        generation != board.generation || state_bytes > tc::simulation::stateSize(simulation))
+        return false;
+    for (std::size_t i = 0; i < phase_signals.size(); ++i) {
+        uint64_t offset{};
+        const uint32_t bits = i < 4 ? 32u : 1u;
+        const uint64_t bytes = (bits + 7) / 8;
+        if (!(file >> offset) || offset >= state_bytes || bytes > state_bytes - offset)
+            return false;
+        if (i < signals.size()) {
+            if (signals[i].byte_offset != offset || signals[i].bits != bits)
+                return false;
+            phase_signals[i] = signals[i];
+        } else {
+            phase_signals[i] = {sizeof(TCSimChannelV1), TCSIM_CHANNEL_VERSION_1,
+                                0, offset, bits, 0};
+        }
+        for (std::size_t j = 0; j < i; ++j) {
+            const auto& other = phase_signals[j];
+            if (offset < other.byte_offset + (other.bits + 7) / 8 &&
+                other.byte_offset < offset + bytes)
+                return false;
+        }
+    }
+    file >> std::ws;
+    return file.eof();
+}
+
 bool begin_target()
 {
     stable_frames = 0;
     if (tc::simulation::runTo(simulation, targets[checkpoint]) != TC_SIMULATION_OK)
+        return false;
+    if (phase_check && tc::simulation::control(simulation, &phase_requests[checkpoint]) !=
+                           TC_SIMULATION_OK)
         return false;
     stage = Stage::check_target;
     return true;
@@ -148,6 +192,12 @@ bool reset_stable(int64_t cycle)
         return ++stable_frames >= 3;
     stable_frames = 0;
     return false;
+}
+
+bool sample_phase(PhaseReading& reading, uint32_t& stable)
+{
+    return tc::simulation::sample(simulation, phase_signals.data(), phase_signals.size(),
+                                  reading.values.data(), &reading.cycle, &stable) == TC_SIMULATION_OK;
 }
 
 void observe_target(int64_t cycle)
@@ -163,8 +213,17 @@ void observe_target(int64_t cycle)
     }
     uint32_t stable = 0;
     Observation now{};
-    if (tc::simulation::sample(simulation, signals.data(), signals.size(), now.values.data(),
-                               &now.cycle, &stable) != TC_SIMULATION_OK) {
+    PhaseReading current_phase{};
+    bool sampled = false;
+    if (phase_check) {
+        sampled = sample_phase(current_phase, stable);
+        now.cycle = current_phase.cycle;
+        now.values = {current_phase.values[0], current_phase.values[1]};
+    } else {
+        sampled = tc::simulation::sample(simulation, signals.data(), signals.size(),
+                                         now.values.data(), &now.cycle, &stable) == TC_SIMULATION_OK;
+    }
+    if (!sampled) {
         fail("rand-1: SDK state snapshot failed");
         return;
     }
@@ -172,10 +231,13 @@ void observe_target(int64_t cycle)
         stable_frames = 0;
         return;
     }
-    if (proof[checkpoint].values != now.values)
+    if (proof[checkpoint].values != now.values ||
+        (phase_check && before_refresh[checkpoint].values != current_phase.values))
         stable_frames = 0;
     now.stable_frames = ++stable_frames;
     proof[checkpoint] = now;
+    if (phase_check)
+        before_refresh[checkpoint] = current_phase;
     if (stable_frames < 3)
         return;
     std::ostringstream line;
@@ -183,8 +245,16 @@ void observe_target(int64_t cycle)
          << " feedback=" << now.values[1];
     host->log(host->context, line.str().c_str());
     if (++checkpoint == proof_count) {
-        if (!begin_reset(Stage::reset_after_proof))
+        if (phase_check) {
+            if (tc::simulation::pause(simulation) != TC_SIMULATION_OK) {
+                fail("rand-1: SDK diagnostic pause/refresh failed");
+                return;
+            }
+            stable_frames = 0;
+            stage = Stage::check_phase_refresh;
+        } else if (!begin_reset(Stage::reset_after_proof)) {
             fail("rand-1: SDK reset after proof failed");
+        }
     } else if (!begin_target()) {
         fail("rand-1: SDK run request failed");
     }
@@ -195,6 +265,59 @@ void write_observation(std::ostream& file, const Observation& row)
     file << "{\"cycle\":" << row.cycle << ",\"visible\":" << row.values[0]
          << ",\"feedback\":" << row.values[1] << ",\"stable_frames\":"
          << row.stable_frames << '}';
+}
+
+void write_phase_reading(std::ostream& file, const PhaseReading& row)
+{
+    file << "{\"cycle\":" << row.cycle << ",\"visible\":" << row.values[0]
+         << ",\"feedback\":" << row.values[1] << ",\"word_memory\":" << row.values[2]
+         << ",\"word_cache\":" << row.values[3] << ",\"boot_memory\":" << row.values[4]
+         << ",\"boot_cache\":" << row.values[5] << '}';
+}
+
+bool publish_phase()
+{
+    return publish("phase.json", [](std::ostream& file) {
+        file << ",\"targets\":[";
+        for (std::size_t i = 0; i < before_refresh.size(); ++i) {
+            if (i)
+                file << ',';
+            const auto& request = phase_requests[i];
+            file << "{\"target\":" << targets[i] << ",\"sdk_target\":" << request.last_target
+                 << ",\"sdk_effective\":" << request.last_effective << ",\"sdk_start\":"
+                 << request.last_cycle << ",\"sdk_requests\":" << request.requests
+                 << ",\"sdk_clamped\":" << request.clamped << ",\"sdk_slice\":" << request.slice
+                 << ",\"before_explicit_refresh\":";
+            write_phase_reading(file, before_refresh[i]);
+            file << '}';
+        }
+        file << "],\"pause_refresh_target\":" << targets[before_refresh.size() - 1]
+             << ",\"pause_status\":" << TC_SIMULATION_OK << ",\"after_explicit_refresh\":";
+        write_phase_reading(file, after_refresh);
+    });
+}
+
+void observe_phase_refresh()
+{
+    PhaseReading reading{};
+    uint32_t stable = 0;
+    if (!sample_phase(reading, stable)) {
+        fail("rand-1: SDK snapshot after diagnostic pause/refresh failed");
+        return;
+    }
+    if (!stable) {
+        stable_frames = 0;
+        return;
+    }
+    if (reading.cycle != before_refresh.back().cycle) {
+        fail("rand-1: diagnostic pause/refresh changed cycle");
+        return;
+    }
+    if (reading.values != after_refresh.values)
+        stable_frames = 0;
+    after_refresh = reading;
+    if (++stable_frames >= 3 && (!publish_phase() || !begin_reset(Stage::reset_after_proof)))
+        fail("rand-1: cannot write phase evidence or reset after proof");
 }
 
 bool publish_proof()
@@ -278,6 +401,11 @@ void frame(void*, const TCFrame*)
     switch (stage) {
     case Stage::wait_for_proof:
         if (requested("prove")) {
+            phase_check = requested("phase-slots");
+            if (phase_check && (requested("prove-long") || !load_phase_slots())) {
+                fail("rand-1: invalid diagnostic phase layout or mode");
+                break;
+            }
             if (requested("prove-long"))
                 proof_count = targets.size();
             if (!begin_reset(Stage::reset_before_proof))
@@ -290,6 +418,9 @@ void frame(void*, const TCFrame*)
         break;
     case Stage::check_target:
         observe_target(cycle);
+        break;
+    case Stage::check_phase_refresh:
+        observe_phase_refresh();
         break;
     case Stage::reset_after_proof:
         if (reset_stable(cycle)) {

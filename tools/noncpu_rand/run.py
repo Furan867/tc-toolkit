@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 from evidence import (check_board, check_state, digest, inspect_first_visit,
                       inspect_visit, load, load_fixture, require)
+from phase import PHASE_FIELDS, phase_report, read_layout
 
 OBSERVER = 'test.noncpu-rand-observer'
 RESIDENT = 'test.resident-board-control'
@@ -111,6 +112,10 @@ def play(args, resident, stage, game, board, expected_board, fixture):
                LOCALAPPDATA=str(stage / 'home/AppData/Local'), TC_BENCH_EVIDENCE=str(capture),
                TC_NONCPU_EVIDENCE=str(out), TC_ENTER_BOARD_LOG='1')
     components, _, expected = fixture
+    if args.phase_check:
+        staged = out / 'circuit.staged.data'
+        shutil.copyfile(board, staged)
+        require(digest(staged) == expected_board, 'staged diagnostic board digest differs')
     require_game_stopped(resident)
     with resident.private_process(game, env) as (process, pid):
         print(f'Private PID {pid}', flush=True)
@@ -120,15 +125,38 @@ def play(args, resident, stage, game, board, expected_board, fixture):
                                   f'Save isolation applied: {profile}' in text else None)
             before, first = resident.paired_visit(process, pid, log, capture, 1, 'sandbox', ((), ()))
             write_json(out / 'visits.json', [first])
-            inspect_first_visit(out, components)
+            visit = inspect_first_visit(out, components)
+            if args.phase_check:
+                shutil.copyfile(board, out / 'circuit.after-open.data')
             (out / 'bind').touch(exist_ok=False)
             board_info = load(wait_file(resident, process, out, 'board.json', 8))
             generation = check_board(board_info, components, pid)
+            if args.phase_check:
+                source = capture / first['source']
+                state_bytes, slots = read_layout(source)
+                require(digest(source) == visit['source'] and resident.snapshot(capture) == before,
+                        'same-request source or capture changed before diagnostics')
+                for channel in board_info['channels']:
+                    require(channel['offset'] == slots[channel['name']],
+                            f'SDK wire offset differs from SI: {channel["name"]}')
+                write_json(out / 'phase-layout.json', {
+                    'source_sha256': visit['source'], 'pid': pid, 'generation': generation,
+                    'state_bytes': state_bytes, 'slots': slots,
+                })
+                layout = (pid, generation, state_bytes, *(slots[name] for name in PHASE_FIELDS))
+                part = out / 'phase-slots.part'
+                part.write_text(' '.join(map(str, layout)) + '\n', encoding='ascii')
+                part.rename(out / 'phase-slots')
             if args.long_proof:
                 (out / 'prove-long').touch(exist_ok=False)
             (out / 'prove').touch(exist_ok=False)
             proof = load(wait_file(resident, process, out, 'state.json',
                                    args.long_timeout if args.long_proof else 12))
+            if args.phase_check:
+                require(resident.snapshot(capture) == before and digest(source) == visit['source'],
+                        'same-request source or capture changed during diagnostics')
+                report = phase_report(load(out / 'phase.json'), expected, pid, generation)
+                write_json(out / 'phase-oracle.json', report)
             check_state(proof, expected, pid, generation)
             if args.measure:
                 (out / 'measure').touch(exist_ok=False)
@@ -138,6 +166,8 @@ def play(args, resident, stage, game, board, expected_board, fixture):
             result = inspect_visit(args.fixture, out)
             write_json(out / 'result.json', result)
         finally:
+            if args.phase_check:
+                shutil.copyfile(board, out / 'circuit.before-exit.data')
             if log.is_file():
                 shutil.copyfile(log, out / 'loader.log')
             write_json(out / 'private-inputs.json', {
@@ -161,7 +191,11 @@ def main():
     parser.add_argument('--long-proof', action='store_true', help='include the full-period boundary')
     parser.add_argument('--long-timeout', type=int, default=180)
     parser.add_argument('--measure', action='store_true', help='sample the 45 second fixed window')
+    parser.add_argument('--phase-check', action='store_true',
+                        help='log same-request Delay slots and explicitly refresh the final short target')
     args = parser.parse_args()
+    require(not args.phase_check or not (args.long_proof or args.measure),
+            '--phase-check runs only the four short targets')
     args.output = args.output.resolve()
     resident = load_resident(args.resident, args.repo)
     fixture = load_fixture(args.fixture)

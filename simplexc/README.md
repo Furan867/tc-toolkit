@@ -28,7 +28,7 @@
 
     python simplexc/tools/build.py [all|objs|tcblob|llvm_prog|hook|spike]    # 默认 all
 
-需要 GCC 14+ 的 `g++`、CMake、Ninja 和 [LLVM C API 头及 DLL](../README.md#准备-llvm)。已有 LLVM 可用 `TC_LLVM_DIR` 指向安装根，无需下载或另外生成 MinGW 导入库。
+需要 GCC 14+ 的 `g++`、CMake、Ninja 和 [LLVM C API 头及 DLL](#llvm)。
 产物全部落在 `simplexc/build/`，两条路径写法上的硬要求（为什么产物得与基线逐字节相同）
 见 `simplexc/tools/build.py` 头部与 `simplexc/CMakeLists.txt` 里对应小节的注释。
 
@@ -38,6 +38,14 @@ presets 与它同目录；`cmake/` 下的共享模块与 toolchain 留在仓库�
 
     python simplexc/tools/build.py [目标 …]        # 默认 all（= CMake 的 ALL 组）
     cd simplexc && cmake --preset mingw && cmake --build --preset mingw    # 中间文件在 build/cmake，产物仍在 build/
+
+### LLVM
+
+复用已安装或解压的 LLVM：把 `TC_LLVM_DIR` 指向含 `include/llvm-c/Core.h` 和 `bin/LLVM-C.dll` 的安装根，也可放在 `simplexc/.deps/llvm`。无需对齐补丁版本号或另造 MinGW 导入库。
+
+- 自动下载：`python simplexc/tools/fetch_llvm.py`；加 `--tag llvmorg-23.1.3` 可复现已测版本。
+- 镜像包：`python simplexc/tools/fetch_llvm.py --archive "D:/Downloads/LLVM-mirror.zip"`，不联网、不用传 `--tag`。
+- ZIP 无需额外依赖。`.tar.zst` 用 Python 3.14 自带的解码器；Python 3.13 可装 `python -m pip install zstandard`，不需要 `zstd.exe`。
 
 ## 判据
 

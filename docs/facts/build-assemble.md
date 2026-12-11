@@ -1,18 +1,14 @@
 ## 构建与 LLVM
 
-### LLVM 固定版 = 官方 23.1.3（win64 / MSVC 构建）+ 自造 MinGW 导入库
+### LLVM 参考资产：官方 23.1.3（win64 / MSVC 构建）
 资产 `clang+llvm-23.1.3-x86_64-pc-windows-msvc.tar.zst`（263.5 MB），
 sha256 `7e69dc07a4536b79ff24a651a2611990bf8eaab17ea560f1092707c4f31ba01d`
 （GitHub API 的 `digest` 与本地重算一致）。
 取件：`python simplexc/tools/fetch_llvm.py` → `simplexc/.deps/llvm/{bin/LLVM-C.dll, include/**, lib/LLVM-C.lib}`
 （压缩包默认缓存进 `simplexc/.deps/downloads`，可用 `--dest` 覆盖；两处都不进 git；
-`simplexc/.deps/llvm/llvm.json` 记版本/资产名/sha256）。MinGW 导入库：
-`gendef LLVM-C.dll`（1240 个导出）→ `dlltool -m i386:x86-64 -d LLVM-C.def -l lib/libLLVM-C.a`
-（MSVC 那份 `LLVM-C.lib` 没用上）。运行期靠系统中已有的 MSVC 运行时
-（`vcruntime140.dll` / `vcruntime140_1.dll` / `msvcp140.dll`）。
-验证：`g++ -std=c++17 -O2 -I simplexc/.deps/llvm/include simplexc/shell/llvm_link_probe.cc -o simplexc/.deps/llvm/probe.exe -L simplexc/.deps/llvm/lib -lLLVM-C`
-      编译通过，运行输出 `RESULT: OK`（`g++` 与下面的 `objdump` 都从 PATH 找，需要 MinGW-w64 GCC 14+）
-最后验证：2026-10-16
+`simplexc/.deps/llvm/llvm.json` 记资产名和 SHA-256）。MinGW-w64 GCC 14.2 可直接链接 `LLVM-C.dll`，无需另外生成导入库。运行期靠系统的 MSVC 运行时（`vcruntime140.dll` / `vcruntime140_1.dll` / `msvcp140.dll`）。
+验证：`g++ -std=c++17 -O2 -I simplexc/.deps/llvm/include simplexc/shell/llvm_link_probe.cc simplexc/.deps/llvm/bin/LLVM-C.dll -o tmp/llvm-link-probe.exe`；将同一份 DLL 所在目录加入 `PATH` 后运行，输出 `RESULT: OK`。
+最后验证：2026-12-11
 
 同一个包里解出的 `bin/clang.exe`（M1.5 的产物必须由 clang 生成）：
 `python simplexc/tools/fetch_llvm.py --offline --tag llvmorg-23.1.3 --extra bin/clang.exe`，sha256 `9584244d83bb…`。

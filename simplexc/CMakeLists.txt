@@ -96,6 +96,15 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)   # gen_embedded_objs.py
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../cmake")  # FindLLVMC / FindUnicorn / FindCapstone
 find_package(LLVMC REQUIRED)
 
+# Copy even on an incremental build: replacing only the selected runtime DLL
+# need not relink the consumer, but deployment must use that exact runtime.
+add_custom_target(simplexc_llvm_runtime
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LLVMC_RUNTIME_DLL}"
+          "${SIMPLEXC_BUILD}/LLVM-C.dll"
+  BYPRODUCTS "${SIMPLEXC_BUILD}/LLVM-C.dll"
+  VERBATIM)
+add_dependencies(LLVMC::LLVMC simplexc_llvm_runtime)
+
 # ---------------------------------------------------------------- 产品核心的源文件表
 #
 # DLL 与 `core_selftest` / `simplexc_cli` 共用这一处（`simplexc/build/objs/assemble.o` 不在表里：
@@ -182,16 +191,6 @@ target_include_directories(simplexc_cli PRIVATE "${SIMPLEXC_DIR}")
 # `bcrypt`：`--offsets-out` 要产物的 sha256（系统 CNG，见 cli/simplexc_cli.cc 的 sha256_hex）。
 target_link_libraries(simplexc_cli PRIVATE simplexc_flags LLVMC::LLVMC bcrypt)
 
-# Windows 先从 exe 所在目录找依赖 DLL（再看 PATH）→ 把 LLVM-C.dll 放到 simplexc/build/ 旁边，
-# 判据（check.py 等）就不用为这一步改 PATH。
-if(LLVMC_RUNTIME_DLL)
-  add_custom_command(TARGET simplexc_cli POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LLVMC_RUNTIME_DLL}"
-            "${SIMPLEXC_BUILD}/LLVM-C.dll"
-    COMMENT "拷贝 LLVM-C.dll → simplexc/build/"
-    VERBATIM)
-endif()
-
 # ---------------------------------------------------------------- tick_plan（S1 离线切片入口）
 #
 # 不进 DLL、不进默认构建：它是判据入口（`simplexc/tools/check_tick_plan.py` 调它）。
@@ -219,9 +218,7 @@ target_link_libraries(tcblob PRIVATE simplexc_flags)
 
 # ---------------------------------------------------------------- llvm_prog（LLVM-C 生成程序根）
 #
-# flags 同 hook（公共选项 + -static），链 LLVM-C。运行期要 PATH 里有 `simplexc/.deps/llvm/bin`
-# （或 `TC_LLVM_DIR` 指定的目录）才找得到 LLVM-C.dll
-# （本目标不拷那份 DLL：拷了也只对 simplexc_cli 那条判据有用）。
+# flags 同 hook（公共选项 + -static），链 LLVM-C。
 add_executable(llvm_prog "${SIMPLEXC_ROOT}/simplexc/cli/llvm_prog.cc")
 target_link_options(llvm_prog PRIVATE -static)
 target_link_libraries(llvm_prog PRIVATE simplexc_flags LLVMC::LLVMC)

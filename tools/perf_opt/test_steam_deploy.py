@@ -14,7 +14,45 @@ import unittest
 from unittest import mock
 
 from libs import tc_common
+from tools.perf_opt import deploy as legacy_deploy
 from tools.perf_opt import steam_deploy
+
+
+class LegacyRuntimeTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        hook = root / "build" / "compile_hook.dll"
+        hook.parent.mkdir()
+        hook.write_bytes(b"hook")
+        self.built_runtime = hook.with_name("LLVM-C.dll")
+        self.built_runtime.write_bytes(b"mirror LLVM")
+        game = root / "game"
+        game.mkdir()
+        self.target = game / "compile.dll"
+        self.target.write_bytes(b"original")
+        real = game / "compile_real.dll"
+        self.runtime = game / "LLVM-C.dll"
+        self.enterContext(mock.patch.object(legacy_deploy, "HOOK", str(hook)))
+        self.enterContext(mock.patch.object(legacy_deploy, "game_paths", return_value=(self.target, real)))
+        self.enterContext(mock.patch.object(legacy_deploy, "guard", return_value=True))
+        self.enterContext(mock.patch.object(legacy_deploy, "ensure_opt_ini"))
+
+    def test_existing_runtime_is_restored_after_updating(self):
+        self.runtime.write_bytes(b"original LLVM")
+        self.assertEqual(legacy_deploy.deploy(), 0)
+        self.assertEqual(self.runtime.read_bytes(), b"mirror LLVM")
+        self.built_runtime.write_bytes(b"next LLVM")
+        self.assertEqual(legacy_deploy.deploy(), 0)
+        self.assertEqual(self.runtime.read_bytes(), b"next LLVM")
+        self.assertEqual(legacy_deploy.restore(), 0)
+        self.assertEqual(self.runtime.read_bytes(), b"original LLVM")
+        self.assertEqual(self.target.read_bytes(), b"original")
+
+    def test_runtime_is_removed_if_original_install_did_not_have_one(self):
+        self.assertEqual(legacy_deploy.deploy(), 0)
+        self.assertTrue(self.runtime.exists())
+        self.assertEqual(legacy_deploy.restore(), 0)
+        self.assertFalse(self.runtime.exists())
 
 
 @unittest.skipUnless(os.name == "nt", "Windows process and module enumeration")

@@ -501,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
         with _exclusive_steam_command():
             if args.command == "deploy":
                 hook = args.hook or install.root / "simplexc" / "build" / "compile_hook.dll"
-                llvm = args.llvm or tc_common.llvm_root() / "bin" / _LLVM
+                llvm = args.llvm or hook.with_name(_LLVM)
                 deploy(install, hook, llvm, args.backup)
             elif args.command == "close":
                 close_game(install)

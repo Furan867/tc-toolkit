@@ -23,7 +23,7 @@ py tools/perf_opt/steam_deploy.py start
 py tools/perf_opt/steam_deploy.py verify "$backup/deployment.json"
 ```
 
-部署将根 `opt.ini` 的 `[opt] compiler` 设为 `ref`，并关闭 `decoder_dispatch`。若 CMake 通过 `LLVMC_ROOT` 等覆盖项选了另一份 LLVM，用 `deploy --llvm <同一构建所用的 LLVM-C.dll> --backup $backup`。
+部署将根 `opt.ini` 的 `[opt] compiler` 设为 `ref`，并关闭 `decoder_dispatch`。默认安装构建时复制到转发层旁边的 `LLVM-C.dll`，包括通过 `TC_LLVM_DIR` 选中的本地版本。手动部署候选时也可用 `--llvm` 显式指定匹配的 DLL。
 
 ### 日常切换
 

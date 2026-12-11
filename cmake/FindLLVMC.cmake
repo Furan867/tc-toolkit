@@ -1,75 +1,61 @@
-# LLVMC::LLVMC —— `simplexc/.deps/llvm` 下 LLVM-C 的头文件与自造 MinGW 导入库。
-#
-# 为什么不用 find_package(LLVM)：这里用的不是 LLVM 的 CMake 导出包，而是官方 Windows 发行包里的
-# `LLVM-C.dll`（C ABI）加一份用 gendef + dlltool 造的导入库 `libLLVM-C.a` —— 官方包里那份
-# `LLVM-C.lib` 是 MSVC 的，MinGW 的 ld 吃不下（来历见 docs/facts/build-assemble.md）。
-# 所以这里只做两件事：找到头目录与那份 .a，包成一个 IMPORTED target。
-#
-# 找哪里（优先级从高到低）
-# -----------------------
-#   1. `-DLLVMC_ROOT=…` / `-DLLVM_C_ROOT=…`   命令行显式给（换一份 LLVM 时用这个）
-#   2. `$TC_LLVM_DIR`                         环境变量
-#   3. `<repo>/simplexc/.deps/llvm`           `fetch_llvm.py` 的默认落点
-#   4. `<repo>/build/llvm`                    旧落点，仍然认 —— 免得没迁移的工作区直接 configure 失败
-# 3、4 的判据是「有 include/llvm-c/Core.h」而不只是目录存在：半途而废的解包目录不该被认成一份 LLVM。
-#
-# 默认值的锚是**本模块所在目录**而不是 CMAKE_SOURCE_DIR：后者是顶层工程的目录，
-# 这个模块一旦被 add_subdirectory 引进来就会指到别人家去。
-#
-# 产出：target LLVMC::LLVMC；变量 LLVMC_RUNTIME_DLL（`bin/LLVM-C.dll` 的路径，没有就是空）。
-
+# Keep headers, link input and runtime under one root; mixing installations can
+# link successfully but fail when Windows loads a different LLVM-C.dll.
 if(NOT LLVMC_ROOT AND LLVM_C_ROOT)
   set(LLVMC_ROOT "${LLVM_C_ROOT}")
 endif()
-if(NOT LLVMC_ROOT AND DEFINED ENV{TC_LLVM_DIR} AND NOT "$ENV{TC_LLVM_DIR}" STREQUAL "")
+if(NOT LLVMC_ROOT AND DEFINED ENV{TC_LLVM_DIR})
   set(LLVMC_ROOT "$ENV{TC_LLVM_DIR}")
 endif()
-if(NOT LLVMC_ROOT)
-  foreach(_llvmc_candidate "${CMAKE_CURRENT_LIST_DIR}/../simplexc/.deps/llvm"
-                           "${CMAKE_CURRENT_LIST_DIR}/../build/llvm")
-    if(EXISTS "${_llvmc_candidate}/include/llvm-c/Core.h")
-      set(LLVMC_ROOT "${_llvmc_candidate}")
-      break()
+
+if(LLVMC_ROOT)
+  set(_llvmc_candidates "${LLVMC_ROOT}")
+else()
+  set(_llvmc_candidates "${CMAKE_CURRENT_LIST_DIR}/../simplexc/.deps/llvm"
+                       "${CMAKE_CURRENT_LIST_DIR}/../build/llvm")
+  if(DEFINED ENV{ProgramFiles})
+    list(APPEND _llvmc_candidates "$ENV{ProgramFiles}/LLVM")
+  endif()
+  cmake_path(CONVERT "$ENV{PATH}" TO_CMAKE_PATH_LIST _llvmc_path NORMALIZE)
+  foreach(_llvmc_bin IN LISTS _llvmc_path)
+    if(IS_ABSOLUTE "${_llvmc_bin}" AND EXISTS "${_llvmc_bin}/LLVM-C.dll")
+      get_filename_component(_llvmc_parent "${_llvmc_bin}" DIRECTORY)
+      list(APPEND _llvmc_candidates "${_llvmc_parent}" "${_llvmc_bin}")
     endif()
   endforeach()
 endif()
-if(NOT LLVMC_ROOT)
-  set(LLVMC_ROOT "${CMAKE_CURRENT_LIST_DIR}/../simplexc/.deps/llvm")
-endif()
-message(STATUS "LLVM-C: 用 ${LLVMC_ROOT}")
 
-# NO_DEFAULT_PATH 是有意的：这份 LLVM-C 的位置由 fetch_llvm.py 钉死，环境里另一份同名的
-# 头 / .a（换 ABI 的、MSVC 的）被找进来只会得到看不懂的链接错误。
-find_path(LLVMC_INCLUDE_DIR
-  NAMES llvm-c/Core.h
-  PATHS "${LLVMC_ROOT}/include"
-  NO_DEFAULT_PATH)
-find_library(LLVMC_LIBRARY
-  NAMES LLVM-C
-  PATHS "${LLVMC_ROOT}/lib"
-  NO_DEFAULT_PATH)
-find_file(LLVMC_RUNTIME_DLL
-  NAMES LLVM-C.dll
-  PATHS "${LLVMC_ROOT}/bin"
-  NO_DEFAULT_PATH)
+set(LLVMC_RUNTIME_DLL "")
+set(LLVMC_INCLUDE_DIR "")
+foreach(_llvmc_candidate IN LISTS _llvmc_candidates)
+  get_filename_component(_llvmc_candidate "${_llvmc_candidate}" ABSOLUTE)
+  if(NOT EXISTS "${_llvmc_candidate}/include/llvm-c/Core.h")
+    continue()
+  endif()
+  if(EXISTS "${_llvmc_candidate}/bin/LLVM-C.dll")
+    set(LLVMC_RUNTIME_DLL "${_llvmc_candidate}/bin/LLVM-C.dll")
+  elseif(EXISTS "${_llvmc_candidate}/LLVM-C.dll")
+    set(LLVMC_RUNTIME_DLL "${_llvmc_candidate}/LLVM-C.dll")
+  else()
+    continue()
+  endif()
+  set(LLVMC_ROOT "${_llvmc_candidate}")
+  set(LLVMC_INCLUDE_DIR "${LLVMC_ROOT}/include")
+  # Link the actual runtime: a leftover import library can describe exports
+  # from the previous installation and hide a missing symbol until load time.
+  set(LLVMC_LIBRARY "${LLVMC_RUNTIME_DLL}")
+  break()
+endforeach()
 
-if(NOT LLVMC_INCLUDE_DIR)
-  message(FATAL_ERROR "找不到 LLVM-C 头文件 ${LLVMC_ROOT}/include/llvm-c/Core.h\n"
-    "  先取 LLVM：python simplexc/tools/fetch_llvm.py（默认解到 simplexc/.deps/llvm，资产不进 git）；\n"
-    "  已经在别处备好就用 -DLLVM_C_ROOT=<目录> 或环境变量 TC_LLVM_DIR 指过去。")
+if(NOT LLVMC_RUNTIME_DLL OR NOT LLVMC_INCLUDE_DIR)
+  message(FATAL_ERROR "找不到同一目录下的 LLVM-C 开发文件。需要 include/llvm-c/Core.h 和 bin/LLVM-C.dll（或根目录下的 LLVM-C.dll）。\n"
+    "  已有解压目录：设 TC_LLVM_DIR 指向安装根；已有镜像包：python simplexc/tools/fetch_llvm.py --archive <文件.tar.zst>。\n"
+    "  已检查：${_llvmc_candidates}")
 endif()
-if(NOT LLVMC_LIBRARY)
-  message(FATAL_ERROR "找不到 MinGW 导入库 ${LLVMC_ROOT}/lib/libLLVM-C.a\n"
-    "  缺 MinGW 导入库 libLLVM-C.a：见 docs/facts.md §构建与 LLVM（gendef + dlltool）")
-endif()
+message(STATUS "LLVM-C: ${LLVMC_RUNTIME_DLL}（链接：${LLVMC_LIBRARY}）")
+set(LLVMC_FOUND TRUE)
 
 add_library(LLVMC::LLVMC UNKNOWN IMPORTED)
-# 头目录走 SYSTEM（-isystem）：它们是别人的头，其告警不该撞本项目的 -Werror。
-# 两个属性都要写：`INTERFACE_INCLUDE_DIRECTORIES` 把路径交给消费者，
-# `INTERFACE_SYSTEM_INCLUDE_DIRECTORIES` 才把它标成 SYSTEM（只写后者，目录压根不会进命令行）。
 set_target_properties(LLVMC::LLVMC PROPERTIES
   IMPORTED_LOCATION "${LLVMC_LIBRARY}"
   INTERFACE_INCLUDE_DIRECTORIES "${LLVMC_INCLUDE_DIR}"
   INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${LLVMC_INCLUDE_DIR}")
-
-mark_as_advanced(LLVMC_INCLUDE_DIR LLVMC_LIBRARY LLVMC_RUNTIME_DLL)

@@ -28,15 +28,13 @@
 
     python simplexc/tools/build.py [all|objs|tcblob|llvm_prog|hook|spike]    # 默认 all
 
-需要 GCC 14+ 的 `g++` / `cmake` / `ninja` 在 PATH 上，以及 `simplexc/.deps/llvm/`
-（头 + 自造 MinGW 导入库，不进 git；没有就先 `python simplexc/tools/fetch_llvm.py`，
-落点可用 `TC_LLVM_DIR` 覆盖）。
+需要 GCC 14+ 的 `g++`、CMake、Ninja 和 [LLVM C API 头及 DLL](../README.md#准备-llvm)。已有 LLVM 可用 `TC_LLVM_DIR` 指向安装根，无需下载或另外生成 MinGW 导入库。
 产物全部落在 `simplexc/build/`，两条路径写法上的硬要求（为什么产物得与基线逐字节相同）
 见 `simplexc/tools/build.py` 头部与 `simplexc/CMakeLists.txt` 里对应小节的注释。
 
 CMake 是构建定义的**唯一**出处（目标 / 源文件表 / flags 都在 `simplexc/CMakeLists.txt`，
 presets 与它同目录；`cmake/` 下的共享模块与 toolchain 留在仓库根），`build.py` 只是它的一层薄壳：
-无 `build/cmake/CMakeCache.txt` 时 configure，再 `cmake --build --target <目标>`。两条等价：
+先 configure（以读取当前 `TC_LLVM_DIR`），再 `cmake --build --target <目标>`。两条等价：
 
     python simplexc/tools/build.py [目标 …]        # 默认 all（= CMake 的 ALL 组）
     cd simplexc && cmake --preset mingw && cmake --build --preset mingw    # 中间文件在 build/cmake，产物仍在 build/

@@ -12,6 +12,10 @@ SI、HIR、计数和三个后端对照臂在本地研究分支 `research/demand-
 
 [SDK 私有实机入口](../tools/resident_board_control/README.md) 支持新板取证、原厂及 simplexc 的同负载 A/B 和离线复算。[离线 CPU 回放](../simplexc/tools/bench_cpu_replay.md) 支持已有产物直接对照，先验语义再做定拍配对。已验反馈板 ABBA、实机 RV32 ROM、独立计数器板和 RV32 离线回放；这轮只验设施，不作优化发布。[实测收据](notes/2026-12-08-sdk-bench-infrastructure.md)
 
+## 构建
+
+[LLVM 准备方式](../README.md#准备-llvm)支持直接使用本地安装或离线导入镜像包，不要求安装 `zstd.exe`。
+
 ## 日常游戏
 
 Steam 构建 `25294874` 当前安装 `14582db` 交付的 `host-bmi` 档。本次选型使用隔离编译器与归档回放。日常版的手动 RV32 实机为 71.843 → 74.424 Mtick/s，两类反馈板基本持平。[正式安装、正确性、配置及回退](notes/2026-12-02-multiboard-general-release.md)

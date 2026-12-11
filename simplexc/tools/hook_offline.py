@@ -302,24 +302,7 @@ def build(verbose=True, *, with_cli=False):
     """
     t0 = time.perf_counter()
     bm = _load_build()              # build.py：唯一的构建入口（configure + `cmake --build --target`）
-    # 顺序与 cmake/FindLLVMC.cmake 一致，判据也一致（有 include/llvm-c/Core.h 才算一份 LLVM）：
-    # 两份位置各查各的，否则这里认的 LLVM 和 CMake 认的可能不是同一份，报错会指错地方。
-    llvm_root = next((r for r in (os.environ.get("TC_LLVM_DIR"),
-                                  os.path.join(SIMPLEXC, ".deps", "llvm"),
-                                  os.path.join(ROOT, "build", "llvm"))
-                      if r and os.path.isfile(os.path.join(r, "include", "llvm-c", "Core.h"))), None)
-    if llvm_root is None:
-        raise BuildError("找不到 LLVM-C：$TC_LLVM_DIR、simplexc/.deps/llvm、build/llvm 三处都没有 "
-                         "include/llvm-c/Core.h —— 跑 python simplexc/tools/fetch_llvm.py 补齐（资产不进 git）")
-    llvm_lib = os.path.join(llvm_root, "lib", "libLLVM-C.a")
-    if not os.path.isfile(llvm_lib):
-        raise BuildError(f"找不到 {llvm_lib} —— 新壳要链 LLVM-C；跑 python simplexc/tools/fetch_llvm.py 补齐")
-    llvm_dll = next((p for p in (os.path.join(llvm_root, "bin", "LLVM-C.dll"),
-                                 os.path.join(llvm_root, "LLVM-C.dll"))
-                     if os.path.isfile(p)), None)
-    if llvm_dll is None:
-        raise BuildError(f"找不到 LLVM-C.dll（{llvm_root}/bin/ 或 {llvm_root}/）—— 新壳加载时会缺依赖；"
-                         "跑 python simplexc/tools/fetch_llvm.py 补齐")
+    llvm_dll = os.path.join(SIMPLEXC, "build", "LLVM-C.dll")
     for v in VARIANTS:
         d = vdirs(v)
         for key in ("out", "opt"):
@@ -349,9 +332,6 @@ def build(verbose=True, *, with_cli=False):
         if not os.path.isfile(src):
             raise BuildError(f"游戏目录里没有 {dep}：{src}（Steam 更新后路径变了？）")
         shutil.copyfile(src, os.path.join(BIN, dep))
-    # LLVM-C.dll 与两份壳同居：加载 dll 时依赖从**被加载 dll 自己的目录**开始找
-    # （compile_real.dll 的 libgcc/libwinpthread 就是靠这个机制从 bin/ 里找到的）。
-    shutil.copyfile(llvm_dll, os.path.join(BIN, "LLVM-C.dll"))
     try:
         with open(BASE_SRC, "w", encoding="utf-8", newline="") as f:
             f.write(baseline_source_text())
@@ -374,6 +354,11 @@ def build(verbose=True, *, with_cli=False):
         if verbose:
             print(f"  rc={rc}", flush=True)
         rcs.append(rc)
+        if rc != 0:
+            break
+    if all(rc == 0 for rc in rcs):
+        # The loader looks next to the two comparison DLLs, not in the build tree.
+        shutil.copyfile(llvm_dll, os.path.join(BIN, "LLVM-C.dll"))
     missing = [v for v in VARIANTS if not os.path.isfile(VARIANTS[v]["dll"])]
     if missing and verbose:
         print("构建报成功但没有产物：" + "、".join(VARIANTS[v]["dll"] for v in missing), flush=True)

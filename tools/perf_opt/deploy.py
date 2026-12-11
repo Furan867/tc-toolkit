@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import contextlib
 import os
+from pathlib import Path
 import shutil
 import sys
+import tempfile
 
 from libs.tc_common import game_dir, game_dll
 from tools.perf_opt.config import HOOK, ensure_opt_ini
@@ -49,11 +51,63 @@ def guard():
     return True
 
 
+def runtime_paths(target):
+    runtime = target.with_name("LLVM-C.dll")
+    return runtime, runtime.with_suffix(".tc-toolkit-backup")
+
+
+def restore_runtime(runtime, backup):
+    if backup.exists():
+        if backup.stat().st_size:
+            backup.replace(runtime)
+        else:
+            runtime.unlink(missing_ok=True)
+            backup.unlink()
+
+
 def deploy():
     if not guard():
         return 1
-    ensure_opt_ini()
     target, real = game_paths()
+    runtime, backup = runtime_paths(target)
+    source = Path(HOOK).with_name(runtime.name)
+    if not Path(HOOK).is_file() or not source.is_file():
+        print("缺少编译后的转发层或 LLVM-C.dll；先运行 build-deploy。", file=sys.stderr)
+        return 1
+    try:
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix="tc-deploy-") as temp:
+            stage = Path(temp)
+            pending = stage / runtime.name
+            previous = stage / backup.name
+            shutil.copy2(source, pending)
+            if runtime.exists():
+                shutil.copy2(runtime, previous)
+            else:
+                # An empty backup records that no runtime originally existed.
+                previous.touch()
+            created_backup = not backup.exists()
+            if created_backup:
+                shutil.copy2(previous, backup)
+            installed = False
+            succeeded = False
+            try:
+                pending.replace(runtime)
+                installed = True
+                succeeded = _deploy_hook(target, real) == 0
+            finally:
+                if not succeeded:
+                    if installed:
+                        restore_runtime(runtime, previous)
+                    if created_backup:
+                        backup.unlink()
+            return 0 if succeeded else 1
+    except OSError as exc:
+        print(f"安装 LLVM-C.dll 失败：{exc}", file=sys.stderr)
+        return 1
+
+
+def _deploy_hook(target, real):
+    ensure_opt_ini()
     if not os.path.exists(HOOK):
         print(f"❌ 转发层不存在：{HOOK}\n   先编译：py tools/deploy_compile_hook.py build-deploy",
               file=sys.stderr)
@@ -93,14 +147,14 @@ def restore():
     if not guard():
         return 1
     target, real = game_paths()
-    if not real.exists():
-        print("⚠️ compile_real.dll 不存在 —— 看起来没部署过，无需还原。", file=sys.stderr)
+    runtime, backup = runtime_paths(target)
+    if not real.exists() and not backup.exists():
+        print("没有可还原的编译器或 LLVM 备份。", file=sys.stderr)
         return 1
     try:
-        if target.exists():
-            target.unlink()
-            print("✅ 已删除转发层 compile.dll")
-        shutil.move(real, target)
+        if real.exists():
+            real.replace(target)
+        restore_runtime(runtime, backup)
     except OSError as exc:
         print(f"❌ 还原失败：{exc}", file=sys.stderr)
         return 1

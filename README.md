@@ -14,15 +14,17 @@
 
 ## 运行
 
-依赖：Windows x64、MinGW-w64 GCC 14+（`g++` / `gcc`）、CMake 3.21+、Ninja、Python 3.13、`zstd`。
+依赖：Windows x64、MinGW-w64 GCC 14+（`g++` / `gcc`）、CMake 3.21+、Ninja、Python 3.13+。
 
-### 取 LLVM 的 C API 头与导入库
+### 准备 LLVM
+
+已有 LLVM 时不用下载：把 `TC_LLVM_DIR` 指向含 `include/llvm-c/Core.h` 和 `bin/LLVM-C.dll` 的安装根，或把完整目录放在 `simplexc/.deps/llvm`。也会查找系统 LLVM 安装；不按小版本号拒绝，构建会检查实际用到的 C API。
 
 ```sh
-python simplexc/tools/fetch_llvm.py --tag llvmorg-23.1.3
+python simplexc/tools/fetch_llvm.py --archive "D:/Downloads/LLVM-mirror.zip"
 ```
 
-落到 `simplexc/.deps/llvm`（约 260 MB，不进 git），编译与转发层都从这里取头文件和 `LLVM-C.dll`。
+本地包不联网、不用写 `--tag`；ZIP 用 Python 标准库解压。自动从上游下载用 `python simplexc/tools/fetch_llvm.py`，也可加 `--tag llvmorg-23.1.3` 复现已验版本。官方 `.tar.zst` 用 Python 3.14 自带的解码器；Python 3.13 下仅解此格式需要 `python -m pip install zstandard`。无需安装 `zstd.exe`。
 
 ### 一键编译并部署到游戏
 

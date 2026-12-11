@@ -10,7 +10,7 @@
     build.py -l, --list    列出全部目标
 
 前置：g++ / cmake / ninja 从 PATH 找（需要 GCC 14+）· 两份资产都不进 git：
-LLVM 要 `simplexc/.deps/llvm/{include,lib}`（`simplexc/tools/fetch_llvm.py` 默认解到这里，缺它 configure 直接失败）·
+LLVM 需要 C API 头文件与 `LLVM-C.dll`（默认从 `simplexc/.deps/llvm` 找，也可设 `TC_LLVM_DIR`）·
 difftrace 的 C SDK 要 `simplexc/.deps/difftrace-deps/`（`simplexc/tools/difftrace/fetch_deps.py`；
 缺它只有该目标不可用，hint 原文照印）。
 
@@ -98,8 +98,8 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         return 2
 
-    cache = os.path.join(CMAKE_BUILD, "CMakeCache.txt")
-    if not os.path.exists(cache) and (rc := run(configure_command())):
+    # A cached configure would ignore a changed TC_LLVM_DIR or PATH.
+    if rc := run(configure_command()):
         print("FAIL configure 失败 —— 上面是 CMake 的原话（缺工具链 / 缺 LLVM-C 都在那里说清）。", file=sys.stderr)
         return rc
 

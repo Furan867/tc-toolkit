@@ -8,19 +8,13 @@
 
 ## 状态
 
-离线判据跑 98 份语料（战役关卡、rv32im、stdlib 前缀）：**95 份逐 tick 状态全等**，3 份存在差异、原因待查。
-明细与未解项见 [docs/status.md](docs/status.md)。
-
-游戏内还有一个未解的崩溃：关卡「逻辑试炼」（031/032）曾观察到 `pc` 落进未映射页，后来在离线与参考侧
-都复现不出来，原先的根因判断已被推翻，目前缺现场重新取证 —— 见
-[docs/bugs/2026-10-26-031-unreproducible-crash.md](docs/bugs/2026-10-26-031-unreproducible-crash.md)。
-它不在 98 份语料里，不影响上面的离线判据，只影响游戏内跑这一关。
-
-判据、产物布局与接口仍在演进，可能发生破坏性变更。
+- **日常使用：** Steam build `25294874` 可通过转发层使用 simplexc；`host-bmi` 是已实测的日常配置。先用原厂编译器进入主菜单，再切换配置。见[安装、切换和恢复](tools/perf_opt/README.md)及[多电路实测](docs/notes/2026-12-02-multiboard-general-release.md)。
+- **SI 生成研究：** `native/si/` 能离线重发部分 `mode_run`（每拍执行的电路代码），尚未接入日常游戏。见[离线发射和复跑](native/si/README.md)。
+- **性能测量：** [SDK 私有实机基准](tools/resident_board_control/README.md)可在独立游戏和存档副本上取证、做 A/B 并离线复算；另有[离线 CPU 回放](simplexc/tools/bench_cpu_replay.md)。当前开发进度见 [docs/status.md](docs/status.md)。
 
 ## 运行
 
-依赖：GCC 14+（`g++` / `gcc`）、CMake 3.21+、Ninja、Python 3.13、`zstd`。
+依赖：Windows x64、MinGW-w64 GCC 14+（`g++` / `gcc`）、CMake 3.21+、Ninja、Python 3.13、`zstd`。
 
 ### 取 LLVM 的 C API 头与导入库
 
@@ -30,20 +24,21 @@ python simplexc/tools/fetch_llvm.py --tag llvmorg-23.1.3
 
 落到 `simplexc/.deps/llvm`（约 260 MB，不进 git），编译与转发层都从这里取头文件和 `LLVM-C.dll`。
 
-### 编译并部署到游戏
+### 一键编译并部署到游戏
+
+**部署和恢复前先退出游戏。** 取好 LLVM 后，从仓库根执行：
 
 ```sh
 python tools/perf_opt/cli.py build-deploy
 ```
 
-这一条命令会编译转发层并装进游戏目录：官方 `compile.dll` 被改名为 `compile_real.dll`，
-我们的转发层以 `compile.dll` 的名字被游戏加载。**游戏必须先退出**。
-
-还原：
+恢复原版 `compile.dll`：
 
 ```sh
 python tools/perf_opt/cli.py restore
 ```
+
+只构建、不改游戏目录：`python simplexc/tools/build.py hook`。如果需要按清单备份和恢复，并核验游戏实际加载的 DLL，见[正式 Steam 部署指南](tools/perf_opt/README.md)。
 
 ### 跑判据（可选）
 
@@ -56,20 +51,11 @@ python simplexc/tools/check.py
 
 ## 切换编译器参数
 
-`opt.ini` 是运行时开关，转发层每次编译都重读它 —— 改完下次编译生效，不用重启游戏。
-`build-deploy` 会在仓库根没有这个文件时从模板生成一份。
-
-| 键 | 取值 | 作用 |
-| --- | --- | --- |
-| `compiler` | `ref`（默认）/ `ours` | 用官方实现；或只用我们的（失败就报错，不转交） |
-| `stdlib` | `on`（默认）/ `off` | 编译时拼不拼 stdlib 前缀（只对 `compiler = ours` 生效） |
-| `rewrite` | `off`（默认）/ `on` / `short` / `short_cse` | 产物改写；默认关（它是自写编译器之前的性能产物，现在作用很小） |
-
-其余键与注意事项写在 [opt.ini.example](opt.ini.example) 的注释里。
+正式部署先设为 `ref`；进入主菜单后按[日常切换](tools/perf_opt/README.md#日常切换)选 `host-bmi`。编译开关在下次编译生效。手动配置的键和值见 [opt.ini.example](opt.ini.example)。
 
 ## 开发
 
-- 代码：`simplexc/`（编译器与转发层）、`tools/`（逆向分析工具）。构建脚本在 `simplexc/CMakeLists.txt`，
+- 代码：`simplexc/`（编译器）、`native/`（转发层及原生工具）、`tools/`（分析入口）。编译器与转发层的构建入口在 `simplexc/CMakeLists.txt`，
   产物落 `simplexc/build/`。
 - 文档索引：[docs/map.md](docs/map.md)。
 - Simplex 的运行期语义：[docs/facts/semantics.md](docs/facts/semantics.md)。

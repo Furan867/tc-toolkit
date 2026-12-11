@@ -160,8 +160,9 @@ static void path_join(char* dst, size_t cap, const char* dir, const char* name) 
  * 改写器脚本 / stdlib 前缀全是本壳的业务；机制层只接受一组已经算好的路径（见 forward.h）。
  * hook.log 跟着**新的**捕获目录走：root 换到别处以后，日志留在旧目录里等于两边都对不上号。
  */
-static void hook_paths_init(void) {
+static BOOL hook_paths_init(void) {
     static char out_dir[MAX_PATH], tmp_dir[MAX_PATH], script[MAX_PATH];
+    static char ini_override[MAX_PATH];
     forward_paths fp;
     fp.out_dir = OUT_DIR;
     fp.tmp_dir = OPT_DIR;
@@ -169,12 +170,23 @@ static void hook_paths_init(void) {
     fp.ini_path = OPT_INI;
     fp.script = OPT_SCRIPT;
 
+    // A private run must never purge the capture directories of the build tree.
+    const DWORD ini_len = GetEnvironmentVariableA("TC_COMPILE_INI", ini_override, MAX_PATH);
+    if (ini_len) {
+        if (ini_len >= MAX_PATH) return FALSE;
+        const DWORD attrs = GetFileAttributesA(ini_override);
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) return FALSE;
+        fp.ini_path = ini_override;
+    }
+
     lstrcpynA(g_paths.proj, OPT_PROJ, MAX_PATH);
     lstrcpynA(g_paths.stdlib, STDLIB_PREFIX, MAX_PATH);
 
     char root[MAX_PATH];
     root[0] = 0;
-    GetPrivateProfileStringA("opt", "toolkit_root", "", root, sizeof(root), OPT_INI);
+    const DWORD root_len = GetPrivateProfileStringA(
+        "opt", "toolkit_root", "", root, sizeof(root), fp.ini_path);
+    if (ini_len && (!root_len || root_len == sizeof(root) - 1)) return FALSE;
     if (root[0]) {
         lstrcpynA(g_paths.proj, root, MAX_PATH);
         path_join(out_dir, MAX_PATH, root, "tmp\\hook");
@@ -189,6 +201,7 @@ static void hook_paths_init(void) {
         fp.log_dir = out_dir;      /* 与上面的 hook.log 同一条规则 */
     }
     forward_init(&fp);
+    return TRUE;
 }
 
 typedef void* (*compile_fn)(void* out, void* src, int flags);
@@ -346,7 +359,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         /* 路径先解析：下面两个清理清哪个目录全看它（`opt.ini` 的 `toolkit_root` 只在这里
            读一次，之后每次 compile() 用同一组值）。 */
-        hook_paths_init();
+        if (!hook_paths_init()) return FALSE;
         forward_purge_captures();
         forward_purge_tmp();
     }

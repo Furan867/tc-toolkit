@@ -140,8 +140,10 @@ extern "C" TC_MOD_EXPORT int tc_mod_load(const TCHost* sdk, TCPlugin* plugin)
     if (!load_level || !new_string || !tc::simulation::table(sdk, &simulation) ||
         tc::events::onLevelLoad(sdk, level_loaded, nullptr) != TC_EVENT_OK)
         return 2;
-    const HMODULE recorder = LoadLibraryExW(L"compile.dll", nullptr,
-                                               LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+    HMODULE recorder = LoadLibraryExW(L"tc_bench_probe.dll", nullptr,
+                                      LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+    if (!recorder)
+        recorder = LoadLibraryExW(L"compile.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
     const auto start_capture = std::bit_cast<int (*)()>(
         recorder ? GetProcAddress(recorder, "tc_bench_start_capture") : nullptr);
     if (!start_capture || start_capture() != 0) {

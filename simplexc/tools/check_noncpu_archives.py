@@ -9,18 +9,17 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from threading import Condition, Event
 
 ROOT = Path(__file__).resolve().parents[2]
 RAND_TOOLS = ROOT / 'tools/noncpu_rand'
 sys.path[:0] = [str(ROOT), str(RAND_TOOLS)]
 from evidence import digest, inspect_first_visit, load, load_fixture, require
 from phase import read_layout
+from simplexc.tools.host.commands import OfflineCommands as HostCommands, RESET_CYCLE
 
 DLL_SHA = '95a1de0c1cda0844946435a846e64b45a18af5575221c3dab169074b91e60aec'
 SHIFT_SHA = '428e067015c8db1dfa729a8dee25223ad5a46c61f70c6d4ba66d522b0037e805'
 SHIFT_WIN = 2048
-RESET_CYCLE = (1 << 64) - 1
 TIMEOUT = 3
 
 
@@ -65,68 +64,9 @@ def compile_board(args, source, work, flags):
     }
 
 
-class OfflineCommands:
+class OfflineCommands(HostCommands):
     def __init__(self, host, sim):
-        self.sim = sim
-        self.host = host
-        self.idle = Condition()
-        self.idle_command = None
-        self.boundary = Event()
-        self.release_boundary = Event()
-        self.boundary_cycle = None
-        commands = self
-
-        class Detours(host.Detours):
-            def _filetime(self, ptr, *args):
-                target = commands.boundary_cycle
-                if (target is not None and commands.setting('sim_running') == 1
-                        and commands.setting('sim_cycle') == target
-                        and not commands.boundary.is_set()):
-                    commands.boundary.set()
-                    commands.release_boundary.wait(TIMEOUT)
-                return super()._filetime(ptr, *args)
-
-            def _sleep(self, ms, *args):
-                if commands.setting('sim_running') == 0:
-                    command = commands.setting('sim_last_command_id')
-                    with commands.idle:
-                        if commands.idle_command != command:
-                            commands.idle_command = command
-                            commands.idle.notify_all()
-                return super()._sleep(ms, *args)
-
-        sim.detours = Detours()
-
-    def setting(self, key):
-        return self.host.rd_u64(self.sim.state + self.sim.ST[key] * 8)
-
-    def send(self, name, target=None):
-        sim = self.sim
-        if target is not None:
-            address = sim.state + sim.ST['sim_target_cycle'] * 8
-            self.host.wr_u64(address, target)
-        command = sim.cmd_block + sim.CTL['ctl_command'] * 8
-        command_id = sim.cmd_block + sim.CTL['ctl_command_id'] * 8
-        self.host.wr_u64(command, sim.CMDV[name])
-        sim.cmd_id += 1
-        self.host.wr_u64(command_id, sim.cmd_id)
-
-    def wait_idle(self, cycle, result=0, target=None):
-        command_id = self.sim.cmd_id
-        with self.idle:
-            reached = self.idle.wait_for(
-                lambda: self.idle_command == command_id, timeout=TIMEOUT)
-            require(reached and self.sim.alive(),
-                    f'command {command_id}: offline guest did not reach idle')
-        want = {'sim_last_command_id': command_id, 'sim_cycle': cycle,
-                'sim_running': 0, 'sim_test_result': result,
-                'sim_short_circuit_component_id_1': 0,
-                'sim_short_circuit_component_id_2': 0}
-        if target is not None:
-            want['sim_target_cycle'] = target
-        actual = {name: self.setting(name) for name in want}
-        require(actual == want, f'command commit differs: {actual} != {want}')
-        return actual
+        super().__init__(host, sim, timeout=TIMEOUT)
 
 
 def rand_replay(commands, source, expected):

@@ -5,7 +5,7 @@
     python -m tools.freq.cli_read --watch    # 持续打印（Ctrl-C 停）
     python -m tools.freq.cli_read --samples 5
 
-偏移与读法在 `tools/freq/probe.py`（唯一一处）。**采样口径不在这里** —— 分段、
+偏移与读法在 `services/sim_frequency.py`（唯一一处）。**采样口径不在这里** —— 分段、
 相位对齐、停机判据、丢首个那些属于 `sampler`（尚未迁移）；本入口只回答「游戏在
 跑吗、现在多少 MHz」这种一次性问题。⚠️ 判据入口请不要解析这里的终端输出，
 要数字走 `cli_bench --json`。

@@ -13,5 +13,6 @@
 | `try_compile_dll.py` | 离线加载 `compile.dll` 调 `compile()`（`simplexc/tools/` 与 `perf_opt` 用它） |
 | `circuit_graph.py` | M2 入口：`report`（归档 → `graph.json` + 离线 `index.html`）/ `inspect`（按节点、网、`.si` 行号查） |
 | `agent_cli.py` | 驱动游戏进程内的 agent：`ping` / `status` / `call <target> [--args 1,0]` / `capture-read`（管道协议见 `libs/game_ipc.py`） |
+| [`resident_board_control/`](resident_board_control/README.md) | SDK 私有实机测试：生成独立计数器板，取得新板编译/JIT，按同一负载跑 A/B 并离线复算 |
 
 **新增工具的判据**：它会不会被别的工具 import？会 → 实现放 `libs/` 或 `services/`，这里只留入口。

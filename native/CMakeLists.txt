@@ -109,6 +109,19 @@ target_include_directories(tc_bench_probe PRIVATE facility/include)
 target_link_libraries(tc_bench_probe PRIVATE native_hook)
 add_executable(tc_bench_payload_test EXCLUDE_FROM_ALL bench/payload_test.c)
 
+set(TC_MODLOADER_SOURCE "" CACHE PATH "tc-modloader checkout for the SDK playtest")
+if(TC_MODLOADER_SOURCE)
+  add_library(tc_resident_board_driver SHARED EXCLUDE_FROM_ALL bench/resident_board_driver.cc)
+  target_include_directories(tc_resident_board_driver PRIVATE "${TC_MODLOADER_SOURCE}/sdk")
+  add_library(tc_enter_board SHARED EXCLUDE_FROM_ALL "${TC_MODLOADER_SOURCE}/tests/enter-board.cpp")
+  foreach(target IN ITEMS tc_resident_board_driver tc_enter_board)
+    target_compile_options(${target} PRIVATE -O2 -Wextra)
+    target_link_options(${target} PRIVATE -static)
+    set_target_properties(${target} PROPERTIES PREFIX "")
+  endforeach()
+  add_custom_target(tc_sdk_bench DEPENDS tc_bench_probe tc_resident_board_driver tc_enter_board)
+endif()
+
 # ---------------------------------------------------------------- 测试目标（不装/不发布）
 # 只用于 loader 的端到端冒烟：一个空进程，活 5 秒退出。EXCLUDE_FROM_ALL：
 # 默认构建不产出；测 loader 时显式 `--target tc_test_target`。

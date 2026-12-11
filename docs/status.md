@@ -6,7 +6,11 @@
 
 两种前端原型均能推导双读者条件，在两者都不需要时跳过整条链，并在第三个严格读者存在时保留原序。冻结的后端区域候选相对日常基线，在手动 RV32、Win95、手动 +CSR 的离线整板回放配对中位分别为 +3.88%、+7.54%、+1.19%。PAL 的基线 IR 往返产物不一致。私有实机验收是下一项发布门。[同源实验与复跑](notes/2026-12-03-demand-route-evidence.md)
 
-研究原型在 `research/demand-route-prototypes`（`1d1d7aa`），包含 SI、HIR、计数与三个后端对照臂。原始样本和编译收据在 `tmp/route-2321/`。
+SI、HIR、计数和三个后端对照臂在本地研究分支 `research/demand-route-prototypes`（`1d1d7aa`），不随 `main` 发布。原始样本和编译收据在本机 `tmp/route-2321/`，不随仓库分发。
+
+## 实测设施
+
+[SDK 私有实机入口](../tools/resident_board_control/README.md) 支持新板取证、原厂及 simplexc 的同负载 A/B 和离线复算。[离线 CPU 回放](../simplexc/tools/bench_cpu_replay.md) 支持已有产物直接对照，先验语义再做定拍配对。已验反馈板 ABBA、实机 RV32 ROM、独立计数器板和 RV32 离线回放；这轮只验设施，不作优化发布。[实测收据](notes/2026-12-08-sdk-bench-infrastructure.md)
 
 ## 日常游戏
 

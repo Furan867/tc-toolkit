@@ -76,6 +76,7 @@ static unsigned int ours_compile_options(void) {
     if (optimization_enabled("selection_networks")) options |= SIMPLEXC_HIR_SELECTION_NETWORKS;
     if (optimization_enabled("clustered_decoder_dispatch")) options |= SIMPLEXC_CLUSTERED_DECODER_DISPATCH;
     if (optimization_enabled("host_bmi_codegen")) options |= SIMPLEXC_HOST_BMI_CODEGEN;
+    if (optimization_enabled("field_dispatch")) options |= SIMPLEXC_FIELD_DISPATCH;
     if (optimization_enabled("recover_bit_lanes")) options |= SIMPLEXC_RECOVER_BIT_LANES;
     return options;
 }

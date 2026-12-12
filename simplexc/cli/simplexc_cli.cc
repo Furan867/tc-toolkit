@@ -393,7 +393,7 @@ void usage() {
                "                    [--exclusive-buses] [--selection-networks]\n"
                "                    [--entry 0xXXXX] [--fold-bit-broadcasts] [--division-demand]\n"
                "                    [--multiply-demand] [--decoder-dispatch] [--clustered-decoder-dispatch]\n"
-               "                    [--host-bmi-codegen] [--recover-bit-lanes] [--list-unsupported] [--verbose]\n");
+               "                    [--field-dispatch] [--host-bmi-codegen] [--recover-bit-lanes] [--list-unsupported] [--verbose]\n");
 }
 
 }  // namespace
@@ -451,7 +451,9 @@ int main(int argc, char** argv) {
     } else if (a == "--decoder-dispatch") {
       if (dispatch == cg::DecoderDispatchMode::Off) dispatch = cg::DecoderDispatchMode::Single;
     } else if (a == "--clustered-decoder-dispatch") {
-      dispatch = cg::DecoderDispatchMode::Clustered;
+      if (dispatch != cg::DecoderDispatchMode::Field) dispatch = cg::DecoderDispatchMode::Clustered;
+    } else if (a == "--field-dispatch") {
+      dispatch = cg::DecoderDispatchMode::Field;
     } else if (a == "--host-bmi-codegen") {
       host_bmi_codegen = true;
     } else if (a == "--stdlib") {

@@ -83,7 +83,7 @@ bool has_duplication_constraint(Value call, Value callee) {
     return false;
 }
 
-bool clonable(Value inst) {
+bool clonable(Value inst, bool field = false) {
     if (LLVMHasMetadata(inst) || LLVMGetFirstDbgRecord(inst)) return false;
     switch (LLVMGetInstructionOpcode(inst)) {
         case LLVMPHI: case LLVMUncondBr: case LLVMCondBr: case LLVMSwitch:
@@ -96,6 +96,7 @@ bool clonable(Value inst) {
         case LLVMGetElementPtr: case LLVMICmp: case LLVMSelect: case LLVMFreeze:
         case LLVMLoad: case LLVMStore:
             return true;
+        case LLVMUnreachable: return field;
         case LLVMCall: {
             if (LLVMGetNumOperandBundles(inst) || LLVMIsTailCall(inst)) return false;
             auto callee = LLVMGetCalledValue(inst);
@@ -103,7 +104,8 @@ bool clonable(Value inst) {
                 has_duplication_constraint(inst, callee)) return false;
             const auto intrinsic = name(callee);
             return intrinsic.rfind("llvm.umin.", 0) == 0 || intrinsic.rfind("llvm.umax.", 0) == 0 ||
-                   intrinsic.rfind("llvm.smin.", 0) == 0 || intrinsic.rfind("llvm.smax.", 0) == 0;
+                   intrinsic.rfind("llvm.smin.", 0) == 0 || intrinsic.rfind("llvm.smax.", 0) == 0 ||
+                   (field && intrinsic.rfind("llvm.bswap.", 0) == 0);
         }
         default:
             return false;
@@ -123,6 +125,11 @@ struct Region {
 
     bool repeated = false;
     std::optional<MaskCluster> cluster;
+    Value field = nullptr;
+    std::uint64_t mask = 0;
+    std::uint64_t extra = 0;
+    std::optional<std::uint64_t> extra_guard;
+    std::vector<std::uint64_t> keys;
 
     Region(Value first_instruction, Block join_block)
         : first(first_instruction), start(LLVMGetInstructionParent(first)), join(join_block) {}
@@ -140,10 +147,11 @@ bool collect_region(const FunctionGraph& graph, Region& region, Block block,
     const auto [position, inserted] = visited.try_emplace(block, false);
     if (!inserted) return position->second;
     const auto& successors = graph.successors.at(block);
-    if (successors.empty()) return false;
+    if (successors.empty() &&
+        !(region.field && LLVMIsAUnreachableInst(LLVMGetBasicBlockTerminator(block)))) return false;
     auto inst = block == region.start ? region.first : LLVMGetFirstInstruction(block);
     for (; inst; inst = LLVMGetNextInstruction(inst)) {
-        if (!clonable(inst) || ++region.instructions > limit) return false;
+        if (!clonable(inst, region.field != nullptr) || ++region.instructions > limit) return false;
     }
     region.blocks.push_back(block);
     for (auto successor : successors) {
@@ -429,6 +437,225 @@ std::optional<Region> find_cluster_region(LLVMModuleRef module) {
     return best;
 }
 
+// The pre-folding budget bounds compile time even if no clone simplifies.
+constexpr std::size_t kMaxFieldInstructions = 2048;
+constexpr std::size_t kMaxFieldCopies = 128;
+constexpr std::size_t kFieldBudget = 98304;
+
+struct Field {
+    Value source;
+    std::uint64_t mask;
+    unsigned shift;
+};
+
+std::uint64_t full_mask(Value value) {
+    return UINT64_MAX >> (64 - LLVMGetIntTypeWidth(LLVMTypeOf(value)));
+}
+
+// This analysis is only a profitability hint. Even an unhelpful guess will
+// test the actual bits, not assume that the comparisons are exhaustive.
+std::optional<Field> field_for(Value v) {
+    if (LLVMGetTypeKind(LLVMTypeOf(v)) != LLVMIntegerTypeKind ||
+        LLVMGetIntTypeWidth(LLVMTypeOf(v)) > 64) return {};
+    unsigned offset = 0;
+    auto mask = full_mask(v);
+    while (LLVMIsAInstruction(v) && mask) {
+        auto op = LLVMGetInstructionOpcode(v);
+        if (op == LLVMAnd && LLVMIsAConstantInt(LLVMGetOperand(v, 1))) {
+            mask &= LLVMConstIntGetZExtValue(LLVMGetOperand(v, 1));
+        } else if (op == LLVMLShr && LLVMIsAConstantInt(LLVMGetOperand(v, 1))) {
+            auto shift = LLVMConstIntGetZExtValue(LLVMGetOperand(v, 1));
+            if (shift >= 64 - offset) return {};
+            offset += static_cast<unsigned>(shift);
+            mask <<= shift;
+        } else if (op != LLVMTrunc && op != LLVMZExt) {
+            if (!LLVMIsAPHINode(v) && std::popcount(mask) <= 8) return Field{v, mask, offset};
+            return {};
+        }
+        v = LLVMGetOperand(v, 0);
+        if (LLVMGetIntTypeWidth(LLVMTypeOf(v)) > 64) return {};
+        mask &= full_mask(v);
+    }
+    return {};
+}
+
+unsigned span(std::uint64_t mask) {
+    return static_cast<unsigned>(std::bit_width(mask >> std::countr_zero(mask)));
+}
+
+bool plan_keys(Region& r) {
+    std::uint64_t singles = 0;
+    std::map<std::uint64_t, std::uint64_t> gated;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> patterns;
+    for (auto block : r.blocks) {
+        for (auto i = block == r.start ? r.first : LLVMGetFirstInstruction(block); i;
+             i = LLVMGetNextInstruction(i)) {
+            auto op = LLVMGetInstructionOpcode(i);
+            if (op == LLVMTrunc || op == LLVMAnd) {
+                auto f = field_for(i);
+                if (f && f->source == r.field && std::has_single_bit(f->mask)) singles |= f->mask;
+            }
+            if (op == LLVMSelect && LLVMIsAICmpInst(LLVMGetOperand(i, 0))) {
+                auto cond = LLVMGetOperand(i, 0);
+                const auto pred = LLVMGetICmpPredicate(cond);
+                if ((pred == LLVMIntEQ || pred == LLVMIntNE) && LLVMIsAConstantInt(LLVMGetOperand(cond, 1))) {
+                    auto guard = field_for(LLVMGetOperand(cond, 0));
+                    auto arm = field_for(LLVMGetOperand(i, pred == LLVMIntEQ ? 1 : 2));
+                    if (guard && guard->source == r.field && guard->mask == r.mask &&
+                        arm && arm->source == r.field && !(arm->mask & r.mask)) {
+                        auto key = LLVMConstIntGetZExtValue(LLVMGetOperand(cond, 1)) << guard->shift;
+                        gated[key] |= arm->mask;
+                    }
+                }
+            }
+            if (op != LLVMICmp || !LLVMIsAConstantInt(LLVMGetOperand(i, 1))) continue;
+            auto f = field_for(LLVMGetOperand(i, 0));
+            if (!f || f->source != r.field) continue;
+            if (std::has_single_bit(f->mask)) singles |= f->mask;
+            // Expand a partial test into at most four primary keys.
+            if ((f->mask & ~r.mask) || std::popcount(r.mask ^ f->mask) > 2) continue;
+            patterns.emplace_back(f->mask, LLVMConstIntGetZExtValue(LLVMGetOperand(i, 1)) << f->shift);
+        }
+    }
+    const auto limit = std::min(kMaxFieldCopies, kFieldBudget / (r.instructions + 2));
+    for (auto key = r.mask;; key = (key - 1) & r.mask) {
+        bool match = std::popcount(r.mask) <= 6;
+        for (auto [mask, bits] : patterns) match |= (key & mask) == bits;
+        if (match) r.keys.push_back(key);
+        if (!key) break;
+    }
+    if (r.keys.size() < 2 || r.keys.size() > limit) return false;
+
+    // Several neighbouring single-bit enables often feed a second mux tree.
+    // Pack only disjoint fields whose entire span fits the original integer.
+    singles &= ~r.mask;
+    while (singles) {
+        const auto start = std::countr_zero(singles);
+        const auto len = std::min(std::countr_one(singles >> start), 4);
+        if (len >= 2 && len > std::popcount(r.extra) &&
+            span(r.mask) + static_cast<unsigned>(len) <= LLVMGetIntTypeWidth(LLVMTypeOf(r.field)) &&
+            (r.keys.size() << len) <= limit) {
+            r.extra = ((std::uint64_t{1} << len) - 1) << start;
+        }
+        singles &= singles - 1;
+    }
+    // A gated subdecoder should not multiply unrelated cases.
+    if (!r.extra) {
+        for (auto [key, bits] : gated) {
+            if (std::ranges::find(r.keys, key) == r.keys.end() ||
+                span(bits) < 2 || span(bits) > 6 || std::popcount(bits) <= std::popcount(r.extra) ||
+                span(bits) != static_cast<unsigned>(std::popcount(bits)) ||
+                span(bits) + span(r.mask) > LLVMGetIntTypeWidth(LLVMTypeOf(r.field)) ||
+                r.keys.size() + (std::size_t{1} << span(bits)) - 1 > limit) continue;
+            r.extra = bits;
+            r.extra_guard = key;
+        }
+    }
+    if (r.extra) {
+        const auto primary = std::move(r.keys);
+        r.keys.clear();
+        for (auto k = r.mask | r.extra;; k = (k - 1) & (r.mask | r.extra)) {
+            const auto main = k & r.mask;
+            if (r.extra_guard && main != *r.extra_guard && (k & r.extra)) continue;
+            if (std::ranges::find(primary, main) != primary.end()) r.keys.push_back(k);
+            if (!k) break;
+        }
+    }
+    return true;
+}
+
+std::optional<Region> find_field_region(LLVMModuleRef module) {
+    std::optional<Region> best;
+    for (auto fn = LLVMGetFirstFunction(module); fn; fn = LLVMGetNextFunction(fn)) {
+        if (!LLVMCountBasicBlocks(fn)) continue;
+        const FunctionGraph graph(fn);
+        for (auto block : graph.blocks) {
+            if (graph.predecessors.at(block).size() < 2) continue;
+            std::vector<Field> fields;
+            for (auto i = LLVMGetFirstInstruction(block); i; i = LLVMGetNextInstruction(i)) {
+                if (!LLVMIsAICmpInst(i) || !LLVMIsAConstantInt(LLVMGetOperand(i, 1))) continue;
+                auto field = field_for(LLVMGetOperand(i, 0));
+                if (field && LLVMGetInstructionParent(field->source) == block) fields.push_back(*field);
+            }
+            for (auto field : fields) {
+                if (std::popcount(field.mask) < 2) continue;
+                std::size_t score = 0;
+                for (auto other : fields) {
+                    if (field.source == other.source && !(other.mask & ~field.mask)) ++score;
+                }
+                if (score < 3 || (best && best->controls >= score)) continue;
+                // An early reconvergence would leave the expensive downstream
+                // selectors eager even though the chosen key already fixes them.
+                std::optional<Region> longest;
+                for (auto join : graph.blocks) {
+                    if (block == join) continue;
+                    Region r(LLVMGetNextInstruction(field.source), join);
+                    r.field = field.source;
+                    r.mask = field.mask;
+                    r.controls = score;
+                    std::unordered_map<Block, bool> visited;
+                    if (!collect_region(graph, r, block, visited, kMaxFieldInstructions) ||
+                        r.instructions < 80 || (longest && r.instructions <= longest->instructions) ||
+                        !check_region_boundaries(graph, r, visited) || !r.repeated || r.exits.empty()) continue;
+                    longest = std::move(r);
+                }
+                if (longest && plan_keys(*longest)) best = std::move(longest);
+            }
+        }
+    }
+    return best;
+}
+
+// A loop latch can contain the final muxes and the stop condition. Leave
+// its terminator (and thus all successor PHI predecessor identities) in place.
+bool extend_region(Region& region, LLVMContextRef context) {
+    auto join = region.join;
+    auto fn = LLVMGetBasicBlockParent(join);
+    const FunctionGraph graph(fn);
+    if (graph.predecessors.at(join).size() != region.exits.size()) return true;
+    const auto term = LLVMGetBasicBlockTerminator(join);
+    auto end = LLVMGetFirstInstruction(join);
+    auto length = region.instructions + 1;
+    while (end != term && clonable(end, true)) {
+        if (++length > kMaxFieldInstructions || (length + 2) * region.keys.size() > kFieldBudget) return true;
+        end = LLVMGetNextInstruction(end);
+    }
+    if (end == LLVMGetFirstInstruction(join) || LLVMIsAPHINode(end)) return true;
+    for (auto use = LLVMGetFirstUse(LLVMBasicBlockAsValue(join)); use; use = LLVMGetNextUse(use)) {
+        if (LLVMIsABlockAddress(LLVMGetUser(use))) return true;
+    }
+    auto tail = LLVMInsertBasicBlockInContext(context, join, "field.tail");
+    for (auto pred : region.exits) {
+        auto branch = LLVMGetBasicBlockTerminator(pred);
+        for (unsigned k = 0; k < LLVMGetNumSuccessors(branch); ++k) {
+            if (LLVMGetSuccessor(branch, k) == join) LLVMSetSuccessor(branch, k, tail);
+        }
+    }
+    auto b = LLVMCreateBuilderInContext(context);
+    LLVMPositionBuilderAtEnd(b, tail);
+    for (auto inst = LLVMGetFirstInstruction(join); inst != end;) {
+        auto next = LLVMGetNextInstruction(inst);
+        LLVMInstructionRemoveFromParent(inst);
+        LLVMInsertIntoBuilder(b, inst);
+        inst = next;
+    }
+    LLVMBuildBr(b, join);
+    LLVMDisposeBuilder(b);
+    Region fresh(region.first, join);
+    std::unordered_map<Block, bool> visited;
+    FunctionGraph updated(fn);
+    fresh.field = region.field;
+    if (!collect_region(updated, fresh, fresh.start, visited, kMaxFieldInstructions) ||
+        !check_region_boundaries(updated, fresh, visited)) return false;
+    fresh.mask = region.mask;
+    fresh.extra = region.extra;
+    fresh.extra_guard = region.extra_guard;
+    fresh.keys = region.keys;
+    fresh.controls = region.controls;
+    region = std::move(fresh);
+    return true;
+}
+
 struct Version {
     std::unordered_map<Block, Block> blocks;
     std::unordered_map<Value, Value> values;
@@ -466,7 +693,27 @@ void specialize(const Region& region, LLVMContextRef context) {
     const auto first = region.first;
     LLVMPositionBuilderBefore(builder, first);
     Value selector;
-    if (region.cluster) {
+    Value residual = nullptr;
+    Value ungated = nullptr;
+    if (region.field) {
+        // The dispatch and the residual must see the same value even for undef.
+        auto frozen = LLVMBuildFreeze(builder, region.field, "field.frozen");
+        auto literal = [ty = LLVMTypeOf(frozen)](std::uint64_t n) { return LLVMConstInt(ty, n, false); };
+        selector = LLVMBuildAnd(builder, frozen, literal(region.mask), "field.key");
+        if (region.extra) {
+            auto part = LLVMBuildAnd(builder, frozen, literal(region.extra), "field.extra");
+            auto low = LLVMBuildLShr(builder, selector, literal(std::countr_zero(region.mask)), "field.low");
+            auto high = LLVMBuildLShr(builder, part, literal(std::countr_zero(region.extra)), "field.high");
+            auto shifted = LLVMBuildShl(builder, high, literal(span(region.mask)), "field.shift");
+            if (region.extra_guard) {
+                auto match = LLVMBuildICmp(builder, LLVMIntEQ, selector, literal(*region.extra_guard), "field.enable");
+                shifted = LLVMBuildSelect(builder, match, shifted, literal(0), "field.enabled");
+                ungated = LLVMBuildAnd(builder, frozen, literal(~region.mask), "field.ungated");
+            }
+            selector = LLVMBuildOr(builder, low, shifted, "field.id");
+        }
+        residual = LLVMBuildAnd(builder, frozen, literal(~(region.mask | region.extra)), "field.rest");
+    } else if (region.cluster) {
         const auto& cluster = *region.cluster;
         // Freeze the dispatch input once. Each version substitutes only the proven comparisons.
         auto frozen = LLVMBuildFreeze(builder, cluster.source, "decoder.cluster.frozen");
@@ -484,13 +731,20 @@ void specialize(const Region& region, LLVMContextRef context) {
     std::vector<Version> versions;
     std::vector<Values> case_keys;
     std::unordered_map<Value, Value> default_values;
-    const auto clone_version = [&](Version version, const std::string& prefix, Values keys) {
+    const auto clone_version = [&](Version version, const std::string& prefix, Values keys,
+                                   std::uint64_t specialization = 0) {
         for (auto block : region.blocks) {
             const auto label = block == region.start ? prefix
                 : prefix + "." + name(LLVMBasicBlockAsValue(block));
             auto clone = LLVMAppendBasicBlockInContext(context, function, label.c_str());
             version.blocks.emplace(block, clone);
             LLVMPositionBuilderAtEnd(builder, clone);
+            if (block == region.start && region.field) {
+                auto bits = LLVMConstInt(LLVMTypeOf(selector), specialization, false);
+                bool skip_extra = region.extra_guard && (specialization & region.mask) != *region.extra_guard;
+                auto value = LLVMBuildOr(builder, skip_extra ? ungated : residual, bits, "field.specialized");
+                version.values.emplace(region.field, value);
+            }
             for (auto inst = block == region.start ? first : LLVMGetFirstInstruction(block);
                  inst; inst = LLVMGetNextInstruction(inst)) {
                 if (version.values.contains(inst)) continue;
@@ -505,7 +759,7 @@ void specialize(const Region& region, LLVMContextRef context) {
             }
         }
         for (const auto& [original, copy] : version.values) {
-            if (!LLVMIsAInstruction(copy)) continue;
+            if (original == region.field || !LLVMIsAInstruction(copy)) continue;
             if (LLVMIsAPHINode(original)) copy_incoming(copy, original, version);
             else {
                 for (int i = 0; i < LLVMGetNumOperands(copy); ++i) {
@@ -516,7 +770,18 @@ void specialize(const Region& region, LLVMContextRef context) {
         versions.push_back(std::move(version));
         case_keys.push_back(std::move(keys));
     };
-    if (region.cluster) {
+    if (region.field) {
+        for (auto bits : region.keys) {
+            auto key = bits;
+            if (region.extra) {
+                auto low = (bits & region.mask) >> std::countr_zero(region.mask);
+                auto high = (bits & region.extra) >> std::countr_zero(region.extra);
+                key = low | (high << span(region.mask));
+            }
+            clone_version(Version{}, "field." + std::to_string(key),
+                          {LLVMConstInt(LLVMTypeOf(selector), key, false)}, bits);
+        }
+    } else if (region.cluster) {
         const auto& cluster = *region.cluster;
         for (const auto& [outcomes, keys] : cluster.classes) {
             Version version;
@@ -628,11 +893,13 @@ void specialize(const Region& region, LLVMContextRef context) {
 std::optional<DecoderDispatchReport> version_decoder_dispatch(LLVMModuleRef module,
                                                               DecoderDispatchMode mode) {
     if (mode == DecoderDispatchMode::Off) return std::nullopt;
-    const auto region = mode == DecoderDispatchMode::Clustered ? find_cluster_region(module)
-                                                               : find_region(module);
+    auto region = mode == DecoderDispatchMode::Field ? find_field_region(module) :
+                  mode == DecoderDispatchMode::Clustered ? find_cluster_region(module) : find_region(module);
     if (!region) return std::nullopt;
+    if (region->field && !extend_region(*region, LLVMGetModuleContext(module))) return std::nullopt;
     specialize(*region, LLVMGetModuleContext(module));
-    const auto cases = region->cluster ? region->cluster->classes.size() - 1 : region->cases.size();
+    const auto cases = region->field ? region->keys.size() :
+                       region->cluster ? region->cluster->classes.size() - 1 : region->cases.size();
     return DecoderDispatchReport{cases, region->controls, cases * region->instructions,
                                  region->cluster ? region->cluster->tests.size() : 0};
 }

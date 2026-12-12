@@ -229,7 +229,8 @@ extern "C" const char* simplexc_compile_with_options(
     cg::Program prog(hir, codegen_options);
     prog.build();
     auto dispatch = cg::DecoderDispatchMode::Off;
-    if (compile_options & SIMPLEXC_CLUSTERED_DECODER_DISPATCH) dispatch = cg::DecoderDispatchMode::Clustered;
+    if (compile_options & SIMPLEXC_FIELD_DISPATCH) dispatch = cg::DecoderDispatchMode::Field;
+    else if (compile_options & SIMPLEXC_CLUSTERED_DECODER_DISPATCH) dispatch = cg::DecoderDispatchMode::Clustered;
     else if (compile_options & SIMPLEXC_DECODER_DISPATCH) dispatch = cg::DecoderDispatchMode::Single;
     cg::BitLaneReport bit_lane_report{};
     const bool recover_bit_lanes = (compile_options & SIMPLEXC_RECOVER_BIT_LANES) != 0;

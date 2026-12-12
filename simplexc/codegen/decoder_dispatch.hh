@@ -7,7 +7,7 @@
 
 namespace simplexc::codegen {
 
-enum class DecoderDispatchMode { Off, Single, Clustered };
+enum class DecoderDispatchMode { Off, Single, Clustered, Field };
 
 struct DecoderDispatchReport {
     std::size_t cases;

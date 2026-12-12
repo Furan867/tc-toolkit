@@ -280,6 +280,7 @@ class SteamDeployTest(unittest.TestCase):
         process = self.launch_fixture(self.exe, self.active)
         for profile, compiler, hir, decoder in (
             ("general", "ours_with_fallback", "on", "on"),
+            ("fast-tick", "ours_with_fallback", "on", "on"),
             ("host-bmi", "ours_with_fallback", "on", "on"),
             ("clustered-selection", "ours_with_fallback", "on", "on"),
             ("decoder-selection", "ours_with_fallback", "on", "on"),
@@ -294,13 +295,16 @@ class SteamDeployTest(unittest.TestCase):
                     self.assertEqual(steam_deploy._read_opt_value(self.ini, key), hir)
                 self.assertEqual(steam_deploy._read_opt_value(self.ini, "decoder_dispatch"), decoder)
                 self.assertEqual(steam_deploy._read_opt_value(self.ini, "selection_networks"),
-                                 "on" if profile in ("decoder-selection", "clustered-selection", "host-bmi", "general") else "off")
+                                 "on" if profile in ("decoder-selection", "clustered-selection", "host-bmi",
+                                                     "general", "fast-tick") else "off")
                 self.assertEqual(steam_deploy._read_opt_value(self.ini, "clustered_decoder_dispatch"),
-                                 "on" if profile in ("clustered-selection", "host-bmi", "general") else "off")
+                                 "on" if profile in ("clustered-selection", "host-bmi", "general", "fast-tick") else "off")
                 self.assertEqual(steam_deploy._read_opt_value(self.ini, "recover_bit_lanes"),
                                  "on" if profile == "general" else "off")
                 self.assertEqual(steam_deploy._read_opt_value(self.ini, "host_bmi_codegen"),
-                                 "on" if profile in ("general", "host-bmi") else "off")
+                                 "on" if profile in ("general", "host-bmi", "fast-tick") else "off")
+                self.assertEqual(steam_deploy._read_opt_value(self.ini, "field_dispatch"),
+                                 "on" if profile == "fast-tick" else "off")
                 self.assertEqual(steam_deploy._read_opt_value(self.ini, "rewrite"), "off")
                 self.assertTrue(self.ini.read_bytes().endswith(
                     b"legacy = \xe9\r\n[other]\r\ncompiler = untouched\r\n"

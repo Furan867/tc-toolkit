@@ -38,7 +38,7 @@ _RECEIPT = "deployment.json"
 _Digests = dict[str, str | None]
 _HIR_KEYS = ("exclusive_buses", "fold_bit_broadcasts", "division_demand", "multiply_demand")
 _CONFIGURATIONS = ("ref", "four", "four-decoder", "decoder-selection", "clustered-selection",
-                   "host-bmi", "general")
+                   "host-bmi", "general", "fast-tick")
 
 
 @dataclass(frozen=True)
@@ -193,13 +193,14 @@ def configure(install: SteamInstall, profile: str) -> None:
     ours = profile != "ref"
     options = {"compiler": "ours_with_fallback" if ours else "ref", "rewrite": "off"}
     options.update({key: "on" if ours else "off" for key in _HIR_KEYS})
-    clustered = profile in ("clustered-selection", "host-bmi", "general")
+    clustered = profile in ("clustered-selection", "host-bmi", "general", "fast-tick")
     selection = clustered or profile == "decoder-selection"
     options["decoder_dispatch"] = "on" if selection or profile == "four-decoder" else "off"
     options["selection_networks"] = "on" if selection else "off"
     options["clustered_decoder_dispatch"] = "on" if clustered else "off"
     options["recover_bit_lanes"] = "on" if profile == "general" else "off"
-    options["host_bmi_codegen"] = "on" if profile in ("host-bmi", "general") else "off"
+    options["host_bmi_codegen"] = "on" if profile in ("host-bmi", "general", "fast-tick") else "off"
+    options["field_dispatch"] = "on" if profile == "fast-tick" else "off"
     if ours:
         options["stdlib"] = "on"
     after = _set_ini_options(before, options)

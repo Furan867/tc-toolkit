@@ -2649,6 +2649,10 @@ std::vector<uint8_t> Program::emit_object(DecoderDispatchMode dispatch, DecoderD
     if (!tm->run_passes(code, "default<O2>", &err)) throw CompileError{Responsibility::OurBug, Stage::Codegen, Span{}, err};
     if (dispatch != DecoderDispatchMode::Off) {
         auto versioned = version_decoder_dispatch(code, dispatch);
+        if (!versioned && dispatch == DecoderDispatchMode::Field) {
+            dispatch = DecoderDispatchMode::Clustered;
+            versioned = version_decoder_dispatch(code, dispatch);
+        }
         if (!versioned && dispatch == DecoderDispatchMode::Clustered) {
             versioned = version_decoder_dispatch(code);
         }

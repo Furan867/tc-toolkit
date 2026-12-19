@@ -11,6 +11,33 @@
  * 一旦编成 C++ 修饰名（`_Z…`）就再也对不上。
  * 未定义的符号（这里是 `ExitThread`）由外部解析 → 汇编器造 `movabs rax,imm64 ; jmp rax` 桩。
  */
+#ifdef __linux__
+
+extern "C" void* tc_posix_mmap_alloc(unsigned long long bytes);
+extern "C" void tc_posix_thread_exit(unsigned int code);
+
+extern "C" void thread_exit(void) {
+    tc_posix_thread_exit(0);
+    __builtin_unreachable();
+}
+
+extern "C" void* tc_array_alloc(unsigned long long count, unsigned long long elem_bytes) {
+    const unsigned long long payload = count * elem_bytes;
+    auto* p = static_cast<unsigned char*>(tc_posix_mmap_alloc(8 + payload));
+    if (p == nullptr) return nullptr;
+
+    const unsigned long long header = count << 16;
+    for (unsigned i = 0; i < 8; ++i) p[i] = static_cast<unsigned char>((header >> (8 * i)) & 0xFFu);
+    volatile unsigned char* z = p + 8;
+    for (unsigned long long i = 0; i < payload; ++i) z[i] = 0;
+    return p + 8;
+}
+
+extern "C" unsigned long long tc_spike_mark(unsigned long long) {
+    return 0;
+}
+
+#else
 #include <windows.h>
 
 extern "C" void thread_exit(void) {
@@ -71,3 +98,4 @@ extern "C" unsigned long long tc_spike_mark(unsigned long long tag) {
     CloseHandle(h);
     return ok ? (unsigned long long)wrote : 0;
 }
+#endif

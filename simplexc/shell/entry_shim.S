@@ -27,6 +27,13 @@
         .globl  __tc_entry
         .p2align 4
 __tc_entry:
+#ifdef __linux__
+        andq    $-16, %rsp              /* 对齐到 16：进来时是 jmp，不保证 ABI 对齐 */
+        call    tc_main
+        xorl    %edi, %edi              /* 兜底：程序根不该返回 */
+        call    thread_exit
+        hlt
+#else
         andq    $-16, %rsp              /* 对齐到 16：进来时是 jmp，不保证 ABI 对齐 */
         subq    $32, %rsp               /* 影子空间；call 时 rsp ≡ 0 (mod 16) */
         call    tc_main
@@ -50,3 +57,4 @@ ___chkstk_ms:
 2:      popq    %rax
         popq    %rcx
         ret
+#endif

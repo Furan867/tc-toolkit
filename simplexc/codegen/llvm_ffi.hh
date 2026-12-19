@@ -30,10 +30,17 @@
 namespace simplexc {
 
 /* 接口 §7：三元组与 DataLayout 与 `docs/facts.md` 记的值逐字符一致（改一处就换目标 ABI）。 */
+#ifdef __linux__
+inline constexpr const char* kTriple = "x86_64-pc-linux-gnu";
+inline constexpr const char* kDataLayout =
+    "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-"
+    "f80:128-n8:16:32:64-S128";
+#else
 inline constexpr const char* kTriple = "x86_64-pc-windows-gnu";
 inline constexpr const char* kDataLayout =
     "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-"
     "f80:128-n8:16:32:64-S128";
+#endif
 
 /* X86 的四个 Initialize。重复调用无害（LLVM 内部只登记一次）。 */
 void init_native_target();

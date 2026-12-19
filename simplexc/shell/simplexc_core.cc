@@ -13,7 +13,15 @@
  */
 #include "simplexc_core.h"
 
+#ifdef __linux__
+#include <dlfcn.h>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#else
 #include <windows.h>
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -27,7 +35,9 @@
 #include <vector>
 
 #include "assemble/assemble.hh"
+#ifndef __linux__
 #include "cli/win32_export.hh"
+#endif
 #include "codegen/codegen.hh"
 #include "codegen/module_build.hh"
 #include "codegen/module_source.hh"
@@ -89,13 +99,114 @@ constexpr std::size_t kHeaderBytes = 8;
 std::string g_stdlib_prefix;
 bool g_stdlib_ready = false;
 
+#ifdef __linux__
+extern "C" {
+
+static void tc_posix_thread_exit(uint32_t) {
+  pthread_exit(nullptr);
+}
+
+static void tc_posix_exit_process(uint32_t code) { _exit(static_cast<int>(code)); }
+
+static void tc_posix_sleep_ms(uint32_t ms) {
+  if (ms == 0) return;
+  struct timespec ts;
+  ts.tv_sec = ms / 1000;
+  ts.tv_nsec = static_cast<long>(ms % 1000) * 1000000L;
+  nanosleep(&ts, nullptr);
+}
+
+static void tc_posix_write(const void* ptr, uint32_t len) {
+  if (ptr == nullptr || len == 0) return;
+  (void)write(STDOUT_FILENO, ptr, static_cast<size_t>(len));
+}
+
+static void* tc_posix_mmap_alloc(uint64_t bytes) {
+  if (bytes == 0) bytes = 1;
+  void* p = mmap(nullptr, static_cast<size_t>(bytes), PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  return (p == MAP_FAILED) ? nullptr : p;
+}
+
+static void* tc_posix_virtual_alloc(void* addr, uint64_t length, uint32_t alloc_type,
+                                    uint32_t protect) {
+  if (length == 0) return nullptr;
+  int prot = (protect == 1) ? PROT_NONE : (PROT_READ | PROT_WRITE);
+  if (addr != nullptr && (alloc_type & 4096u) != 0 && (alloc_type & 8192u) == 0) {
+    mprotect(addr, static_cast<size_t>(length), prot);
+    return addr;
+  }
+  void* p = mmap(addr, static_cast<size_t>(length), prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  return (p == MAP_FAILED) ? nullptr : p;
+}
+
+static void tc_posix_virtual_free(void* addr, uint64_t length, uint32_t) {
+  if (addr == nullptr || length == 0) return;
+  (void)munmap(addr, static_cast<size_t>(length));
+}
+
+static void tc_posix_filetime(uint64_t* out) {
+  if (out == nullptr) return;
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  *out = static_cast<uint64_t>(ts.tv_sec) * 10000000ULL +
+         static_cast<uint64_t>(ts.tv_nsec) / 100ULL + 116444736000000000ULL;
+}
+
+}  // extern "C"
+
+class HostResolver : public tc::ExternResolver {
+ public:
+  bool resolve(std::string_view symbol, uint64_t& addr) override {
+    if (symbol.rfind("__imp_", 0) == 0) symbol.remove_prefix(6);
+    if (symbol == "ExitThread" || symbol == "tc_posix_thread_exit") {
+      addr = reinterpret_cast<uint64_t>(&tc_posix_thread_exit);
+      return true;
+    }
+    if (symbol == "ExitProcess") {
+      addr = reinterpret_cast<uint64_t>(&tc_posix_exit_process);
+      return true;
+    }
+    if (symbol == "Sleep") {
+      addr = reinterpret_cast<uint64_t>(&tc_posix_sleep_ms);
+      return true;
+    }
+    if (symbol == "_write") {
+      addr = reinterpret_cast<uint64_t>(&tc_posix_write);
+      return true;
+    }
+    if (symbol == "_virtual_alloc" || symbol == "VirtualAlloc") {
+      addr = reinterpret_cast<uint64_t>(&tc_posix_virtual_alloc);
+      return true;
+    }
+    if (symbol == "_virtual_free" || symbol == "VirtualFree") {
+      addr = reinterpret_cast<uint64_t>(&tc_posix_virtual_free);
+      return true;
+    }
+    if (symbol == "_get_system_time_precise_as_file_time" ||
+        symbol == "GetSystemTimePreciseAsFileTime") {
+      addr = reinterpret_cast<uint64_t>(&tc_posix_filetime);
+      return true;
+    }
+    if (symbol == "tc_posix_mmap_alloc") {
+      addr = reinterpret_cast<uint64_t>(&tc_posix_mmap_alloc);
+      return true;
+    }
+    std::string name(symbol);
+    void* p = dlsym(RTLD_DEFAULT, name.c_str());
+    if (p == nullptr) return false;
+    addr = reinterpret_cast<uint64_t>(p);
+    return true;
+  }
+};
+#else
 /* 与 CLI 同一份查表（`cli/win32_export.hh`：kernel32 → ucrtbase → msvcrt），`__imp_X` 的剥法与
  * 模块顺序都只在那边定义。
  *
  * 为什么调 `find_export` 而不是 `resolve_win32_export`：后者失败时会往 stderr 打「查过哪些模块」，
  * 而壳在游戏进程里跑，stderr 进的是 hook.log —— 那是唯一一份记录型日志，多一行就多一处噪声。
  * 壳的失败信息已经由 `assemble()` 的 `res.detail`（符号名）经 `[simplexc] 装配失败：…` 报出。 */
-class Win32Resolver : public tc::ExternResolver {
+class HostResolver : public tc::ExternResolver {
  public:
   bool resolve(std::string_view symbol, uint64_t& addr) override {
     std::string looked; /* `find_export` 的出参，静默路径上用不上 */
@@ -106,6 +217,7 @@ class Win32Resolver : public tc::ExternResolver {
     return true;
   }
 };
+#endif
 
 /* 装配的三个输入，顺序与 CLI 一致（模块 COFF + shim + runtime）。
    后两个是构建期嵌进 DLL 的字节 —— 游戏进程里没有 simplexc/build/objs/。 */
@@ -237,7 +349,7 @@ extern "C" const char* simplexc_compile_with_options(
     std::vector<uint8_t> module_obj = prog.emit_object(dispatch, nullptr,
                                                        recover_bit_lanes ? &bit_lane_report : nullptr);
 
-    Win32Resolver resolver;
+    HostResolver resolver;
     tc::AsmResult assembled = tc::assemble(assemble_inputs(std::move(module_obj)), "__tc_entry",
                                            resolver);
     if (assembled.status != tc::AsmStatus::Ok) {

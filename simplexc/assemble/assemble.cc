@@ -26,12 +26,15 @@ enum Rel : uint16_t {
     REL_ADDR32NB = 0x03,
     REL_REL32 = 0x04,      /* 到 REL32_5 = 0x09 */
     REL_REL32_5 = 0x09,
+    REL_ELF_PC32 = 0x100,  /* ELF R_X86_64_PC32 / R_X86_64_PLT32: S + A - P */
 };
 
 struct Reloc {
     uint32_t offset = 0;
     uint32_t sym = 0;
     uint16_t type = 0;
+    int64_t addend = 0;
+    bool explicit_addend = false;
 };
 
 struct Section {
@@ -46,8 +49,9 @@ struct Section {
 struct Sym {
     std::string name;
     int32_t sec = 0;                    /* 1 基；0 = 未定义；-1 = 绝对值；-2 = 调试 */
-    uint32_t value = 0;
+    uint64_t value = 0;
     uint8_t sclass = 0;
+    bool is_global = true;
 };
 
 struct Obj {
@@ -156,6 +160,123 @@ bool parse_coff(const ObjectFile& f, Obj& o, std::string& err) {
     return true;
 }
 
+bool parse_elf64(const ObjectFile& f, Obj& o, std::string& err) {
+    const std::vector<uint8_t>& b = f.bytes;
+    if (b.size() < 64) { err = "不足 64 字节，不是 ELF64"; return false; }
+    if (b[0] != 0x7F || b[1] != 'E' || b[2] != 'L' || b[3] != 'F') { err = "不是 ELF"; return false; }
+    if (b[4] != 2 || b[5] != 1) { err = "只支持小端 ELF64"; return false; }
+    if (r16(&b[18]) != 62) { err = "machine 不是 EM_X86_64(62)"; return false; }
+
+    const uint64_t shoff = r64(&b[40]);
+    const uint32_t shentsize = r16(&b[58]);
+    const uint32_t shnum = r16(&b[60]);
+    const uint32_t shstrndx = r16(&b[62]);
+    if (shnum == 0 || shentsize < 64) { err = "ELF 节头表无效"; return false; }
+    if (shoff + uint64_t(shnum) * shentsize > b.size()) { err = "ELF 节头表越界"; return false; }
+    if (shstrndx >= shnum) { err = "ELF shstrndx 越界"; return false; }
+
+    auto shdr = [&](uint32_t idx) -> const uint8_t* {
+        return &b[shoff + uint64_t(idx) * shentsize];
+    };
+    const uint8_t* shstr_hdr = shdr(shstrndx);
+    const uint64_t shstr_off = r64(shstr_hdr + 24);
+    const uint64_t shstr_sz = r64(shstr_hdr + 32);
+    if (shstr_off + shstr_sz > b.size()) { err = "ELF shstrtab 越界"; return false; }
+
+    o.name = f.name;
+    o.secs.resize(shnum);
+    uint32_t symtab_idx = UINT32_MAX;
+    for (uint32_t i = 0; i < shnum; i++) {
+        const uint8_t* sh = shdr(i);
+        const uint32_t name_off = r32(sh + 0);
+        const uint32_t sh_type = r32(sh + 4);
+        const uint64_t sh_offset = r64(sh + 24);
+        const uint64_t sh_size = r64(sh + 32);
+        const uint64_t sh_align = r64(sh + 48);
+
+        Section& s = o.secs[i];
+        if (i > 0 && name_off < shstr_sz) {
+            read_cstr(b, shstr_off + name_off, s.name);
+        }
+        s.size = sh_size;
+        s.align = sh_align > 0 ? uint32_t(sh_align) : 1u;
+        if (sh_type == 2) symtab_idx = i;  /* SHT_SYMTAB */
+        if (sh_type != 8 && sh_type != 0 && sh_size > 0) {  /* not SHT_NOBITS / SHT_NULL */
+            if (sh_offset + sh_size > b.size()) { err = "ELF 节内容越界：" + s.name; return false; }
+            s.data.assign(b.begin() + sh_offset, b.begin() + sh_offset + sh_size);
+        }
+    }
+
+    if (symtab_idx != UINT32_MAX) {
+        const uint8_t* sym_sh = shdr(symtab_idx);
+        const uint64_t sym_off = r64(sym_sh + 24);
+        const uint64_t sym_sz = r64(sym_sh + 32);
+        const uint32_t str_idx = r32(sym_sh + 40);
+        const uint64_t entsz = r64(sym_sh + 56) ? r64(sym_sh + 56) : 24u;
+        if (str_idx >= shnum) { err = "ELF symtab strtab 越界"; return false; }
+        const uint8_t* str_sh = shdr(str_idx);
+        const uint64_t str_off = r64(str_sh + 24);
+        const uint64_t str_sz = r64(str_sh + 32);
+        if (sym_off + sym_sz > b.size() || str_off + str_sz > b.size()) {
+            err = "ELF 符号表越界";
+            return false;
+        }
+        const uint64_t nsym = sym_sz / entsz;
+        o.syms.reserve(nsym);
+        for (uint64_t i = 0; i < nsym; i++) {
+            const uint8_t* sp = &b[sym_off + i * entsz];
+            const uint32_t st_name = r32(sp + 0);
+            const uint8_t st_info = sp[4];
+            const uint16_t st_shndx = uint16_t(r16(sp + 6));
+            const uint64_t st_value = r64(sp + 8);
+            const uint8_t bind = st_info >> 4;
+            const uint8_t type = st_info & 0xF;
+
+            Sym s;
+            if (st_name != 0 && st_name < str_sz) {
+                read_cstr(b, str_off + st_name, s.name);
+            } else if (type == 3 && st_shndx < shnum) {  /* STT_SECTION */
+                s.name = o.secs[st_shndx].name;
+            }
+            s.value = st_value;
+            if (st_shndx == 0) s.sec = 0;
+            else if (st_shndx >= 0xFF00) s.sec = -1;
+            else s.sec = int32_t(st_shndx) + 1;
+            s.is_global = (bind != 0);
+            o.syms.push_back(std::move(s));
+        }
+    }
+
+    for (uint32_t i = 0; i < shnum; i++) {
+        const uint8_t* sh = shdr(i);
+        const uint32_t sh_type = r32(sh + 4);
+        if (sh_type != 4) continue;  /* SHT_RELA */
+        const uint64_t rel_off = r64(sh + 24);
+        const uint64_t rel_sz = r64(sh + 32);
+        const uint32_t target_sec = r32(sh + 44);
+        const uint64_t entsz = r64(sh + 56) ? r64(sh + 56) : 24u;
+        if (target_sec >= shnum) continue;
+        if (rel_off + rel_sz > b.size()) { err = "ELF RELA 越界"; return false; }
+        const uint64_t nrel = rel_sz / entsz;
+        for (uint64_t r = 0; r < nrel; r++) {
+            const uint8_t* rp = &b[rel_off + r * entsz];
+            const uint64_t r_offset = r64(rp + 0);
+            const uint64_t r_info = r64(rp + 8);
+            const int64_t r_addend = static_cast<int64_t>(r64(rp + 16));
+            const uint32_t sym = uint32_t(r_info >> 32);
+            const uint32_t rtype = uint32_t(r_info & 0xFFFFFFFFu);
+            if (rtype == 0) continue;  /* R_X86_64_NONE */
+            uint16_t mapped = 0xFFFF;
+            if (rtype == 1) mapped = REL_ADDR64;                           /* R_X86_64_64 */
+            else if (rtype == 2 || rtype == 4) mapped = REL_ELF_PC32;      /* PC32 / PLT32 */
+            else mapped = uint16_t(0x200 + (rtype & 0xFF));
+            o.secs[target_sec].relocs.push_back(
+                Reloc{uint32_t(r_offset), sym, mapped, r_addend, true});
+        }
+    }
+    return true;
+}
+
 /* -------------------------------------------------------------- 节的归并类 */
 
 enum class Cls { Text, RData, Data, Bss, Drop };
@@ -165,7 +286,7 @@ Cls classify(const std::string& n) {
     if (n.find("$zzz") != std::string::npos) return Cls::Drop;
     if (n.rfind(".comment", 0) == 0 || n.rfind(".note", 0) == 0) return Cls::Drop;
     if (n.rfind(".text", 0) == 0) return Cls::Text;
-    if (n.rfind(".rdata", 0) == 0) return Cls::RData;
+    if (n.rfind(".rdata", 0) == 0 || n.rfind(".rodata", 0) == 0) return Cls::RData;
     if (n.rfind(".data", 0) == 0) return Cls::Data;
     if (n.rfind(".bss", 0) == 0) return Cls::Bss;
     /* .pdata/.xdata 是 unwind（含 ADDR32NB），.debug* / .drectve / .llvm_addrsig 是元数据 */
@@ -218,7 +339,9 @@ AsmResult assemble(const std::vector<ObjectFile>& objs,
     for (const ObjectFile& f : objs) {
         Obj o;
         std::string err;
-        if (!parse_coff(f, o, err)) {
+        const bool is_elf = f.bytes.size() >= 4 && f.bytes[0] == 0x7F && f.bytes[1] == 'E' &&
+                            f.bytes[2] == 'L' && f.bytes[3] == 'F';
+        if (!(is_elf ? parse_elf64(f, o, err) : parse_coff(f, o, err))) {
             res.status = AsmStatus::BadObject;
             res.detail = f.name + "：" + err;
             return res;
@@ -292,7 +415,7 @@ AsmResult assemble(const std::vector<ObjectFile>& objs,
             sym_addr[i][k] = a;
             /* 节符号（`.text`/`.data`/`.bss`…）与 `@feat.00` 每个目标文件都有一份，
                但它们不是真正的链接符号—— 放进全局表会被当成重复定义。 */
-            if (!s.name.empty() && s.name[0] != '.' && s.name[0] != '@') {
+            if (s.is_global && !s.name.empty() && s.name[0] != '.' && s.name[0] != '@') {
                 auto it = defined.find(s.name);
                 if (it != defined.end() && it->second != a) {
                     res.status = AsmStatus::BadObject;
@@ -415,7 +538,8 @@ AsmResult assemble(const std::vector<ObjectFile>& objs,
             if (base == UINT64_MAX) continue;                 /* 丢弃的节连同它的重定位一起丢 */
             for (const Reloc& r : sec.relocs) {
                 res.reloc_count++;
-                if (r.type != REL_ADDR64 && (r.type < REL_REL32 || r.type > REL_REL32_5)) {
+                if (r.type != REL_ADDR64 && r.type != REL_ELF_PC32 &&
+                    (r.type < REL_REL32 || r.type > REL_REL32_5)) {
                     char buf[128];
                     std::snprintf(buf, sizeof buf, "%s+0x%X 的重定位类型 0x%X 不支持",
                                   sec.name.c_str(), r.offset, unsigned(r.type));
@@ -453,30 +577,33 @@ AsmResult assemble(const std::vector<ObjectFile>& objs,
                     return res;
                 }
                 if (r.type == REL_ADDR64) {
-                    /* 兜底分支：参考产物里没有 ADDR64，正常路径是「switch 查表走**相对表**」——
-                       `@switch.table.rel = [N x i32]` + `llvm.load.relative` 降成
-                       `lea table(%rip) ; movslq (%rt,%ri,4) ; add %rt`，表在 `.text` 内、零重定位。
-                       真出了 ADDR64 就说明有指针常量被摊成了绝对表（LLVM 用「节符号 + 偏置」的
-                       8 字节写法，如 `@.rdata + 0x38`）：这里补进去的只是 **blob 内偏移**，运行期
-                       没有基址可加，产物装得出但跑不了（142 踩过）。
-                       留着它只为「装得出来、偏移填对」，好让症状落到运行期而不是卡在装配。 */
-                    const uint64_t value = target + r64(payload.data() + site);
+                    const uint64_t add =
+                        r.explicit_addend ? uint64_t(r.addend) : r64(payload.data() + site);
+                    const uint64_t value = target + add;
                     write_le64(payload.data() + site, value);
                     continue;
                 }
-                /* COFF 的 addend **是有符号的**：GCC 会用 -1 表示「字面量地址减一」的偏置
-                   （它的复制循环再从 +1 读回），当无符号算会直接溢出 ±2GB。 */
-                int32_t addend = int32_t(r32(payload.data() + site));
-                /* COFF：值 = S + A - (P + 4 + n)，n 由 REL32_n 变体给出 */
-                int64_t delta = int64_t(target) + int64_t(addend) -
-                                int64_t(site + 4 + (r.type - REL_REL32));
+                int64_t delta = 0;
+                int64_t addend = 0;
+                if (r.type == REL_ELF_PC32) {
+                    addend = r.addend;
+                    delta = int64_t(target) + addend - int64_t(site);
+                } else {
+                    /* COFF 的 addend **是有符号的**：GCC 会用 -1 表示「字面量地址减一」的偏置
+                       （它的复制循环再从 +1 读回），当无符号算会直接溢出 ±2GB。 */
+                    addend = int32_t(r32(payload.data() + site));
+                    /* COFF：值 = S + A - (P + 4 + n)，n 由 REL32_n 变体给出 */
+                    delta = int64_t(target) + addend -
+                            int64_t(site + 4 + (r.type - REL_REL32));
+                }
                 if (delta < INT32_MIN || delta > INT32_MAX) {
                     char buf[256];
                     std::snprintf(buf, sizeof buf,
                                   "%s+0x%X 的 REL32 超出 ±2GB：符号 %s target=0x%llX "
-                                  "site=0x%llX addend=%d",
+                                  "site=0x%llX addend=%lld",
                                   sec.name.c_str(), r.offset, nm.c_str(),
-                                  (unsigned long long)target, (unsigned long long)site, addend);
+                                  (unsigned long long)target, (unsigned long long)site,
+                                  (long long)addend);
                     res.status = AsmStatus::UnsupportedReloc;
                     res.detail = buf;
                     return res;

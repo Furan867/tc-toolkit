@@ -26,6 +26,17 @@ python tools/perf_opt/cli.py restore
 
 先用原厂编译器进入主菜单，再按 [Steam 部署与配置指南](tools/perf_opt/README.md)切换到 `host-bmi`。
 
+## Linux 原生版
+
+支持直接为 Linux 原生版《Turing Complete》（`libcompile.so`）编译并部署 `simplexc` 优化编译器：
+
+```sh
+./simplexc/tools/build_linux.sh
+./simplexc/tools/deploy_linux.sh deploy
+```
+
+详见 [Linux 原生版构建与部署指南](docs/linux.md)。
+
 ## 开发与测量
 
 [编译器构建与测试](simplexc/README.md) · [SDK 实机基准](tools/resident_board_control/README.md) · [离线 CPU 回放](simplexc/tools/bench_cpu_replay.md) · [项目进度](docs/status.md) · [目录索引](docs/map.md)
